@@ -315,14 +315,12 @@ async function runStdioServer() {
     try { store.close(); } catch { /* ignore */ }
   };
 
-  process.once('SIGINT', () => {
+  function terminate() {
+    process.stdin.destroy();
     shutdown();
-    process.exitCode = 0;
-  });
-  process.once('SIGTERM', () => {
-    shutdown();
-    process.exitCode = 0;
-  });
+  }
+  process.once('SIGINT', terminate);
+  process.once('SIGTERM', terminate);
 
   let queue = Promise.resolve();
   let chunks = [];

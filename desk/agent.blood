@@ -265,6 +265,12 @@ priv fn ag_sheet_verified(p: plan.Project, id: u64) -> bool {
 }
 
 priv fn ag_policy_error(p: plan.Project, a: plan.Action, has_project: bool) -> str {
+    // An accepted total also depends on base work, shared rates, scales and taxes.
+    if has_project {
+        for b in p.bids {
+            if b.accepted { return "This project has an accepted bid. Agent access is read-only; make changes in Plumb desktop." }
+        }
+    }
     if a.ids.len() > AG_MAX_ACTION_IDS {
         return "Too many target IDs in one action (maximum 100)."
     }
@@ -314,9 +320,6 @@ priv fn ag_policy_error(p: plan.Project, a: plan.Action, has_project: bool) -> s
         "bid" => {
             if a.fields.contains("accepted") {
                 return "Approving or rejecting bid options ('accepted') is operator-only. Update bid acceptance in Plumb desktop."
-            }
-            if has_project && a.id != 0 && ag_bid_accepted(p, a.id) {
-                return "Modifying an accepted bid option is operator-only. Edit accepted options in Plumb desktop."
             }
             ""
         }

@@ -107,7 +107,13 @@ Applies an allowed non-destructive takeoff action to the granted project and com
 
 ## Allowed vs. operator-only actions
 
-Permitted agent action `op` values (subject to `plan.apply` validation and project locks):
+Once any bid option is accepted, the entire project is **read-only for agents**,
+including base work, geometry, rates, tax and calibration. Even an existing
+editing grant cannot change the approved price. The desktop operator can
+still make changes. A receipt replay confirms a prior write without saving
+again.
+
+Permitted agent action `op` values before acceptance (subject to `plan.apply` validation and project locks):
 
 - `project` (metadata, unit before content, markup, tax; **not** `status` or `locked`)
 - `bid` (create/edit unaccepted options; **not** `accepted`, and cannot edit already accepted options)

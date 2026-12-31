@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { engine } from '../platform/engine.mjs';
@@ -146,6 +147,70 @@ function parseJsonLines(stdout) {
     .filter((line) => line.length > 0)
     .map((line) => JSON.parse(line));
 }
+
+const handshake = JSON.stringify({
+  jsonrpc: '2.0', id: 1, method: 'initialize',
+  params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } },
+});
+
+test('accepted options freeze agent writes, including indirect changes to rates, taxes and geometry', async (t) => {
+  const dbPath = path.join(makeTempDir(t), 'plumb.sqlite');
+  const store = openStore(dbPath);
+  t.after(() => store.close());
+  const p = makeProject();
+  p.bids[0].accepted = true;
+  p.marks[0].bid = 4;
+  const original = store.create(p);
+  const grant = store.issue(original.id, true, 10);
+  const requests = [handshake, JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})];
+  const call = (name, args) => requests.push(JSON.stringify({
+    jsonrpc: '2.0', id: requests.length + 1, method: 'tools/call', params: {name, arguments: args},
+  }));
+  call('read_estimate',{bid:999999999});
+  for (const action of [
+    {op:'draw', sheet:1, condition:2, bid:4, points:p.marks[0].points},
+    {op:'assign', id:3, fields:{repeat:'5'}},
+    {op:'condition', id:2, fields:{labor:'100'}},
+    {op:'sheet', sheet:1, fields:{repeat:'2'}},
+    {op:'project', fields:{tax:'20'}},
+  ]) {
+    call('validate_action',{action});
+    call('apply_action',{expected_rev:1,request_id:'attempt-'+requests.length,action});
+  }
+  const result = await runCli({PLUMB_DB:dbPath,PLUMB_TOKEN:grant.token},requests);
+  assert.equal(result.code,0);
+  const replies = parseJsonLines(result.stdout).map(r=>r.result);
+  assert.equal(replies.length,12);
+  assert.ok(replies[1].structuredContent.report.total>0);
+  for(let i=2;i<replies.length;i+=2){
+    assert.equal(replies[i].structuredContent.policy_denied,true);
+    assert.match(replies[i].structuredContent.error,/accepted/i);
+    assert.equal(replies[i+1].isError,true);
+  }
+  assert.deepEqual(store.read(original.id),original);
+});
+
+test('termination closes an idle stdio server even with its input pipe open', {skip:process.platform==='win32'}, async t=>{
+  const dbPath=path.join(makeTempDir(t),'plumb.sqlite');
+  const store=openStore(dbPath);
+  const grant=store.issue(store.create(makeProject()).id,false,10);
+  store.close();
+  for(const sig of ['SIGTERM','SIGINT']){
+    const child=spawn(process.execPath,[MCP_SCRIPT],{
+      env:{PATH:process.env.PATH,PLUMB_DB:dbPath,PLUMB_TOKEN:grant.token},
+      stdio:['pipe','pipe','pipe'],
+    });
+    const done=once(child,'exit');
+    const deadline=setTimeout(()=>child.kill('SIGKILL'),4000);
+    t.after(()=>clearTimeout(deadline));
+    child.stdin.write(handshake+'\n');
+    await once(child.stdout,'data');
+    child.kill(sig);
+    const [code,signal]=await done;
+    clearTimeout(deadline);
+    assert.deepEqual([code,signal],[0,null]);
+  }
+});
 
 test('bridge authorizes every call, hashes fingerprint, replays receipts, and never leaks token to wasm', (t) => {
   const dir = makeTempDir(t);
