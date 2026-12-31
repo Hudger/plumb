@@ -1,5 +1,12 @@
 name: Native desktop journeys
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Host to exercise
+        type: choice
+        default: all
+        options: [all, windows-2025, macos-15, ubuntu-24.04]
 
 permissions:
   contents: read
@@ -38,7 +45,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2025]
+        os: ${{ fromJSON(inputs.platform == 'all' && '["ubuntu-24.04","macos-15","windows-2025"]' || format('["{0}"]', inputs.platform)) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -62,7 +69,7 @@ jobs:
           cd "$RUNNER_TEMP"
           if [ "$RUNNER_OS" = macOS ]; then echo "$EXPECT  blood-pkg" | shasum -a 256 --check -; else echo "$EXPECT  blood-pkg" | sha256sum --check -; fi
           if [ "$RUNNER_OS" = "Windows" ]; then
-            unzip -q -o "$RUNNER_TEMP/blood-pkg" -d "$RUNNER_TEMP/blood"
+            pwsh -NoProfile -Command '[IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $env:RUNNER_TEMP "blood-pkg"),(Join-Path $env:RUNNER_TEMP "blood"))'
           else
             tar -xzf "$RUNNER_TEMP/blood-pkg" -C "$RUNNER_TEMP/blood"
           fi
