@@ -1,0 +1,99 @@
+namespace site
+
+test "demo wires four native waste radios and checks eight percent" {
+    let html = web.render_html { v => demo(mut v) }
+    let inputs = html.split("<input ")
+    assert inputs.len() == 5
+
+    let zero_parts = inputs[1].split(">")
+    let eight_parts = inputs[2].split(">")
+    let ten_parts = inputs[3].split(">")
+    let fifteen_parts = inputs[4].split(">")
+    let zero = zero_parts[0]
+    let eight = eight_parts[0]
+    let ten = ten_parts[0]
+    let fifteen = fifteen_parts[0]
+
+    assert zero.contains("type=\"radio\"")
+    assert eight.contains("type=\"radio\"")
+    assert ten.contains("type=\"radio\"")
+    assert fifteen.contains("type=\"radio\"")
+    assert zero.contains("name=\"demo-waste\"")
+    assert eight.contains("name=\"demo-waste\"")
+    assert ten.contains("name=\"demo-waste\"")
+    assert fifteen.contains("name=\"demo-waste\"")
+    assert zero.contains("id=\"demo-waste-0\"")
+    assert eight.contains("id=\"demo-waste-8\"")
+    assert ten.contains("id=\"demo-waste-10\"")
+    assert fifteen.contains("id=\"demo-waste-15\"")
+    assert zero.contains("value=\"0\"")
+    assert eight.contains("value=\"8\"")
+    assert ten.contains("value=\"10\"")
+    assert fifteen.contains("value=\"15\"")
+    assert zero.contains("aria-controls=\"demo-result-0\"")
+    assert eight.contains("aria-controls=\"demo-result-8\"")
+    assert ten.contains("aria-controls=\"demo-result-10\"")
+    assert fifteen.contains("aria-controls=\"demo-result-15\"")
+    assert !zero.contains(" checked")
+    assert eight.contains(" checked")
+    assert !ten.contains(" checked")
+    assert !fifteen.contains(" checked")
+
+    assert html.contains("<legend class=\"demo-legend\">White oak waste allowance</legend>")
+    assert html.contains("for=\"demo-waste-0\"")
+    assert html.contains("for=\"demo-waste-8\"")
+    assert html.contains("for=\"demo-waste-10\"")
+    assert html.contains("for=\"demo-waste-15\"")
+}
+
+// Independent oracle: the oak rectangles total 480.8 ft² at 0.1 ft/unit.
+// Other sample lines contribute 1,088,084 cents; 12% markup then 5% tax use cent rounding.
+test "demo reports independent sample amounts for every waste option" {
+    let html = web.render_html { v => demo(mut v) }
+    let panels = html.split("class=\"demo-result\"")
+    assert panels.len() == 5
+
+    let zero_parts = panels[1].split("</section>")
+    let eight_parts = panels[2].split("</section>")
+    let ten_parts = panels[3].split("</section>")
+    let fifteen_parts = panels[4].split("</section>")
+    let zero = zero_parts[0]
+    let eight = eight_parts[0]
+    let ten = ten_parts[0]
+    let fifteen = fifteen_parts[0]
+
+    assert zero.contains("id=\"demo-result-0\"")
+    assert zero.contains("aria-labelledby=\"demo-result-title-0\"")
+    assert zero.contains("480.8 ft²")
+    assert zero.contains("$3,245.40")
+    assert zero.contains("$1,490.48")
+    assert zero.contains("$18,365.27")
+
+    assert eight.contains("id=\"demo-result-8\"")
+    assert eight.contains("aria-labelledby=\"demo-result-title-8\"")
+    assert eight.contains("480.8 ft²")
+    assert eight.contains("519.26 ft²")
+    assert eight.contains("$3,505.03")
+    assert eight.contains("$1,490.48")
+    assert eight.contains("$18,670.59")
+
+    assert ten.contains("id=\"demo-result-10\"")
+    assert ten.contains("aria-labelledby=\"demo-result-title-10\"")
+    assert ten.contains("480.8 ft²")
+    assert ten.contains("528.88 ft²")
+    assert ten.contains("$3,569.94")
+    assert ten.contains("$1,490.48")
+    assert ten.contains("$18,746.92")
+
+    assert fifteen.contains("id=\"demo-result-15\"")
+    assert fifteen.contains("aria-labelledby=\"demo-result-title-15\"")
+    assert fifteen.contains("480.8 ft²")
+    assert fifteen.contains("552.92 ft²")
+    assert fifteen.contains("$3,732.21")
+    assert fifteen.contains("$1,490.48")
+    assert fifteen.contains("$18,937.75")
+
+    assert zero.contains("Labor ")
+    assert zero.contains("(unchanged)")
+    assert zero.contains("Whole project price")
+}

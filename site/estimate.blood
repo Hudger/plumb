@@ -1,0 +1,133 @@
+namespace site
+
+/// Render the Juniper House flooring estimator as static, native HTML.
+/// Owner CSS hides .demo-result and uses each checked radio's general sibling
+/// relationship to show only the result named by that radio's aria-controls.
+pub fn demo(mut v: web.View<()>) {
+    let p = plan.sample()
+    let wastes: Vec<f64> = [0.0, 8.0, 10.0, 15.0]
+    let oak_index: u64 = 0
+    let oak_id: u64 = 0
+    for i in 0..p.conditions.len() {
+        if p.conditions[i].name == "White oak" {
+            oak_index = i
+            oak_id = p.conditions[i].id
+        }
+    }
+    if oak_id == 0 { return }
+
+    v.el("fieldset", class: "demo-estimator") { root =>
+        root.attr("aria-describedby", "demo-description")
+        root.el("legend", class: "demo-legend") { legend =>
+            legend.text("White oak waste allowance")
+        }
+        root.el("header", class: "demo-header") { header =>
+            header.el("p", class: "demo-project") { project =>
+                project.text(p.name)
+            }
+            header.el("h2", class: "demo-title") { title =>
+                title.text("Flooring waste estimator")
+            }
+            header.el("p", class: "demo-description") { description =>
+                description.attr("id", "demo-description")
+                description.text("Choose a waste allowance for White oak. Material orders and the whole project price change; labor stays tied to the measured area.")
+            }
+        }
+
+        root.html(web.Html.trusted("<!-- Native radios: the checked input controls one result panel through the owner CSS. -->"))
+        for i in 0..wastes.len() {
+            let key = plan.number(wastes[i])
+            let input_id = "demo-waste-$key"
+            let result_id = "demo-result-$key"
+            root.el("input", class: "demo-input") { input =>
+                input.attr("type", "radio")
+                input.attr("name", "demo-waste")
+                input.attr("id", input_id)
+                input.attr("value", key)
+                input.attr("aria-controls", result_id)
+                if wastes[i] == 8.0 { input.attr("checked", "") }
+            }
+            root.el("label", class: "demo-label") { label =>
+                label.attr("for", input_id)
+                label.text("$key%")
+            }
+        }
+
+        root.html(web.Html.trusted("<!-- Result panels: owner CSS displays only the panel selected by the checked radio. -->"))
+        root.el("div", class: "demo-results") { results =>
+            for i in 0..wastes.len() {
+                p.conditions[oak_index].waste = wastes[i]
+                let r = plan.report(p, 0, 0, "")
+                let line_index: u64 = 0
+                for j in 0..r.lines.len() {
+                    if r.lines[j].condition == oak_id { line_index = j }
+                }
+
+                let key = plan.number(wastes[i])
+                let result_id = "demo-result-$key"
+                let title_id = "demo-result-title-$key"
+                let measured = "${plan.number(r.lines[line_index].qty)} ${r.lines[line_index].unit}"
+                let order = "${plan.number(r.lines[line_index].order)} ${r.lines[line_index].unit}"
+                let material = plan.money(r.lines[line_index].material)
+                let labor = plan.money(r.lines[line_index].labor)
+                let project_total = plan.money(r.total)
+
+                results.el("section", class: "demo-result") { result =>
+                    result.attr("id", result_id)
+                    result.attr("aria-labelledby", title_id)
+                    result.attr("data-demo-waste", key)
+                    result.el("h3", class: "demo-result-title") { title =>
+                        title.attr("id", title_id)
+                        title.text("$key% waste")
+                    }
+                    result.el("dl", class: "demo-metrics") { metrics =>
+                        metrics.el("div", class: "demo-metric") { metric =>
+                            metric.el("dt", class: "demo-term") { term =>
+                                term.text("Measured area")
+                            }
+                            metric.el("dd", class: "demo-value") { value =>
+                                value.text(measured)
+                            }
+                        }
+                        metrics.el("div", class: "demo-metric") { metric =>
+                            metric.el("dt", class: "demo-term") { term =>
+                                term.text("Order quantity")
+                            }
+                            metric.el("dd", class: "demo-value") { value =>
+                                value.text(order)
+                            }
+                        }
+                        metrics.el("div", class: "demo-metric") { metric =>
+                            metric.el("dt", class: "demo-term") { term =>
+                                term.text("Material cost")
+                            }
+                            metric.el("dd", class: "demo-value") { value =>
+                                value.text(material)
+                            }
+                        }
+                        metrics.el("div", class: "demo-metric") { metric =>
+                            metric.el("dt", class: "demo-term") { term =>
+                                term.text("Labor ")
+                                term.el("span", class: "demo-unchanged") { note =>
+                                    note.text("(unchanged)")
+                                }
+                            }
+                            metric.el("dd", class: "demo-value") { value =>
+                                value.text(labor)
+                            }
+                        }
+                    }
+                    result.el("p", class: "demo-project-total") { total_row =>
+                        total_row.el("span", class: "demo-total-label") { label =>
+                            label.text("Whole project price")
+                        }
+                        total_row.text(" ")
+                        total_row.el("strong", class: "demo-total-value") { value =>
+                            value.text(project_total)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
