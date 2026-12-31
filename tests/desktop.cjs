@@ -37,14 +37,28 @@ app.once('browser-window-created',(_event,win)=>{
     await settle()
     const image=await wc.capturePage()
     if(name==='takeoff'){
-      const pixels=image.toBitmap()
-      const {width,height}=image.getSize()
-      let ink=0
-      for(let y=130;y<height-65;y++)for(let x=325;x<width;x++){
+      // Isolate the actual plan: neither colored marks nor toolbar labels
+      // should make a blank image pass. Sample the visible paper at any DPI.
+      const rect=await query(`(()=>{
+        const p=document.querySelector('#paper').getBoundingClientRect()
+        const s=document.querySelector('#stage').getBoundingClientRect()
+        document.querySelector('#drawing').style.visibility='hidden'
+        const x=Math.ceil(Math.max(s.x,p.x)),y=Math.ceil(Math.max(s.y,p.y))
+        return {x,y,width:Math.floor(Math.min(p.right,s.right)-x),height:Math.floor(Math.min(p.bottom,s.bottom)-y)}
+      })()`)
+      await settle()
+      const paper=await wc.capturePage(rect)
+      await query("document.querySelector('#drawing').style.visibility=''")
+      const pixels=paper.toBitmap(),{width,height}=paper.getSize()
+      assert.ok(width>=420&&height>=290,'Plan viewport too small')
+      const ink=[0,0,0,0]
+      for(let y=0;y<height;y++)for(let x=0;x<width;x++){
         const i=4*(y*width+x)
-        if(pixels[i]<90&&pixels[i+1]<90&&pixels[i+2]<90)ink++
+        if(pixels[i]<165&&pixels[i+1]<165&&pixels[i+2]<165)ink[2*(y>=height/2)+(x>=width/2)]++
       }
-      assert.ok(ink>5000,'Missing plan artwork: '+ink+' ink pixels')
+      const density=ink.map(n=>n*4/(width*height))
+      console.log('Base plan ink by quadrant',width,height,density)
+      assert.ok(density.every(d=>d>.012&&d<.4),'Missing or obscured drawing: '+density)
     }
     fs.writeFileSync(path.join(out,name+'.png'),image.toPNG())
     console.log(name,image.getSize())
