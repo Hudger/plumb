@@ -1,0 +1,390 @@
+namespace plan
+
+pub const ACCEPTED_BID: u64 = 999999999
+
+priv const RP_MAX_QTY: f64 = 1_000_000_000_000_000.0
+priv const RP_MAX_RATE: f64 = 100_000_000.0
+priv const RP_MAX_WASTE: f64 = 1000.0
+priv const RP_MAX_MARKUP: f64 = 10000.0
+priv const RP_MAX_TAX: f64 = 100.0
+priv const RP_MAX_CENTS: i64 = 1_000_000_000_000_000_000
+priv const RP_MAX_CENTS_F: f64 = 1_000_000_000_000_000_000.0
+
+/// Display a finite quantity with at most two fractional digits.
+pub fn number(value: f64) -> str {
+    if std.f64.is_nan(value) { return "NaN" }
+    if std.f64.is_infinite(value) {
+        if value < 0.0 { return "-inf" }
+        return "inf"
+    }
+    let limit: f64 = 9_000_000_000_000_000.0
+    if value > limit || value < -limit {
+        let shown = std.text.show(value)
+        if shown.ends_with(".0") {
+            return shown[0..shown.len() - 2].clone()
+        }
+        return shown
+    }
+    let scaled = value * 100.0
+    let nudged = if scaled < 0.0 { scaled - 0.000000001 } else { scaled + 0.000000001 }
+    let cents = std.f64.round(nudged).to_i64()
+    let negative = cents < 0
+    let mag = std.i64.unsigned_abs(cents)
+    let whole = mag / 100
+    let frac = mag % 100
+    let out = if negative { "-" } else { "" }
+    std.text.push_u64(mut out, whole)
+    if frac == 0 { return out }
+    out.push(".")
+    if frac % 10 == 0 {
+        std.text.push_u64(mut out, frac / 10)
+    } else {
+        if frac < 10 { out.push("0") }
+        std.text.push_u64(mut out, frac)
+    }
+    out
+}
+
+/// Format integer cents as dollars with two fractional digits.
+pub fn money(cents: i64) -> str {
+    let negative = cents < 0
+    let mag = std.i64.unsigned_abs(cents)
+    let whole = mag / 100
+    let frac = mag % 100
+    let out = if negative { "-$" } else { "$" }
+    let digits = std.text.show(whole)
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len()-i)%3 == 0 { out.push(",") }
+        out.push(digits[i..i+1])
+    }
+    out.push(".")
+    if frac < 10 { out.push("0") }
+    std.text.push_u64(mut out, frac)
+    out
+}
+
+/// Group measured quantities by condition and apply waste, rates, markup and tax.
+pub fn report(p: Project, sheet: u64, bid: u64, area: str) -> Report {
+    let readings: Vec<Reading> = []
+    let lines: Vec<Line> = []
+    let issues: Vec<str> = []
+    let used_sheets: Vec<u64> = []
+
+    for c in p.conditions {
+        if rp_line_index(lines, c.id).is_none() {
+            lines.push(Line { condition: c.id })
+        }
+    }
+
+    for m in p.marks {
+        if !rp_measured_kind(m.kind) { continue }
+        if sheet != 0 && m.sheet != sheet { continue }
+        if !area.is_empty() && m.area != area { continue }
+        if !rp_bid_ok(p, bid, m.bid) { continue }
+
+        let raw = measure(p, m)
+        let reading = Reading {
+            mark: if raw.mark == 0 { m.id } else { raw.mark },
+            condition: if raw.condition == 0 { m.condition } else { raw.condition },
+            qty: rp_bound_qty(raw.qty),
+            unit: raw.unit.clone(),
+            length: rp_bound_qty(raw.length),
+            area: rp_bound_qty(raw.area),
+            volume: rp_bound_qty(raw.volume),
+            count: rp_bound_qty(raw.count),
+            segments: raw.segments,
+            warning: raw.warning.clone(),
+        }
+
+        rp_push_unique_id(mut used_sheets, m.sheet)
+        if !reading.warning.is_empty() {
+            rp_push_issue(mut issues, reading.warning)
+        }
+
+        let cond_id = reading.condition
+        let mark_id = reading.mark
+        let qty = reading.qty
+        let unit = reading.unit.clone()
+        if rp_condition_index(p, cond_id).is_none() {
+            rp_push_issue(mut issues, "Condition ${cond_id} is missing.")
+        }
+
+        match rp_line_index(lines, cond_id) {
+            .Some(idx) => {
+                lines[idx].qty = rp_clean_qty(lines[idx].qty + qty)
+                if lines[idx].unit.is_empty() && !unit.is_empty() {
+                    lines[idx].unit = unit
+                }
+                lines[idx].marks.push(mark_id)
+            },
+            .None => {
+                lines.push(Line { condition: cond_id, qty: rp_clean_qty(qty), unit: unit, marks: [mark_id] })
+            },
+        }
+        readings.push(reading)
+    }
+
+    if readings.is_empty() {
+        rp_push_issue(mut issues, "Report is empty: no measured quantities.")
+    }
+
+    for i in 0..lines.len() {
+        let cid = lines[i].condition
+        let qty = lines[i].qty
+        let mat_rate: f64 = 0.0
+        let lab_rate: f64 = 0.0
+        let sub_rate: f64 = 0.0
+        let name: str = ""
+        let waste: f64 = 0.0
+        match rp_condition_index(p, cid) {
+            .Some(ci) => {
+                mat_rate = rp_capped_rate(p.conditions[ci].material)
+                lab_rate = rp_capped_rate(p.conditions[ci].labor)
+                sub_rate = rp_capped_rate(p.conditions[ci].sub)
+                name = p.conditions[ci].name.clone()
+                waste = rp_bound_percent(p.conditions[ci].waste, RP_MAX_WASTE)
+            },
+            .None => {},
+        }
+        let order_qty = rp_clean_qty(qty * (1.0 + waste / 100.0))
+        let material = rp_cents_from(order_qty * mat_rate)
+        let labor = rp_cents_from(qty * lab_rate)
+        let sub = rp_cents_from(qty * sub_rate)
+        let total = rp_add_cents(rp_add_cents(material, labor), sub)
+        lines[i].order = order_qty
+        lines[i].material = material
+        lines[i].labor = labor
+        lines[i].sub = sub
+        lines[i].total = total
+
+        let zero_rates = mat_rate == 0.0 && lab_rate == 0.0 && sub_rate == 0.0
+        if zero_rates && (!lines[i].marks.is_empty() || qty != 0.0) {
+            rp_push_issue(mut issues, "Condition ${cid} (${name}) is unpriced.")
+        }
+        if lines[i].marks.is_empty() {
+            rp_push_issue(mut issues, "Condition ${cid} (${name}) is empty.")
+        }
+    }
+
+    for k in 0..used_sheets.len() {
+        let sid = used_sheets[k]
+        match rp_sheet_index(p, sid) {
+            .Some(si) => {
+                if !p.sheets[si].verified {
+                    let name = p.sheets[si].name.clone()
+                    rp_push_issue(mut issues, "Sheet ${sid} (${name}) has unverified calibration.")
+                }
+            },
+            .None => {},
+        }
+    }
+
+    let subtotal: i64 = 0
+    for i in 0..lines.len() {
+        subtotal = rp_add_cents(subtotal, lines[i].total)
+    }
+    let markup_pct = rp_bound_percent(p.markup, RP_MAX_MARKUP)
+    let tax_pct = rp_bound_percent(p.tax, RP_MAX_TAX)
+    let markup = rp_cents_from(subtotal.to_f64() * markup_pct / 100.0)
+    let tax_base = rp_add_cents(subtotal, markup)
+    let tax = rp_cents_from(tax_base.to_f64() * tax_pct / 100.0)
+    let total = rp_add_cents(tax_base, tax)
+
+    Report { lines: lines, readings: readings, subtotal: subtotal, markup: markup, tax: tax, total: total, issues: issues }
+}
+
+/// Export report rows and totals as formula-safe RFC 4180 CSV.
+pub fn export_csv(p: Project, r: Report) -> str {
+    let out = std.bytes.Bytes.new()
+    let opts = csv.Options.rfc4180()
+    rp_cell(mut out, 0, "condition", opts)
+    rp_cell(mut out, 1, "code", opts)
+    rp_cell(mut out, 2, "name", opts)
+    rp_cell(mut out, 3, "kind", opts)
+    rp_cell(mut out, 4, "unit", opts)
+    rp_cell(mut out, 5, "qty", opts)
+    rp_cell(mut out, 6, "order", opts)
+    rp_cell(mut out, 7, "material", opts)
+    rp_cell(mut out, 8, "labor", opts)
+    rp_cell(mut out, 9, "sub", opts)
+    rp_cell(mut out, 10, "total", opts)
+    rp_cell(mut out, 11, "marks", opts)
+    out.push_byte('\n')
+
+    for i in 0..r.lines.len() {
+        let line = r.lines[i]
+        let code: str = ""
+        let name: str = ""
+        let kind: str = ""
+        match rp_condition_index(p, line.condition) {
+            .Some(ci) => {
+                code = p.conditions[ci].code.clone()
+                name = p.conditions[ci].name.clone()
+                kind = p.conditions[ci].kind.clone()
+            },
+            .None => {},
+        }
+        rp_cell(mut out, 0, "${line.condition}", opts)
+        rp_cell(mut out, 1, code, opts)
+        rp_cell(mut out, 2, name, opts)
+        rp_cell(mut out, 3, kind, opts)
+        rp_cell(mut out, 4, line.unit, opts)
+        rp_cell(mut out, 5, number(line.qty), opts)
+        rp_cell(mut out, 6, number(line.order), opts)
+        rp_cell(mut out, 7, money(line.material), opts)
+        rp_cell(mut out, 8, money(line.labor), opts)
+        rp_cell(mut out, 9, money(line.sub), opts)
+        rp_cell(mut out, 10, money(line.total), opts)
+        rp_cell(mut out, 11, rp_marks_text(line.marks), opts)
+        out.push_byte('\n')
+    }
+
+    rp_summary_row(mut out, "Subtotal", r.subtotal, opts)
+    rp_summary_row(mut out, "Markup", r.markup, opts)
+    rp_summary_row(mut out, "Tax", r.tax, opts)
+    rp_summary_row(mut out, "Total", r.total, opts)
+
+    out.into_str_lossy()
+}
+
+priv fn rp_measured_kind(kind: str) -> bool {
+    kind == "area" || kind == "line" || kind == "count" || kind == "attachment"
+}
+
+priv fn rp_bound_qty(value: f64) -> f64 {
+    if std.f64.is_nan(value) { return 0.0 }
+    if std.f64.is_infinite(value) {
+        if value < 0.0 { return -RP_MAX_QTY }
+        return RP_MAX_QTY
+    }
+    if value > RP_MAX_QTY { return RP_MAX_QTY }
+    if value < -RP_MAX_QTY { return -RP_MAX_QTY }
+    value
+}
+
+priv fn rp_clean_qty(value: f64) -> f64 {
+    rp_bound_qty(std.f64.round(value * 1_000_000_000.0) / 1_000_000_000.0)
+}
+
+priv fn rp_bound_percent(value: f64, limit: f64) -> f64 {
+    if std.f64.is_nan(value) { return 0.0 }
+    if value < 0.0 { return 0.0 }
+    if std.f64.is_infinite(value) || value > limit { return limit }
+    value
+}
+
+priv fn rp_capped_rate(value: u64) -> f64 {
+    let n = value.to_f64()
+    if n > RP_MAX_RATE { return RP_MAX_RATE }
+    n
+}
+
+priv fn rp_cents_from(value: f64) -> i64 {
+    if std.f64.is_nan(value) { return 0 }
+    if std.f64.is_infinite(value) {
+        if value < 0.0 { return -RP_MAX_CENTS }
+        return RP_MAX_CENTS
+    }
+    let rounded = std.f64.round(value)
+    if rounded >= RP_MAX_CENTS_F { return RP_MAX_CENTS }
+    if rounded <= -RP_MAX_CENTS_F { return -RP_MAX_CENTS }
+    rounded.to_i64()
+}
+
+priv fn rp_add_cents(a: i64, b: i64) -> i64 {
+    let sum = std.i64.saturating_add(a, b)
+    if sum > RP_MAX_CENTS { return RP_MAX_CENTS }
+    if sum < -RP_MAX_CENTS { return -RP_MAX_CENTS }
+    sum
+}
+
+priv fn rp_condition_index(p: Project, id: u64) -> Option<u64> {
+    for i in 0..p.conditions.len() {
+        if p.conditions[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn rp_sheet_index(p: Project, id: u64) -> Option<u64> {
+    for i in 0..p.sheets.len() {
+        if p.sheets[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn rp_line_index(lines: Vec<Line>, id: u64) -> Option<u64> {
+    for i in 0..lines.len() {
+        if lines[i].condition == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn rp_bid_ok(p: Project, bid: u64, mark_bid: u64) -> bool {
+    if bid == 0 { return mark_bid == 0 }
+    if bid == ACCEPTED_BID {
+        if mark_bid == 0 { return true }
+        for b in p.bids {
+            if b.id == mark_bid { return b.accepted }
+        }
+        return false
+    }
+    mark_bid == bid
+}
+
+priv fn rp_push_unique_id(mut ids: Vec<u64>, id: u64) {
+    for i in 0..ids.len() {
+        if ids[i] == id { return }
+    }
+    ids.push(id)
+}
+
+priv fn rp_push_issue(mut issues: Vec<str>, text: str) {
+    for i in 0..issues.len() {
+        if issues[i] == text { return }
+    }
+    issues.push(text.clone())
+}
+
+priv fn rp_formula_safe(s: str) -> str {
+    if s.is_empty() { return s.clone() }
+    let first = s.byte(0)
+    let risky = first == 61u8 || first == 43u8 || first == 45u8 || first == 64u8 || first == 9u8 || first == 10u8 || first == 13u8
+    if !risky {
+        let i: u64 = 0
+        let n = s.len()
+        while i < n && (s.byte(i) == 32u8 || s.byte(i) == 9u8) { i += 1 }
+        if i < n {
+            let b = s.byte(i)
+            if b == 61u8 || b == 43u8 || b == 45u8 || b == 64u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+                return "'${s}"
+            }
+        }
+        return s.clone()
+    }
+    "'${s}"
+}
+
+priv fn rp_cell(mut out: std.bytes.Bytes, col: u64, value: str, opts: csv.Options) {
+    if col > 0 { out.push_byte(',') }
+    let safe = rp_formula_safe(value)
+    csv.write_field(mut out, safe, opts)
+}
+
+priv fn rp_summary_row(mut out: std.bytes.Bytes, label: str, cents: i64, opts: csv.Options) {
+    rp_cell(mut out, 0, label, opts)
+    for col in 1..10 {
+        rp_cell(mut out, col, "", opts)
+    }
+    rp_cell(mut out, 10, money(cents), opts)
+    rp_cell(mut out, 11, "", opts)
+    out.push_byte('\n')
+}
+
+priv fn rp_marks_text(marks: Vec<u64>) -> str {
+    let out = ""
+    for i in 0..marks.len() {
+        if i > 0 { out.push(" ") }
+        std.text.push_u64(mut out, marks[i])
+    }
+    out
+}

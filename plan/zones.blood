@@ -1,0 +1,347 @@
+namespace plan
+
+// Zone splitting and validation for phase zones.
+
+priv const Z_EPS: f64 = 1e-9
+
+@derive(std.Json)
+pub struct ZoneRow {
+    pub zone: u64,
+    pub mark: u64,
+    pub qty: f64,
+    pub unit: str,
+}
+
+priv fn z_cross(a: Point, b: Point, c: Point) -> f64 {
+    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+}
+
+priv fn z_signed_area(points: Vec<Point>) -> f64 {
+    let n = points.len()
+    if n < 3 { return 0.0 }
+    let twice: f64 = 0.0
+    for i in 0..n {
+        let j = if i + 1 == n { 0 } else { i + 1 }
+        let a = points[i]
+        let b = points[j]
+        twice += a.x * b.y - b.x * a.y
+    }
+    twice * 0.5
+}
+
+priv fn z_is_convex(points: Vec<Point>) -> bool {
+    if !valid_polygon(points) { return false }
+    let n = points.len()
+    let sign: f64 = 0.0
+    for i in 0..n {
+        let a = points[i]
+        let j = if i + 1 == n { 0 } else { i + 1 }
+        let b = points[j]
+        let k = if j + 1 == n { 0 } else { j + 1 }
+        let c = points[k]
+        let turn = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x)
+        if std.f64.abs(turn) <= Z_EPS { continue }
+        if sign == 0.0 {
+            sign = if turn > 0.0 { 1.0 } else { -1.0 }
+        } else if (turn > 0.0 && sign < 0.0) || (turn < 0.0 && sign > 0.0) {
+            return false
+        }
+    }
+    sign != 0.0
+}
+
+priv fn z_projection(points: Vec<Point>, nx: f64, ny: f64) -> (f64, f64) {
+    let min = points[0].x * nx + points[0].y * ny
+    let max = min
+    for i in 1..points.len() {
+        let v = points[i].x * nx + points[i].y * ny
+        if v < min { min = v }
+        if v > max { max = v }
+    }
+    (min, max)
+}
+
+priv fn z_axes_separated(a: Vec<Point>, b: Vec<Point>) -> bool {
+    let n = a.len()
+    for i in 0..n {
+        let j = if i + 1 == n { 0 } else { i + 1 }
+        let dx = a[j].x - a[i].x
+        let dy = a[j].y - a[i].y
+        let len = std.f64.sqrt(dx * dx + dy * dy)
+        if len <= Z_EPS { continue }
+        let nx = -dy / len
+        let ny = dx / len
+        let pa = z_projection(a, nx, ny)
+        let pb = z_projection(b, nx, ny)
+        let min_a = pa.0
+        let max_a = pa.1
+        let min_b = pb.0
+        let max_b = pb.1
+        if max_a <= min_b + Z_EPS || max_b <= min_a + Z_EPS {
+            return true
+        }
+    }
+    false
+}
+
+priv fn z_overlap(a: Vec<Point>, b: Vec<Point>) -> bool {
+    if z_axes_separated(a, b) { return false }
+    if z_axes_separated(b, a) { return false }
+    true
+}
+
+/// Check zone outlines and same-sheet/same-bid overlaps. Returns an empty string when valid.
+pub fn validate_zones(p: Project) -> str {
+    let zone_indices: Vec<u64> = []
+    for i in 0..p.marks.len() {
+        let m = p.marks[i]
+        if m.kind != "zone" { continue }
+        if !z_is_convex(m.points) || m.holes.len() > 0 {
+            return "Zone ${m.id} must be a simple convex polygon without openings."
+        }
+        zone_indices.push(i)
+    }
+    for ai in 0..zone_indices.len() {
+        let a = p.marks[zone_indices[ai]]
+        let start = ai + 1
+        for bi in start..zone_indices.len() {
+            let b = p.marks[zone_indices[bi]]
+            if a.sheet != b.sheet || a.bid != b.bid { continue }
+            if z_overlap(a.points, b.points) {
+                return "Zones ${a.id} and ${b.id} overlap on the same sheet and bid."
+            }
+        }
+    }
+    ""
+}
+
+priv fn z_mark_index(p: Project, id: u64) -> Option<u64> {
+    for i in 0..p.marks.len() {
+        if p.marks[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn z_zone_indices(p: Project, sheet: u64, bid: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..p.marks.len() {
+        let m = p.marks[i]
+        if m.kind != "zone" { continue }
+        if m.sheet != sheet || m.bid != bid { continue }
+        if m.holes.len() > 0 || !z_is_convex(m.points) { continue }
+        out.push(i)
+    }
+    out
+}
+
+priv fn z_total_weight(m: Mark) -> f64 {
+    if m.kind == "line" {
+        let n = m.points.len()
+        if n < 2 { return 0.0 }
+        let total: f64 = 0.0
+        for i in 1..n {
+            total += distance(m.points[i - 1], m.points[i])
+        }
+        if total.is_finite() && total > Z_EPS { return total }
+        return 0.0
+    }
+    if m.kind == "area" {
+        let net = polygon_area(m.points)
+        for hole in m.holes {
+            net -= polygon_area(hole)
+        }
+        if net.is_finite() && net > Z_EPS { return net }
+        return 0.0
+    }
+    if m.kind == "count" || m.kind == "attachment" {
+        if m.points.len() > 0 { return 1.0 }
+        return 0.0
+    }
+    0.0
+}
+
+priv fn z_segment_clip_length(p0: Point, p1: Point, zone: Vec<Point>, orient: f64) -> f64 {
+    let dx = p1.x - p0.x
+    let dy = p1.y - p0.y
+    let seg_len = std.f64.sqrt(dx * dx + dy * dy)
+    if !seg_len.is_finite() || seg_len <= Z_EPS { return 0.0 }
+    let lo: f64 = 0.0
+    let hi: f64 = 1.0
+    let n = zone.len()
+    for i in 0..n {
+        let j = if i + 1 == n { 0 } else { i + 1 }
+        let ax = zone[i].x
+        let ay = zone[i].y
+        let ex = zone[j].x - ax
+        let ey = zone[j].y - ay
+        let c0 = orient * (ex * (p0.y - ay) - ey * (p0.x - ax))
+        let cd = orient * (ex * dy - ey * dx)
+        if std.f64.abs(cd) <= Z_EPS {
+            if c0 < -Z_EPS { return 0.0 }
+            continue
+        }
+        let t = -c0 / cd
+        if cd > 0.0 {
+            if t > lo { lo = t }
+        } else {
+            if t < hi { hi = t }
+        }
+        if lo >= hi { return 0.0 }
+    }
+    if lo < 0.0 { lo = 0.0 }
+    if hi > 1.0 { hi = 1.0 }
+    if hi <= lo { return 0.0 }
+    (hi - lo) * seg_len
+}
+
+priv fn z_line_in_zone(points: Vec<Point>, zone: Vec<Point>) -> f64 {
+    let n = points.len()
+    if n < 2 { return 0.0 }
+    let orient = if z_signed_area(zone) >= 0.0 { 1.0 } else { -1.0 }
+    let total: f64 = 0.0
+    for i in 1..n {
+        total += z_segment_clip_length(points[i - 1], points[i], zone, orient)
+    }
+    if total.is_finite() && total > 0.0 { return total }
+    0.0
+}
+
+priv fn z_clip_polygon(subject: Vec<Point>, clip: Vec<Point>) -> Vec<Point> {
+    if subject.len() < 3 || clip.len() < 3 { return [] }
+    let orient = if z_signed_area(clip) >= 0.0 { 1.0 } else { -1.0 }
+    let input = subject.clone()
+    let cn = clip.len()
+    for i in 0..cn {
+        if input.len() == 0 { return [] }
+        let a = clip[i]
+        let j = if i + 1 == cn { 0 } else { i + 1 }
+        let b = clip[j]
+        let output: Vec<Point> = []
+        let last_idx = input.len() - 1
+        let prev = input[last_idx]
+        let prev_side = orient * z_cross(a, b, prev)
+        let prev_in = prev_side >= -Z_EPS
+        for k in 0..input.len() {
+            let cur = input[k]
+            let cur_side = orient * z_cross(a, b, cur)
+            let cur_in = cur_side >= -Z_EPS
+            if cur_in {
+                if !prev_in {
+                    let denom = prev_side - cur_side
+                    if std.f64.abs(denom) > Z_EPS {
+                        let t = prev_side / denom
+                        output.push(Point {
+                            x: prev.x + (cur.x - prev.x) * t,
+                            y: prev.y + (cur.y - prev.y) * t,
+                        })
+                    }
+                }
+                output.push(cur)
+            } else if prev_in {
+                let denom = prev_side - cur_side
+                if std.f64.abs(denom) > Z_EPS {
+                    let t = prev_side / denom
+                    output.push(Point {
+                        x: prev.x + (cur.x - prev.x) * t,
+                        y: prev.y + (cur.y - prev.y) * t,
+                    })
+                }
+            }
+            prev = cur
+            prev_side = cur_side
+            prev_in = cur_in
+        }
+        input = output
+    }
+    input
+}
+
+priv fn z_clip_polygon_area(subject: Vec<Point>, clip: Vec<Point>) -> f64 {
+    let out = z_clip_polygon(subject, clip)
+    if out.len() < 3 { return 0.0 }
+    let area = std.f64.abs(z_signed_area(out))
+    if area.is_finite() && area > 0.0 { return area }
+    0.0
+}
+
+priv fn z_area_overlap(m: Mark, zone: Vec<Point>) -> f64 {
+    let net = z_clip_polygon_area(m.points, zone)
+    for hole in m.holes {
+        net -= z_clip_polygon_area(hole, zone)
+    }
+    if !net.is_finite() || net <= 0.0 { return 0.0 }
+    net
+}
+
+priv fn z_push_row(mut rows: Vec<ZoneRow>, zone: u64, mark: u64, qty: f64, unit: str) {
+    if !qty.is_finite() { return }
+    rows.push(ZoneRow { zone, mark, qty, unit: unit.clone() })
+}
+
+priv fn z_add_reading(p: Project, reading: Reading, mut rows: Vec<ZoneRow>) {
+    let qty = reading.qty
+    if !qty.is_finite() {
+        z_push_row(mut rows, 0, reading.mark, qty, reading.unit)
+        return
+    }
+    let mi = match z_mark_index(p, reading.mark) {
+        .Some(v) => v,
+        .None => {
+            z_push_row(mut rows, 0, reading.mark, qty, reading.unit)
+            return
+        },
+    }
+    let mark = p.marks[mi]
+    let zone_indices = z_zone_indices(p, mark.sheet, mark.bid)
+    let total = z_total_weight(mark)
+    if zone_indices.len() == 0 || total <= 0.0 {
+        z_push_row(mut rows, 0, reading.mark, qty, reading.unit)
+        return
+    }
+    let kind_line = mark.kind == "line"
+    let kind_area = mark.kind == "area"
+    let anchor = if mark.points.len() > 0 {
+        mark.points[0]
+    } else {
+        Point { x: 0.0, y: 0.0 }
+    }
+    let anchor_found = false
+    let assigned: f64 = 0.0
+    for zi in zone_indices {
+        let zm = p.marks[zi]
+        let weight: f64 = if kind_line {
+            z_line_in_zone(mark.points, zm.points)
+        } else if kind_area {
+            z_area_overlap(mark, zm.points)
+        } else if !anchor_found && mark.points.len() > 0 && contains_point(zm.points, anchor) {
+            anchor_found = true
+            1.0
+        } else {
+            0.0
+        }
+        if !weight.is_finite() || weight <= 0.0 { continue }
+        let frac = weight / total
+        if frac <= 0.0 { continue }
+        let part = qty * frac
+        if !part.is_finite() { continue }
+        assigned += part
+        if part != 0.0 {
+            z_push_row(mut rows, zm.id, reading.mark, part, reading.unit)
+        }
+    }
+    let remainder = qty - assigned
+    let limit = 1e-9 * std.f64.max(1.0, std.f64.abs(qty))
+    let rest = if std.f64.abs(remainder) <= limit { 0.0 } else { remainder }
+    if rest != 0.0 {
+        z_push_row(mut rows, 0, reading.mark, rest, reading.unit)
+    }
+}
+
+/// Split report readings across phase zones on the same sheet and bid.
+pub fn zones(p: Project, r: Report) -> Vec<ZoneRow> {
+    let rows: Vec<ZoneRow> = []
+    for reading in r.readings {
+        z_add_reading(p, reading, mut rows)
+    }
+    rows
+}

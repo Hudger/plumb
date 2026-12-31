@@ -1,0 +1,138 @@
+namespace plan
+
+priv fn ct_p(x: f64, y: f64) -> Point {
+    Point { x, y }
+}
+
+priv fn ct_same(a: Point, b: Point) -> bool {
+    a.x == b.x && a.y == b.y
+}
+
+priv fn ct_distance(a: Point, b: Point) -> f64 {
+    std.f64.hypot(a.x - b.x, a.y - b.y)
+}
+
+priv fn ct_length(points: Vec<Point>) -> f64 {
+    if points.len() < 2 { return 0.0 }
+    let total: f64 = 0.0
+    for i in 1..points.len() {
+        total += ct_distance(points[i - 1], points[i])
+    }
+    total
+}
+
+// Independent shoelace oracle; this does not call the production area helper.
+priv fn ct_signed_area(points: Vec<Point>) -> f64 {
+    if points.len() < 3 { return 0.0 }
+    let twice: f64 = 0.0
+    for i in 0..points.len() {
+        let j = if i + 1 == points.len() { 0 } else { i + 1 }
+        twice += points[i].x * points[j].y - points[j].x * points[i].y
+    }
+    twice * 0.5
+}
+
+priv fn ct_relative_near(actual: f64, expected: f64) -> bool {
+    std.f64.abs(actual - expected) < 0.0002 * std.f64.abs(expected)
+}
+
+priv fn ct_on_circle(points: Vec<Point>, center: Point, radius: f64) -> bool {
+    let tolerance = 0.000001 * std.f64.max(1.0, radius)
+    for p in points {
+        if !p.x.is_finite() || !p.y.is_finite() { return false }
+        if std.f64.abs(ct_distance(p, center) - radius) > tolerance { return false }
+    }
+    true
+}
+
+priv fn ct_index(points: Vec<Point>, target: Point) -> u64 {
+    for i in 0..points.len() {
+        if ct_same(points[i], target) { return i }
+    }
+    points.len()
+}
+
+test "curved run retains nonuniform middle point and meets length tolerance" {
+    let radius = 12.5
+    let center = ct_p(4.0, -8.0)
+    let a = ct_p(center.x + radius, center.y)
+    let b = ct_p(center.x + radius * std.f64.cos(0.37), center.y + radius * std.f64.sin(0.37))
+    let c = ct_p(center.x + radius * std.f64.cos(2.1), center.y + radius * std.f64.sin(2.1))
+    let out = curved_run([a, b, c].to_vec())
+
+    assert out.len() > 3 && out.len() <= 513
+    assert ct_same(out[0], a)
+    assert ct_same(out[out.len() - 1], c)
+    let middle = ct_index(out, b)
+    assert middle > 0 && middle < out.len() - 1
+    assert ct_on_circle(out, center, radius)
+    assert ct_relative_near(ct_length(out), radius * 2.1)
+}
+
+test "curved run follows a clockwise large arc" {
+    let a = ct_p(1.0, 0.0)
+    let b = ct_p(-1.0, 0.0)
+    let c = ct_p(0.0, 1.0)
+    let out = curved_run([a, b, c].to_vec())
+
+    assert out.len() > 3 && out.len() <= 513
+    assert ct_same(out[0], a) && ct_same(out[out.len() - 1], c)
+    assert ct_index(out, b) > 0
+    assert out[1].y < 0.0
+    assert ct_on_circle(out, ct_p(0.0, 0.0), 1.0)
+    assert ct_relative_near(ct_length(out), 1.5 * std.f64.PI)
+}
+
+test "curved run follows a counterclockwise large arc" {
+    let a = ct_p(1.0, 0.0)
+    let b = ct_p(0.0, 1.0)
+    let c = ct_p(0.0, -1.0)
+    let out = curved_run([a, b, c].to_vec())
+
+    assert out.len() > 3 && out.len() <= 513
+    assert ct_same(out[0], a) && ct_same(out[out.len() - 1], c)
+    assert ct_index(out, b) > 0
+    assert out[1].y > 0.0
+    assert ct_on_circle(out, ct_p(0.0, 0.0), 1.0)
+    assert ct_relative_near(ct_length(out), 1.5 * std.f64.PI)
+}
+
+test "curved run rejects invalid and collinear inputs" {
+    let a = ct_p(0.0, 0.0)
+    let b = ct_p(1.0, 1.0)
+    let c = ct_p(2.0, 0.0)
+    assert curved_run(Vec.new<Point>()).is_empty()
+    assert curved_run([a, b].to_vec()).is_empty()
+    assert curved_run([a, b, c, a].to_vec()).is_empty()
+    assert curved_run([a, b, ct_p(2.0, 2.0)].to_vec()).is_empty()
+    assert curved_run([a, a, c].to_vec()).is_empty()
+    assert curved_run([a, b, a].to_vec()).is_empty()
+    assert curved_run([ct_p(std.f64.NAN, 0.0), b, c].to_vec()).is_empty()
+    assert curved_run([a, ct_p(std.f64.INFINITY, 0.0), c].to_vec()).is_empty()
+}
+
+test "circle area is an unclosed counterclockwise polygon within tolerance" {
+    let radius = 3.0
+    let center = ct_p(2.0, -3.0)
+    let endpoint = ct_p(center.x + radius * std.f64.cos(0.4), center.y + radius * std.f64.sin(0.4))
+    let out = circle_area([center, endpoint].to_vec())
+
+    assert out.len() > 32 && out.len() <= 256
+    assert ct_same(out[0], endpoint)
+    assert !ct_same(out[out.len() - 1], endpoint)
+    assert ct_on_circle(out, center, radius)
+    let signed_area = ct_signed_area(out)
+    assert signed_area > 0.0
+    assert ct_relative_near(std.f64.abs(signed_area), std.f64.PI * radius * radius)
+}
+
+test "circle area rejects invalid inputs" {
+    let center = ct_p(0.0, 0.0)
+    let endpoint = ct_p(1.0, 0.0)
+    assert circle_area(Vec.new<Point>()).is_empty()
+    assert circle_area([center].to_vec()).is_empty()
+    assert circle_area([center, endpoint, endpoint].to_vec()).is_empty()
+    assert circle_area([center, center].to_vec()).is_empty()
+    assert circle_area([ct_p(std.f64.NAN, 0.0), endpoint].to_vec()).is_empty()
+    assert circle_area([center, ct_p(std.f64.INFINITY, 0.0)].to_vec()).is_empty()
+}

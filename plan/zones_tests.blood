@@ -1,0 +1,228 @@
+namespace plan
+
+priv fn zt_p(x: f64, y: f64) -> Point {
+    Point { x, y }
+}
+
+priv fn zt_near(a: f64, b: f64) -> bool {
+    std.f64.abs(a - b) <= 0.000001
+}
+
+priv fn zt_rect(id: u64, sheet: u64, bid: u64, x0: f64, y0: f64, x1: f64, y1: f64) -> Mark {
+    Mark {
+        id,
+        sheet,
+        bid,
+        kind: "zone",
+        text: "Phase 1",
+        points: [zt_p(x0, y0), zt_p(x1, y0), zt_p(x1, y1), zt_p(x0, y1)],
+    }
+}
+
+priv fn zt_reading(mark: u64, qty: f64, unit: str) -> Reading {
+    Reading { mark, condition: 1, qty, unit: unit.clone() }
+}
+
+priv fn zt_has(rows: Vec<ZoneRow>, zone: u64, mark: u64) -> bool {
+    for row in rows {
+        if row.zone == zone && row.mark == mark { return true }
+    }
+    false
+}
+
+priv fn zt_qty(rows: Vec<ZoneRow>, zone: u64, mark: u64) -> f64 {
+    for row in rows {
+        if row.zone == zone && row.mark == mark { return row.qty }
+    }
+    -1.0
+}
+
+priv fn zt_area_mark(id: u64) -> Mark {
+    Mark {
+        id,
+        sheet: 1,
+        condition: 1,
+        kind: "area",
+        points: [zt_p(0.0, 0.0), zt_p(10.0, 0.0), zt_p(10.0, 10.0), zt_p(0.0, 10.0)],
+        holes: [[zt_p(4.0, 4.0), zt_p(6.0, 4.0), zt_p(6.0, 6.0), zt_p(4.0, 6.0)]],
+    }
+}
+
+test "zones split a line by clipped length with scoped zones and remainder" {
+    let p = Project {
+        marks: [
+            Mark {
+                id: 10,
+                sheet: 1,
+                condition: 1,
+                kind: "line",
+                points: [zt_p(0.0, 5.0), zt_p(10.0, 5.0)],
+            },
+            zt_rect(20, 1, 0, 0.0, 0.0, 4.0, 10.0),
+            zt_rect(21, 1, 0, 4.0, 0.0, 7.0, 10.0),
+            zt_rect(22, 2, 0, 0.0, 0.0, 10.0, 10.0),
+            zt_rect(23, 1, 5, 0.0, 0.0, 10.0, 10.0),
+        ],
+    }
+    let r = Report { readings: [zt_reading(10, 10.0, "ft")] }
+    let rows = zones(p, r)
+    assert rows.len() == 3
+    assert zt_near(zt_qty(rows, 20, 10), 4.0)
+    assert zt_near(zt_qty(rows, 21, 10), 3.0)
+    assert zt_near(zt_qty(rows, 0, 10), 3.0)
+    assert !zt_has(rows, 22, 10)
+    assert !zt_has(rows, 23, 10)
+}
+
+test "zones split an area polygon excluding holes" {
+    let p = Project {
+        marks: [zt_area_mark(30), zt_rect(40, 1, 0, 0.0, 0.0, 5.0, 10.0)],
+    }
+    let r = Report { readings: [zt_reading(30, 96.0, "ft²")] }
+    let rows = zones(p, r)
+    assert rows.len() == 2
+    assert zt_near(zt_qty(rows, 40, 30), 48.0)
+    assert zt_near(zt_qty(rows, 0, 30), 48.0)
+}
+
+test "zones clip concave area marks against convex zones" {
+    let p = Project {
+        marks: [
+            Mark {
+                id: 120,
+                sheet: 1,
+                condition: 1,
+                kind: "area",
+                points: [
+                    zt_p(0.0, 0.0), zt_p(6.0, 0.0), zt_p(6.0, 2.0),
+                    zt_p(2.0, 2.0), zt_p(2.0, 6.0), zt_p(0.0, 6.0),
+                ],
+            },
+            zt_rect(121, 1, 0, 1.0, 1.0, 5.0, 5.0),
+        ],
+    }
+    let r = Report { readings: [zt_reading(120, 100.0, "ft²")] }
+    let rows = zones(p, r)
+    assert zt_near(zt_qty(rows, 121, 120), 35.0)
+    assert zt_near(zt_qty(rows, 0, 120), 65.0)
+}
+
+test "zones split points and attachments by their anchor" {
+    let p = Project {
+        marks: [
+            Mark { id: 50, sheet: 1, condition: 1, kind: "count", points: [zt_p(2.0, 2.0)] },
+            Mark { id: 51, sheet: 1, condition: 1, kind: "attachment", parent: 54, points: [zt_p(7.0, 7.0)] },
+            Mark { id: 52, sheet: 1, condition: 1, kind: "count", points: [zt_p(20.0, 20.0)] },
+            Mark { id: 54, sheet: 1, condition: 1, kind: "line", points: [zt_p(0.0, 0.0), zt_p(10.0, 10.0)] },
+            zt_rect(60, 1, 0, 0.0, 0.0, 5.0, 10.0),
+            zt_rect(61, 1, 0, 5.0, 0.0, 10.0, 10.0),
+        ],
+    }
+    let r = Report { readings: [
+        zt_reading(50, 3.0, "ea"),
+        zt_reading(51, 2.0, "ea"),
+        zt_reading(52, 4.0, "ea"),
+    ] }
+    let rows = zones(p, r)
+    assert zt_near(zt_qty(rows, 60, 50), 3.0)
+    assert !zt_has(rows, 0, 50)
+    assert !zt_has(rows, 61, 50)
+    assert zt_near(zt_qty(rows, 61, 51), 2.0)
+    assert !zt_has(rows, 60, 51)
+    assert zt_near(zt_qty(rows, 0, 52), 4.0)
+    assert !zt_has(rows, 60, 52)
+    assert !zt_has(rows, 61, 52)
+}
+
+test "zones avoid divide by zero for degenerate marks" {
+    let p = Project {
+        marks: [
+            Mark { id: 70, sheet: 1, condition: 1, kind: "line", points: [zt_p(1.0, 1.0), zt_p(1.0, 1.0)] },
+            Mark { id: 71, sheet: 1, condition: 1, kind: "area", points: [zt_p(1.0, 1.0), zt_p(2.0, 1.0), zt_p(3.0, 1.0)] },
+            Mark { id: 72, sheet: 1, condition: 1, kind: "count", points: [] },
+            zt_rect(80, 1, 0, 0.0, 0.0, 10.0, 10.0),
+        ],
+    }
+    let r = Report { readings: [
+        zt_reading(70, 5.0, "ft"),
+        zt_reading(71, 4.0, "ft²"),
+        zt_reading(72, 2.0, "ea"),
+    ] }
+    let rows = zones(p, r)
+    assert rows.len() == 3
+    assert zt_near(zt_qty(rows, 0, 70), 5.0)
+    assert zt_near(zt_qty(rows, 0, 71), 4.0)
+    assert zt_near(zt_qty(rows, 0, 72), 2.0)
+    assert !zt_has(rows, 80, 70)
+    assert !zt_has(rows, 80, 71)
+    assert !zt_has(rows, 80, 72)
+}
+
+test "zones preserve deduct sign across split" {
+    let p = Project {
+        marks: [
+            Mark {
+                id: 85,
+                sheet: 1,
+                condition: 1,
+                kind: "line",
+                points: [zt_p(0.0, 5.0), zt_p(10.0, 5.0)],
+                deduct: true,
+            },
+            zt_rect(86, 1, 0, 0.0, 0.0, 4.0, 10.0),
+        ],
+    }
+    let r = Report { readings: [zt_reading(85, -10.0, "ft")] }
+    let rows = zones(p, r)
+    assert zt_near(zt_qty(rows, 86, 85), -4.0)
+    assert zt_near(zt_qty(rows, 0, 85), -6.0)
+}
+
+test "validate_zones accepts touching scoped zones and rejects overlap" {
+    let ok = Project {
+        marks: [
+            zt_rect(90, 1, 0, 0.0, 0.0, 5.0, 10.0),
+            zt_rect(91, 1, 0, 5.0, 0.0, 10.0, 10.0),
+            zt_rect(92, 1, 5, 0.0, 0.0, 10.0, 10.0),
+            zt_rect(93, 2, 0, 0.0, 0.0, 10.0, 10.0),
+        ],
+    }
+    assert validate_zones(ok) == ""
+    let bad = Project {
+        marks: [
+            zt_rect(100, 1, 0, 0.0, 0.0, 6.0, 6.0),
+            zt_rect(101, 1, 0, 4.0, 4.0, 10.0, 10.0),
+        ],
+    }
+    let message = validate_zones(bad)
+    assert message != ""
+    assert message.contains("overlap")
+}
+
+test "validate_zones rejects concave and invalid zones" {
+    let concave = Project {
+        marks: [
+            Mark {
+                id: 110,
+                sheet: 1,
+                kind: "zone",
+                text: "Phase 1",
+                points: [
+                    zt_p(0.0, 0.0), zt_p(4.0, 0.0), zt_p(4.0, 1.0),
+                    zt_p(1.0, 1.0), zt_p(1.0, 4.0), zt_p(0.0, 4.0),
+                ],
+            },
+        ],
+    }
+    let concave_message = validate_zones(concave)
+    assert concave_message != ""
+    assert concave_message.contains("convex")
+    let invalid = Project {
+        marks: [
+            Mark { id: 111, sheet: 1, kind: "zone", points: [zt_p(0.0, 0.0), zt_p(1.0, 1.0)] },
+        ],
+    }
+    let invalid_message = validate_zones(invalid)
+    assert invalid_message != ""
+    assert invalid_message.contains("convex")
+}

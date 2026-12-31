@@ -1,0 +1,993 @@
+namespace desk
+
+priv const AG_SERVER_NAME: str = "plumb"
+priv const AG_SERVER_VERSION: str = "0.1.0"
+priv const AG_MAX_REQUEST_ID_LEN: u64 = 256
+priv const AG_MAX_ACTION_IDS: u64 = 100
+priv const AG_MAX_ACTION_POINTS: u64 = 4096
+priv const AG_DEFAULT_MARKS_LIMIT: u64 = 100
+priv const AG_MAX_MARKS_LIMIT: u64 = 500
+priv const AG_ACCEPTED_BID: u64 = 999999999
+
+@derive(std.Json)
+pub struct AgSessionState {
+    pub phase: str = "uninitialized"
+    pub version: str = ""
+    pub client_name: str = ""
+    pub client_version: str = ""
+    pub saw_modern: bool = false
+}
+
+@derive(std.Json)
+pub struct AgAccess {
+    pub project_id: str = ""
+    pub grant_id: str = ""
+    pub write: bool = false
+    pub expires: u64 = 0
+}
+
+@derive(std.Json)
+pub struct AgRequest {
+    pub kind: str = "message"
+    pub message: str = ""
+    pub session: AgSessionState = AgSessionState {}
+    pub access: AgAccess = AgAccess {}
+    pub project_id: str = ""
+    pub rev: u64 = 0
+    pub project: plan.Project = plan.Project {}
+    pub replay: bool = false
+    pub host_error: str = ""
+}
+
+@derive(std.Json)
+pub struct AgResponse {
+    pub kind: str = "done"
+    pub outputs: Vec<str> = []
+    pub session: AgSessionState = AgSessionState {}
+    pub check_receipt: bool = false
+    pub request_id: str = ""
+    pub expected_rev: u64 = 0
+    pub fingerprint_input: str = ""
+    pub project: plan.Project = plan.Project {}
+}
+
+@derive(Copy, std.Json)
+priv struct AgCounts {
+    pub sheets: u64 = 0
+    pub conditions: u64 = 0
+    pub marks: u64 = 0
+    pub bids: u64 = 0
+}
+
+@derive(std.Json)
+priv struct AgSheetSummary {
+    pub id: u64 = 0
+    pub name: str = ""
+    pub asset: str = ""
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+    pub ppi: f64 = 0.0
+    pub scale: f64 = 0.0
+    pub verified: bool = false
+    pub folder: str = ""
+    pub repeat: u64 = 1
+    pub rotation: u64 = 0
+    pub overlay: u64 = 0
+}
+
+@derive(std.Json)
+priv struct AgProjectOut {
+    pub project_id: str = ""
+    pub rev: u64 = 0
+    pub name: str = ""
+    pub client: str = ""
+    pub number: str = ""
+    pub due: str = ""
+    pub estimator: str = ""
+    pub notes: str = ""
+    pub status: str = ""
+    pub unit: str = ""
+    pub locked: bool = false
+    pub markup: f64 = 0.0
+    pub tax: f64 = 0.0
+    pub counts: AgCounts = AgCounts {}
+    pub sheets: Vec<AgSheetSummary> = []
+    pub conditions: Vec<plan.Condition> = []
+    pub bids: Vec<plan.Bid> = []
+    pub access: AgAccess = AgAccess {}
+}
+
+@derive(std.Json)
+priv struct AgMarksOut {
+    pub project_id: str = ""
+    pub rev: u64 = 0
+    pub total: u64 = 0
+    pub offset: u64 = 0
+    pub limit: u64 = 100
+    pub marks: Vec<plan.Mark> = []
+}
+
+@derive(std.Json)
+priv struct AgEstimateOut {
+    pub project_id: str = ""
+    pub rev: u64 = 0
+    pub sheet: u64 = 0
+    pub bid: u64 = 0
+    pub area: str = ""
+    pub unit: str = ""
+    pub report: plan.Report = plan.Report {}
+}
+
+@derive(std.Json)
+priv struct AgCsvOut {
+    pub project_id: str = ""
+    pub rev: u64 = 0
+    pub sheet: u64 = 0
+    pub bid: u64 = 0
+    pub area: str = ""
+    pub csv: str = ""
+}
+
+@derive(std.Json)
+priv struct AgValidateOut {
+    pub project_id: str = ""
+    pub rev: u64 = 0
+    pub op: str = ""
+    pub valid: bool = false
+    pub policy_denied: bool = false
+    pub error: str = ""
+    pub counts: AgCounts = AgCounts {}
+}
+
+@derive(std.Json)
+priv struct AgApplyOut {
+    pub project_id: str = ""
+    pub rev: u64 = 0
+    pub op: str = ""
+    pub request_id: str = ""
+    pub replayed: bool = false
+    pub counts: AgCounts = AgCounts {}
+}
+
+@derive(std.Json)
+priv struct AgProjectArgs {
+    pub project_id: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct AgMarksArgs {
+    pub project_id: Option<str> = .None
+    pub sheet: u64 = 0
+    pub condition: u64 = 0
+    pub bid: Option<u64> = .None
+    pub area: Option<str> = .None
+    pub kind: Option<str> = .None
+    pub offset: u64 = 0
+    pub limit: u64 = AG_DEFAULT_MARKS_LIMIT
+}
+
+@derive(std.Json)
+priv struct AgReportArgs {
+    pub project_id: Option<str> = .None
+    pub sheet: u64 = 0
+    pub bid: u64 = 0
+    pub area: str = ""
+}
+
+@derive(std.Json)
+priv struct AgValidateArgs {
+    pub project_id: Option<str> = .None
+    pub action: plan.Action
+}
+
+@derive(std.Json)
+priv struct AgApplyArgs {
+    pub project_id: Option<str> = .None
+    pub expected_rev: u64
+    pub request_id: str
+    pub action: plan.Action
+}
+
+priv fn ag_counts(p: plan.Project) -> AgCounts {
+    AgCounts {
+        sheets: p.sheets.len(),
+        conditions: p.conditions.len(),
+        marks: p.marks.len(),
+        bids: p.bids.len(),
+    }
+}
+
+priv fn ag_valid_request_id(id: str) -> bool {
+    if id.is_empty() || id.len() > AG_MAX_REQUEST_ID_LEN {
+        return false
+    }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if b < 0x20 || b == 0x7f {
+            return false
+        }
+    }
+    true
+}
+
+priv fn ag_check_scope(access: AgAccess, requested_project: Option<str>) -> str {
+    if access.project_id.is_empty() {
+        return "Invalid or expired grant."
+    }
+    if requested_project is .Some(pid) {
+        if pid.is_empty() || pid != access.project_id {
+            return "Cross-project access denied: grant is scoped to a different project."
+        }
+    }
+    ""
+}
+
+priv fn ag_check_keys(raw: str, allowed: [str]) -> bool {
+    let cur = std.json.Cursor.new(raw)
+    loop {
+        let .Ok(step) = try cur.next_field() else { return false }
+        let .Some(field) = step else { break }
+        let matched = for i in 0..allowed.len() {
+            if field.key_eq(allowed[i]) { break true }
+        } else { false }
+        if !matched {
+            return false
+        }
+    }
+    true
+}
+
+priv fn ag_bid_accepted(p: plan.Project, id: u64) -> bool {
+    for b in p.bids {
+        if b.id == id {
+            return b.accepted
+        }
+    }
+    false
+}
+
+priv fn ag_condition_locked(p: plan.Project, id: u64) -> bool {
+    for c in p.conditions {
+        if c.id == id {
+            return c.locked
+        }
+    }
+    false
+}
+
+priv fn ag_sheet_verified(p: plan.Project, id: u64) -> bool {
+    for page in p.sheets {
+        if page.id == id {
+            return page.verified
+        }
+    }
+    false
+}
+
+priv fn ag_policy_error(p: plan.Project, a: plan.Action, has_project: bool) -> str {
+    if a.ids.len() > AG_MAX_ACTION_IDS {
+        return "Too many target IDs in one action (maximum 100)."
+    }
+    if a.points.len() > AG_MAX_ACTION_POINTS {
+        return "Too many points in one action (maximum 4096)."
+    }
+    match a.op {
+        "delete" => {
+            "Action 'delete' is destructive and operator-only. Open the project in Plumb desktop to delete marks."
+        }
+        "add-sheet" => {
+            "Action 'add-sheet' imports a sheet asset and is operator-only. Import plans (PDF, TIFF, PNG, JPEG) in Plumb desktop."
+        }
+        "lock" => {
+            "Action 'lock' is operator-only. Lock the project from Project Settings in Plumb desktop."
+        }
+        "unlock" => {
+            "Action 'unlock' is operator-only. Unlock the project from Project Settings in Plumb desktop."
+        }
+        "freeze" => {
+            "Action 'freeze' toggles condition locking and is operator-only. Lock or unlock conditions in Plumb desktop."
+        }
+        "import" | "upload" | "asset" | "add-asset" | "replace-asset" => {
+            "Imports and asset writes are operator-only. Import plan files in Plumb desktop."
+        }
+        "archive" | "unarchive" | "restore" | "delete-project" | "purge" | "create-project" => {
+            "Project lifecycle and destructive operations are operator-only. Manage projects in Plumb desktop."
+        }
+        "grant" | "issue" | "revoke" | "token" => {
+            "Grant and token management is operator-only. Manage agent access in Plumb desktop."
+        }
+        "approve" | "accept" | "reject" | "verify" => {
+            "Approvals and verification are operator-only. Review and approve items in Plumb desktop."
+        }
+        "ocr" | "render" | "rasterize" | "export" => {
+            "Costly host processing operations are operator-only via Plumb desktop; use export_csv to read the current takeoff CSV."
+        }
+        "project" => {
+            if a.fields.contains("status") {
+                return "Changing project status (approvals or awarding) is operator-only. Update status in Plumb desktop."
+            }
+            if a.fields.contains("locked") {
+                return "Changing project lock state is operator-only. Lock or unlock projects in Plumb desktop."
+            }
+            ""
+        }
+        "bid" => {
+            if a.fields.contains("accepted") {
+                return "Approving or rejecting bid options ('accepted') is operator-only. Update bid acceptance in Plumb desktop."
+            }
+            if has_project && a.id != 0 && ag_bid_accepted(p, a.id) {
+                return "Modifying an accepted bid option is operator-only. Edit accepted options in Plumb desktop."
+            }
+            ""
+        }
+        "condition" => {
+            if a.fields.contains("locked") {
+                return "Changing condition lock state is operator-only. Lock or unlock conditions in Plumb desktop."
+            }
+            if has_project && a.id != 0 && ag_condition_locked(p, a.id) {
+                return "Unlock the condition first. Unlocking conditions is operator-only in Plumb desktop."
+            }
+            ""
+        }
+        "visibility" | "layer" | "arc" | "circle" => ""
+        "sheet" => {
+            if a.fields.contains("asset") {
+                return "Changing sheet asset references is operator-only. Re-import plans in Plumb desktop."
+            }
+            ""
+        }
+        "scale" => {
+            if a.fields.contains("verified") {
+                return "Verifying sheet scale is an approval and operator-only. Verify calibration in Plumb desktop."
+            }
+            if has_project && a.sheet != 0 && ag_sheet_verified(p, a.sheet) {
+                return "Modifying a verified sheet scale is operator-only. Clear verification in Plumb desktop first."
+            }
+            ""
+        }
+        "draw" | "counts" | "place-assembly" | "move" | "vertices" | "duplicate" | "reassign" | "split" | "simplify" | "backout" | "assign" => ""
+        _ => {
+            "Action '${a.op}' is not permitted for agents. Use supported non-destructive takeoff ops or Plumb desktop for operator-only actions."
+        }
+    }
+}
+
+priv fn ag_sorted_keys(fields: Map<str, str>) -> Vec<str> {
+    let keys: Vec<str> = []
+    for (k, _) in fields.entries() {
+        keys.push(k.clone())
+    }
+    let i: u64 = 1
+    while i < keys.len() {
+        let key = keys[i].clone()
+        let j = i
+        while j > 0 && keys[j - 1] > key {
+            keys[j] = keys[j - 1].clone()
+            j -= 1
+        }
+        keys[j] = key
+        i += 1
+    }
+    keys
+}
+
+priv fn ag_push_norm_f64(mut out: std.bytes.Bytes, v: f64) {
+    if v == 0.0 {
+        out.push_str("0")
+    } else {
+        out.push_str(std.json.encode<f64>(v))
+    }
+}
+
+priv fn ag_fingerprint_input(project_id: str, expected_rev: u64, a: plan.Action) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("[\"apply_action\",")
+    std.json.push_str(mut out, project_id)
+    out.push_byte(',')
+    out.push_u64(expected_rev)
+    out.push_byte(',')
+    std.json.push_str(mut out, a.op)
+    out.push_byte(',')
+    out.push_u64(a.id)
+    out.push_byte(',')
+    out.push_u64(a.sheet)
+    out.push_byte(',')
+    out.push_u64(a.condition)
+    out.push_byte(',')
+    out.push_u64(a.parent)
+    out.push_byte(',')
+    out.push_u64(a.bid)
+    out.push_str(",[")
+    for i in 0..a.points.len() {
+        if i > 0 { out.push_byte(',') }
+        out.push_byte('[')
+        ag_push_norm_f64(mut out, a.points[i].x)
+        out.push_byte(',')
+        ag_push_norm_f64(mut out, a.points[i].y)
+        out.push_byte(']')
+    }
+    out.push_str("],[")
+    for i in 0..a.ids.len() {
+        if i > 0 { out.push_byte(',') }
+        out.push_u64(a.ids[i])
+    }
+    out.push_str("],[")
+    let keys = ag_sorted_keys(a.fields)
+    for i in 0..keys.len() {
+        if i > 0 { out.push_byte(',') }
+        let k = keys[i].clone()
+        let v = a.fields.get(k) ?? ""
+        out.push_byte('[')
+        std.json.push_str(mut out, k)
+        out.push_byte(',')
+        std.json.push_str(mut out, v)
+        out.push_byte(']')
+    }
+    out.push_str("]]")
+    out.into_str_lossy()
+}
+
+priv fn ag_tool_read_only() -> mcp.Tool.Annotations {
+    mcp.Tool.Annotations {
+        read_only_hint: .Some(true),
+        destructive_hint: .Some(false),
+        idempotent_hint: .Some(true),
+        open_world_hint: .Some(false),
+    }
+}
+
+priv fn ag_tool_write() -> mcp.Tool.Annotations {
+    mcp.Tool.Annotations {
+        read_only_hint: .Some(false),
+        destructive_hint: .Some(false),
+        idempotent_hint: .Some(true),
+        open_world_hint: .Some(false),
+    }
+}
+
+priv fn ag_action_schema_json() -> str {
+    "{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\"},\"id\":{\"type\":\"integer\",\"minimum\":0},\"sheet\":{\"type\":\"integer\",\"minimum\":0},\"condition\":{\"type\":\"integer\",\"minimum\":0},\"parent\":{\"type\":\"integer\",\"minimum\":0},\"bid\":{\"type\":\"integer\",\"minimum\":0},\"points\":{\"type\":\"array\",\"maxItems\":4096,\"items\":{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"number\"},\"y\":{\"type\":\"number\"}},\"required\":[\"x\",\"y\"],\"additionalProperties\":false}},\"ids\":{\"type\":\"array\",\"maxItems\":100,\"items\":{\"type\":\"integer\",\"minimum\":0}},\"fields\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"}}},\"required\":[\"op\"],\"additionalProperties\":false}"
+}
+
+priv fn ag_catalog() -> mcp.Catalog fails { mcp.Error } {
+    let inspect_project = mcp.Tool.new(
+        "inspect_project",
+        "Read project metadata, counts, sheets (without image bytes), conditions, bids, and grant scope for the granted project. Read-only. Errors if the grant is invalid or project_id does not match the grant.",
+        mcp.Schema.parse("{\"type\":\"object\",\"properties\":{\"project_id\":{\"type\":\"string\",\"description\":\"Optional guard; must match the granted project ID.\"}},\"additionalProperties\":false}")?,
+    ).with_title("Inspect project").with_annotations(ag_tool_read_only())
+
+    let inspect_marks = mcp.Tool.new(
+        "inspect_marks",
+        "Read paginated marks for the granted project filtered by sheet (0 = all), condition (0 = all), bid (omit = all, 0 = base, 999999999 = base + accepted), area, or kind. Read-only.",
+        mcp.Schema.parse("{\"type\":\"object\",\"properties\":{\"project_id\":{\"type\":\"string\"},\"sheet\":{\"type\":\"integer\",\"minimum\":0},\"condition\":{\"type\":\"integer\",\"minimum\":0},\"bid\":{\"type\":\"integer\",\"minimum\":0},\"area\":{\"type\":\"string\"},\"kind\":{\"type\":\"string\"},\"offset\":{\"type\":\"integer\",\"minimum\":0},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":500}},\"additionalProperties\":false}")?,
+    ).with_title("Inspect marks").with_annotations(ag_tool_read_only())
+
+    let read_estimate = mcp.Tool.new(
+        "read_estimate",
+        "Compute takeoff readings, condition lines, subtotal, markup, tax, total, and issues via plan.report. Use sheet=0 for all sheets, bid=0 for base scope, or bid=999999999 for base plus accepted bids. Read-only.",
+        mcp.Schema.parse("{\"type\":\"object\",\"properties\":{\"project_id\":{\"type\":\"string\"},\"sheet\":{\"type\":\"integer\",\"minimum\":0},\"bid\":{\"type\":\"integer\",\"minimum\":0},\"area\":{\"type\":\"string\"}},\"additionalProperties\":false}")?,
+    ).with_title("Read estimate").with_annotations(ag_tool_read_only())
+
+    let export_csv = mcp.Tool.new(
+        "export_csv",
+        "Export the filtered takeoff estimate as CSV text via plan.report and plan.export_csv. Use sheet=0 for all sheets, bid=0 for base scope, or bid=999999999 for base plus accepted bids. Read-only.",
+        mcp.Schema.parse("{\"type\":\"object\",\"properties\":{\"project_id\":{\"type\":\"string\"},\"sheet\":{\"type\":\"integer\",\"minimum\":0},\"bid\":{\"type\":\"integer\",\"minimum\":0},\"area\":{\"type\":\"string\"}},\"additionalProperties\":false}")?,
+    ).with_title("Export CSV").with_annotations(ag_tool_read_only())
+
+    let action_schema = ag_action_schema_json()
+    let validate_action = mcp.Tool.new(
+        "validate_action",
+        "Dry-run a takeoff action against the granted project using agent policy checks and plan.apply without saving. Operator-only ops (delete, add-sheet/imports, lock/unlock/freeze, approvals, verified scale, costly ops) are reported with policy_denied=true.",
+        mcp.Schema.parse("{\"type\":\"object\",\"properties\":{\"project_id\":{\"type\":\"string\"},\"action\":${action_schema}},\"required\":[\"action\"],\"additionalProperties\":false}")?,
+    ).with_title("Validate action").with_annotations(ag_tool_read_only())
+
+    let apply_action = mcp.Tool.new(
+        "apply_action",
+        "Apply a non-destructive takeoff action to the granted project with optimistic concurrency (expected_rev) and idempotency (request_id). Requires a write grant. Rejects stale revisions, forbidden/operator-only actions (delete, add-sheet/imports, lock/unlock/freeze, bid acceptance, scale verification, project status changes, costly ops), and mismatched idempotency retries. Exact retries return the original saved revision without reapplying.",
+        mcp.Schema.parse("{\"type\":\"object\",\"properties\":{\"project_id\":{\"type\":\"string\"},\"expected_rev\":{\"type\":\"integer\",\"minimum\":1},\"request_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256},\"action\":${action_schema}},\"required\":[\"expected_rev\",\"request_id\",\"action\"],\"additionalProperties\":false}")?,
+    ).with_title("Apply action").with_annotations(ag_tool_write())
+
+    mcp.Catalog.new(mcp.Catalog.Spec {
+        tools: [inspect_project, inspect_marks, read_estimate, export_csv, validate_action, apply_action],
+    })?
+}
+
+priv fn ag_make_session() -> mcp.Session fails { mcp.Error } {
+    let config = mcp.Session.Config.new(AG_SERVER_NAME.clone(), AG_SERVER_VERSION.clone())
+    let cfg = mcp.Session.Config {
+        instructions: .Some("Scoped Plumb takeoff MCP server. Read and mutate only the granted project. Destructive actions, plan imports/asset writes, locking, approvals, and costly processing are operator-only in Plumb desktop."),
+        ..config
+    }
+    mcp.Session.new(move cfg, ag_catalog()?)?
+}
+
+priv fn ag_replay_session(mut s: mcp.Session, st: AgSessionState) {
+    if st.phase != "initializing" && st.phase != "ready" {
+        return
+    }
+    let ver = if st.version.is_empty() { "2025-11-25" } else { st.version }
+    let init_buf = std.bytes.Bytes.new()
+    init_buf.push_str("{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"protocolVersion\":")
+    std.json.push_str(mut init_buf, ver)
+    init_buf.push_str(",\"capabilities\":{},\"clientInfo\":{\"name\":")
+    std.json.push_str(mut init_buf, if st.client_name.is_empty() { "client" } else { st.client_name })
+    init_buf.push_str(",\"version\":")
+    std.json.push_str(mut init_buf, if st.client_version.is_empty() { "0" } else { st.client_version })
+    init_buf.push_str("}}}")
+    let _ = s.feed(init_buf.into_str_lossy())
+    let _ = s.take_outbound()
+    if st.phase == "ready" {
+        let _ = s.feed("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")
+        let _ = s.take_outbound()
+    }
+}
+
+priv fn ag_capture_session(s: mcp.Session, prev: AgSessionState) -> AgSessionState {
+    match s.phase() {
+        .Uninitialized => AgSessionState { phase: "uninitialized", saw_modern: prev.saw_modern },
+        .Initializing { version, client } => AgSessionState {
+            phase: "initializing",
+            version: version.to_str(),
+            client_name: client.name.clone(),
+            client_version: client.version.clone(),
+            saw_modern: prev.saw_modern,
+        },
+        .Ready { version, client } => AgSessionState {
+            phase: "ready",
+            version: version.to_str(),
+            client_name: client.name.clone(),
+            client_version: client.version.clone(),
+            saw_modern: prev.saw_modern,
+        },
+    }
+}
+
+priv fn ag_drain_outputs(mut s: mcp.Session) -> Vec<str> {
+    let raw = s.take_outbound()
+    let out: Vec<str> = []
+    for i in 0..raw.len() {
+        let line = raw[i].bytes.to_str() catch {
+            std.Malformed => r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"Invalid response encoding."}}"#
+        }
+        out.push(line)
+    }
+    out
+}
+
+priv fn ag_done(mut s: mcp.Session, prev: AgSessionState) -> str {
+    let outputs = ag_drain_outputs(mut s)
+    let state = ag_capture_session(s, prev)
+    std.json.encode<AgResponse>(AgResponse {
+        kind: "done",
+        outputs,
+        session: state,
+    })
+}
+
+priv fn ag_reply_error(mut s: mcp.Session, prev: AgSessionState, id: mcp.CallId, msg: str) -> str {
+    let _ = s.reply_tool(id, mcp.Tool.Result.error(msg.clone()))
+    ag_done(mut s, prev)
+}
+
+priv fn ag_reply_structured<T: std.Json>(
+    mut s: mcp.Session,
+    prev: AgSessionState,
+    id: mcp.CallId,
+    value: T,
+) -> str {
+    let res = mcp.Tool.Result.structured<T>(value) catch {
+        err => mcp.Tool.Result.error("Failed to encode result: ${err.message}"),
+    }
+    let _ = s.reply_tool(id, move res)
+    ag_done(mut s, prev)
+}
+
+priv fn ag_internal_error(msg: str) -> str {
+    std.json.encode<AgResponse>(AgResponse {
+        kind: "done",
+        outputs: ["{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32603,\"message\":${std.json.encode<str>(msg)}}}"],
+    })
+}
+
+priv fn ag_run_inspect_project(req: AgRequest) -> AgProjectOut {
+    let sheets: Vec<AgSheetSummary> = []
+    for page in req.project.sheets {
+        sheets.push(AgSheetSummary {
+            id: page.id,
+            name: page.name.clone(),
+            asset: page.asset.clone(),
+            width: page.width,
+            height: page.height,
+            ppi: page.ppi,
+            scale: page.scale,
+            verified: page.verified,
+            folder: page.folder.clone(),
+            repeat: page.repeat,
+            rotation: page.rotation,
+            overlay: page.overlay,
+        })
+    }
+    AgProjectOut {
+        project_id: req.access.project_id.clone(),
+        rev: req.rev,
+        name: req.project.name.clone(),
+        client: req.project.client.clone(),
+        number: req.project.number.clone(),
+        due: req.project.due.clone(),
+        estimator: req.project.estimator.clone(),
+        notes: req.project.notes.clone(),
+        status: req.project.status.clone(),
+        unit: req.project.unit.clone(),
+        locked: req.project.locked,
+        markup: req.project.markup,
+        tax: req.project.tax,
+        counts: ag_counts(req.project),
+        sheets,
+        conditions: req.project.conditions.clone(),
+        bids: req.project.bids.clone(),
+        access: req.access.clone(),
+    }
+}
+
+priv fn ag_mark_bid_matches(p: plan.Project, filter: Option<u64>, mark_bid: u64) -> bool {
+    match filter {
+        .None => true,
+        .Some(target) => {
+            if target == 0 {
+                mark_bid == 0
+            } else if target == AG_ACCEPTED_BID {
+                mark_bid == 0 || ag_bid_accepted(p, mark_bid)
+            } else {
+                mark_bid == target
+            }
+        }
+    }
+}
+
+priv fn ag_run_inspect_marks(req: AgRequest, args: AgMarksArgs) -> AgMarksOut {
+    let limit = if args.limit == 0 {
+        AG_DEFAULT_MARKS_LIMIT
+    } else if args.limit > AG_MAX_MARKS_LIMIT {
+        AG_MAX_MARKS_LIMIT
+    } else {
+        args.limit
+    }
+    let total: u64 = 0
+    let marks: Vec<plan.Mark> = []
+    for m in req.project.marks {
+        if args.sheet != 0 && m.sheet != args.sheet { continue }
+        if args.condition != 0 && m.condition != args.condition { continue }
+        if !ag_mark_bid_matches(req.project, args.bid, m.bid) { continue }
+        if args.area is .Some(area) && m.area != area { continue }
+        if args.kind is .Some(kind) && m.kind != kind { continue }
+        if total >= args.offset && marks.len() < limit {
+            marks.push(m.clone())
+        }
+        total += 1
+    }
+    AgMarksOut {
+        project_id: req.access.project_id.clone(),
+        rev: req.rev,
+        total,
+        offset: args.offset,
+        limit,
+        marks,
+    }
+}
+
+priv fn ag_handle_call_message(
+    mut s: mcp.Session,
+    req: AgRequest,
+    call: mcp.Tool.Call,
+) -> str {
+    let state = ag_capture_session(s, req.session)
+    match call.name {
+        "inspect_project" => {
+            if !ag_check_keys(call.arguments_raw, ["project_id"]) {
+                return ag_reply_error(mut s, req.session, call.id, "Unknown argument in inspect_project.")
+            }
+            let args = std.json.decode_bytes<AgProjectArgs>(call.arguments_raw) catch {
+                std.json.Bad => return ag_reply_error(mut s, req.session, call.id, "Invalid arguments for inspect_project."),
+            }
+            let scope_err = ag_check_scope(req.access, args.project_id)
+            if !scope_err.is_empty() {
+                return ag_reply_error(mut s, req.session, call.id, scope_err)
+            }
+            std.json.encode<AgResponse>(AgResponse { kind: "need_project", session: state })
+        }
+        "inspect_marks" => {
+            if !ag_check_keys(call.arguments_raw, ["project_id", "sheet", "condition", "bid", "area", "kind", "offset", "limit"]) {
+                return ag_reply_error(mut s, req.session, call.id, "Unknown argument in inspect_marks.")
+            }
+            let args = std.json.decode_bytes<AgMarksArgs>(call.arguments_raw) catch {
+                std.json.Bad => return ag_reply_error(mut s, req.session, call.id, "Invalid arguments for inspect_marks."),
+            }
+            let scope_err = ag_check_scope(req.access, args.project_id)
+            if !scope_err.is_empty() {
+                return ag_reply_error(mut s, req.session, call.id, scope_err)
+            }
+            std.json.encode<AgResponse>(AgResponse { kind: "need_project", session: state })
+        }
+        "read_estimate" | "export_csv" => {
+            if !ag_check_keys(call.arguments_raw, ["project_id", "sheet", "bid", "area"]) {
+                return ag_reply_error(mut s, req.session, call.id, "Unknown argument in ${call.name}.")
+            }
+            let args = std.json.decode_bytes<AgReportArgs>(call.arguments_raw) catch {
+                std.json.Bad => return ag_reply_error(mut s, req.session, call.id, "Invalid arguments for ${call.name}."),
+            }
+            let scope_err = ag_check_scope(req.access, args.project_id)
+            if !scope_err.is_empty() {
+                return ag_reply_error(mut s, req.session, call.id, scope_err)
+            }
+            std.json.encode<AgResponse>(AgResponse { kind: "need_project", session: state })
+        }
+        "validate_action" => {
+            if !ag_check_keys(call.arguments_raw, ["project_id", "action"]) {
+                return ag_reply_error(mut s, req.session, call.id, "Unknown argument in validate_action.")
+            }
+            let args = std.json.decode_bytes<AgValidateArgs>(call.arguments_raw) catch {
+                std.json.Bad => return ag_reply_error(mut s, req.session, call.id, "Invalid arguments for validate_action."),
+            }
+            let scope_err = ag_check_scope(req.access, args.project_id)
+            if !scope_err.is_empty() {
+                return ag_reply_error(mut s, req.session, call.id, scope_err)
+            }
+            std.json.encode<AgResponse>(AgResponse { kind: "need_project", session: state })
+        }
+        "apply_action" => {
+            if !ag_check_keys(call.arguments_raw, ["project_id", "expected_rev", "request_id", "action"]) {
+                return ag_reply_error(mut s, req.session, call.id, "Unknown argument in apply_action.")
+            }
+            let args = std.json.decode_bytes<AgApplyArgs>(call.arguments_raw) catch {
+                std.json.Bad => return ag_reply_error(mut s, req.session, call.id, "Invalid arguments for apply_action."),
+            }
+            let scope_err = ag_check_scope(req.access, args.project_id)
+            if !scope_err.is_empty() {
+                return ag_reply_error(mut s, req.session, call.id, scope_err)
+            }
+            if !req.access.write {
+                return ag_reply_error(mut s, req.session, call.id, "Write access required for this grant.")
+            }
+            if args.expected_rev < 1 {
+                return ag_reply_error(mut s, req.session, call.id, "expected_rev must be >= 1.")
+            }
+            if !ag_valid_request_id(args.request_id) {
+                return ag_reply_error(mut s, req.session, call.id, "Invalid request_id: must be 1..256 bytes without control characters.")
+            }
+            let policy = ag_policy_error(plan.Project {}, args.action, false)
+            if !policy.is_empty() {
+                return ag_reply_error(mut s, req.session, call.id, policy)
+            }
+            let fp = ag_fingerprint_input(req.access.project_id, args.expected_rev, args.action)
+            std.json.encode<AgResponse>(AgResponse {
+                kind: "need_project",
+                session: state,
+                check_receipt: true,
+                request_id: args.request_id.clone(),
+                expected_rev: args.expected_rev,
+                fingerprint_input: fp,
+            })
+        }
+        _ => ag_reply_error(mut s, req.session, call.id, "Unknown tool: ${call.name}"),
+    }
+}
+
+priv fn ag_handle_call_execute(
+    mut s: mcp.Session,
+    req: AgRequest,
+    call: mcp.Tool.Call,
+) -> str {
+    if !req.host_error.is_empty() {
+        return ag_reply_error(mut s, req.session, call.id, req.host_error)
+    }
+    if req.project_id != req.access.project_id || req.access.project_id.is_empty() {
+        return ag_reply_error(mut s, req.session, call.id, "Cross-project access denied.")
+    }
+    match call.name {
+        "inspect_project" => {
+            let args = std.json.decode_bytes<AgProjectArgs>(call.arguments_raw) catch {
+                std.json.Bad => return ag_reply_error(mut s, req.session, call.id, "Invalid arguments for inspect_project."),
+            }
+            let scope_err = ag_check_scope(req.access, args.project_id)
+            if !scope_err.is_empty() {
+                return ag_reply_error(mut s, req.session, call.id, scope_err)
+            }
+            ag_reply_structured<AgProjectOut>(mut s, req.session, call.id, ag_run_inspect_project(req))
+        }
+        "inspect_marks" => {
+            let args = std.json.decode_bytes<AgMarksArgs>(call.arguments_raw) catch {
+                std.json.Bad => return ag_reply_error(mut s, req.session, call.id, "Invalid arguments for inspect_marks."),
+            }
+            let scope_err = ag_check_scope(req.access, args.project_id)
+            if !scope_err.is_empty() {
+                return ag_reply_error(mut s, req.session, call.id, scope_err)
+            }
+            ag_reply_structured<AgMarksOut>(mut s, req.session, call.id, ag_run_inspect_marks(req, args))
+        }
+        "read_estimate" => {
+            let args = std.json.decode_bytes<AgReportArgs>(call.arguments_raw) catch {
+                std.json.Bad => return ag_reply_error(mut s, req.session, call.id, "Invalid arguments for read_estimate."),
+            }
+            let scope_err = ag_check_scope(req.access, args.project_id)
+            if !scope_err.is_empty() {
+                return ag_reply_error(mut s, req.session, call.id, scope_err)
+            }
+            let report = plan.report(req.project, args.sheet, args.bid, args.area)
+            let out = AgEstimateOut {
+                project_id: req.access.project_id.clone(),
+                rev: req.rev,
+                sheet: args.sheet,
+                bid: args.bid,
+                area: args.area.clone(),
+                unit: req.project.unit.clone(),
+                report,
+            }
+            ag_reply_structured<AgEstimateOut>(mut s, req.session, call.id, out)
+        }
+        "export_csv" => {
+            let args = std.json.decode_bytes<AgReportArgs>(call.arguments_raw) catch {
+                std.json.Bad => return ag_reply_error(mut s, req.session, call.id, "Invalid arguments for export_csv."),
+            }
+            let scope_err = ag_check_scope(req.access, args.project_id)
+            if !scope_err.is_empty() {
+                return ag_reply_error(mut s, req.session, call.id, scope_err)
+            }
+            let report = plan.report(req.project, args.sheet, args.bid, args.area)
+            let csv = plan.export_csv(req.project, report)
+            let out = AgCsvOut {
+                project_id: req.access.project_id.clone(),
+                rev: req.rev,
+                sheet: args.sheet,
+                bid: args.bid,
+                area: args.area.clone(),
+                csv,
+            }
+            ag_reply_structured<AgCsvOut>(mut s, req.session, call.id, out)
+        }
+        "validate_action" => {
+            let args = std.json.decode_bytes<AgValidateArgs>(call.arguments_raw) catch {
+                std.json.Bad => return ag_reply_error(mut s, req.session, call.id, "Invalid arguments for validate_action."),
+            }
+            let scope_err = ag_check_scope(req.access, args.project_id)
+            if !scope_err.is_empty() {
+                return ag_reply_error(mut s, req.session, call.id, scope_err)
+            }
+            let policy = ag_policy_error(req.project, args.action, true)
+            if !policy.is_empty() {
+                let out = AgValidateOut {
+                    project_id: req.access.project_id.clone(),
+                    rev: req.rev,
+                    op: args.action.op.clone(),
+                    valid: false,
+                    policy_denied: true,
+                    error: policy,
+                    counts: ag_counts(req.project),
+                }
+                return ag_reply_structured<AgValidateOut>(mut s, req.session, call.id, out)
+            }
+            let draft = req.project.clone()
+            let err = plan.apply(mut draft, args.action)
+            let out = AgValidateOut {
+                project_id: req.access.project_id.clone(),
+                rev: req.rev,
+                op: args.action.op.clone(),
+                valid: err.is_empty(),
+                policy_denied: false,
+                error: err,
+                counts: if err.is_empty() { ag_counts(draft) } else { ag_counts(req.project) },
+            }
+            ag_reply_structured<AgValidateOut>(mut s, req.session, call.id, out)
+        }
+        "apply_action" => {
+            let args = std.json.decode_bytes<AgApplyArgs>(call.arguments_raw) catch {
+                std.json.Bad => return ag_reply_error(mut s, req.session, call.id, "Invalid arguments for apply_action."),
+            }
+            let scope_err = ag_check_scope(req.access, args.project_id)
+            if !scope_err.is_empty() {
+                return ag_reply_error(mut s, req.session, call.id, scope_err)
+            }
+            if !req.access.write {
+                return ag_reply_error(mut s, req.session, call.id, "Write access required for this grant.")
+            }
+            if args.expected_rev < 1 || !ag_valid_request_id(args.request_id) {
+                return ag_reply_error(mut s, req.session, call.id, "Invalid expected_rev or request_id.")
+            }
+            if req.replay {
+                let out = AgApplyOut {
+                    project_id: req.access.project_id.clone(),
+                    rev: req.rev,
+                    op: args.action.op.clone(),
+                    request_id: args.request_id.clone(),
+                    replayed: true,
+                    counts: ag_counts(req.project),
+                }
+                return ag_reply_structured<AgApplyOut>(mut s, req.session, call.id, out)
+            }
+            let policy = ag_policy_error(req.project, args.action, true)
+            if !policy.is_empty() {
+                return ag_reply_error(mut s, req.session, call.id, policy)
+            }
+            if args.expected_rev != req.rev {
+                return ag_reply_error(mut s, req.session, call.id, "Stale revision: expected ${args.expected_rev}, current ${req.rev}.")
+            }
+            let draft = req.project.clone()
+            let err = plan.apply(mut draft, args.action)
+            if !err.is_empty() {
+                return ag_reply_error(mut s, req.session, call.id, err)
+            }
+            let fp = ag_fingerprint_input(req.access.project_id, args.expected_rev, args.action)
+            let state = ag_capture_session(s, req.session)
+            std.json.encode<AgResponse>(AgResponse {
+                kind: "commit",
+                session: state,
+                expected_rev: req.rev,
+                request_id: args.request_id.clone(),
+                fingerprint_input: fp,
+                project: draft,
+            })
+        }
+        _ => ag_reply_error(mut s, req.session, call.id, "Unknown tool: ${call.name}"),
+    }
+}
+
+priv fn ag_handle_call_finalize(
+    mut s: mcp.Session,
+    req: AgRequest,
+    call: mcp.Tool.Call,
+) -> str {
+    if !req.host_error.is_empty() {
+        return ag_reply_error(mut s, req.session, call.id, req.host_error)
+    }
+    if req.project_id != req.access.project_id || req.access.project_id.is_empty() {
+        return ag_reply_error(mut s, req.session, call.id, "Cross-project access denied.")
+    }
+    if call.name != "apply_action" {
+        return ag_reply_error(mut s, req.session, call.id, "Unexpected finalize for tool: ${call.name}")
+    }
+    let args = std.json.decode_bytes<AgApplyArgs>(call.arguments_raw) catch {
+        std.json.Bad => return ag_reply_error(mut s, req.session, call.id, "Invalid arguments for apply_action."),
+    }
+    let out = AgApplyOut {
+        project_id: req.access.project_id.clone(),
+        rev: req.rev,
+        op: args.action.op.clone(),
+        request_id: args.request_id.clone(),
+        replayed: req.replay,
+        counts: ag_counts(req.project),
+    }
+    ag_reply_structured<AgApplyOut>(mut s, req.session, call.id, out)
+}
+
+/// Pure, stateless MCP stdio protocol step driven by the Node host adapter.
+/// Credentials never enter this function; only verified grant scope metadata is accepted.
+pub fn agent(input: [u8]) -> str {
+    let req = std.json.decode_bytes<AgRequest>(input) catch {
+        std.json.Bad => return ag_internal_error("Invalid agent host request."),
+    }
+    let s = ag_make_session() catch {
+        err => return ag_internal_error("Failed to initialize MCP server: ${err.message}"),
+    }
+    ag_replay_session(mut s, req.session)
+    let event = s.feed(req.message)
+    match move event {
+        .None => ag_done(mut s, req.session),
+        .Some(.Initialized { .. }) => ag_done(mut s, req.session),
+        .Some(.Cancelled { .. }) => ag_done(mut s, req.session),
+        .Some(.LogLevelChanged { .. }) => ag_done(mut s, req.session),
+        .Some(.CallTool { call }) => {
+            if req.kind == "message" {
+                ag_handle_call_message(mut s, req, call)
+            } else if req.kind == "execute" {
+                ag_handle_call_execute(mut s, req, call)
+            } else if req.kind == "finalize" {
+                ag_handle_call_finalize(mut s, req, call)
+            } else {
+                ag_reply_error(mut s, req.session, call.id, "Unknown agent request kind.")
+            }
+        }
+        .Some(.ListResources { .. })
+        | .Some(.ReadResource { .. })
+        | .Some(.ListPrompts { .. })
+        | .Some(.GetPrompt { .. }) => ag_done(mut s, req.session),
+    }
+}

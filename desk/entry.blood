@@ -1,0 +1,85 @@
+namespace desk
+
+@derive(std.Json)
+pub struct View {
+    pub sheet: u64 = 0
+    pub condition: u64 = 0
+    pub selected: u64 = 0
+    pub bid: u64 = 0
+    pub area: str = ""
+    pub tool: str = "select"
+    pub tab: str = "takeoff"
+    pub panel: str = ""
+    pub group: str = "condition"
+    pub filter: str = ""
+    pub legend: bool = false
+}
+
+@derive(std.Json)
+pub struct Input {
+    pub rows: Vec<str> = []
+    pub project: plan.Project = plan.Project {}
+    pub action: plan.Action = plan.Action { op: "read" }
+    pub view: View = View {}
+}
+
+@derive(std.Json)
+pub struct Output {
+    pub matches: Vec<plan.Point> = []
+    pub project: plan.Project
+    pub suggestion: Option<plan.Suggestion> = .None
+    pub error: str = ""
+    pub body: str = ""
+    pub csv: str = ""
+    pub report: plan.Report = plan.Report {}
+}
+
+pub fn run(move req: Input) -> Output {
+    let p = req.project
+    let s = req.view
+    let a = req.action
+    if a.op == "sample" { p = plan.sample() }
+    if a.op == "find-symbols" && a.points.len() == 2 {
+        return Output { project:p, matches:plan.find_symbols(req.rows,a.points[0],a.points[1]) }
+    }
+    let problem = plan.validate(p)
+    if !problem.is_empty() { return Output { project:p, error:problem } }
+    if a.op == "validate" || a.op == "sample" { return Output { project:p } }
+    if a.op == "suggest" {
+        for page in p.sheets {
+            if page.id != a.sheet { continue }
+            let text = a.fields.get("text") ?? ""
+            let suggested = plan.suggest(text,page.ppi,p.unit)
+            return Output { project:p, suggestion:.Some(suggested) }
+        }
+        return Output { project:p, error:"Select a sheet first." }
+    }
+    if a.op == "form" { return Output { body:form(p,s), project:p } }
+    if a.op != "read" && a.op != "csv" {
+        let error = plan.apply(mut p,a)
+        return Output { project:p, error }
+    }
+    let sheet = if s.tab == "takeoff" { s.sheet } else { 0u64 }
+    let r = plan.report(p,sheet,s.bid,s.area)
+    if a.op == "csv" { return Output { csv:plan.export_csv(p,r), project:p } }
+    let body = screen(p,s,r)
+    Output { project:p, report:r, body }
+}
+
+priv fn write(body: str, mut output: [u8]) -> u32 {
+    if body.len() <= output.len() {
+        for i in 0..body.len() { output[i] = body.byte(i) }
+    }
+    body.len().to_u32()
+}
+
+@export("render")
+pub fn render(input: [u8], mut output: [u8]) -> u32 {
+    let req = std.json.decode_bytes<Input>(input) catch { std.json.Bad => return 0u32 }
+    write(std.json.encode(run(move req)),mut output)
+}
+
+@export("agent")
+pub fn rpc(input: [u8], mut output: [u8]) -> u32 {
+    write(agent(input),mut output)
+}

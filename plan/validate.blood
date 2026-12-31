@@ -1,0 +1,100 @@
+namespace plan
+
+priv fn is_color(value: str) -> bool {
+    if value.len() != 7 || !value.starts_with("#") { return false }
+    for i in 1..7 {
+        let ch = value.byte(i)
+        if !(ch >= 48 && ch <= 57 || ch >= 65 && ch <= 70 || ch >= 97 && ch <= 102) { return false }
+    }
+    true
+}
+
+priv fn label(s: str) -> bool { !s.trim().is_empty() && s.len() <= 512 }
+priv fn size(n: f64) -> bool { n.is_finite() && n >= 0.0 && n <= 10000.0 }
+
+priv fn id_ok(mut ids: std.Set<u64>, id: u64, next: u64) -> bool {
+    id > 0 && id < next && ids.insert(id)
+}
+
+priv fn shape(m: Mark) -> bool {
+    let n = m.points.len()
+    match m.kind {
+        "area" | "zone" => n >= 3 && valid_polygon(m.points),
+        "line" | "ink" => n >= 2,
+        "count" | "attachment" | "note" | "link" => n == 1,
+        "dimension" | "arrow" | "highlight" | "cloud" | "rectangle" | "oval" | "callout" => n == 2,
+        _ => false
+    }
+}
+
+priv fn fits(pts: Vec<Point>, page: Sheet) -> bool {
+    if pts.len() > 4096 { return false }
+    for pt in pts {
+        if !pt.x.is_finite() || !pt.y.is_finite() || pt.x < 0.0 || pt.y < 0.0 || pt.x > page.width || pt.y > page.height { return false }
+    }
+    true
+}
+
+pub fn validate(p: Project) -> str {
+    if p.version != 1 || p.next == 0 || p.next >= 999999999 { return "Unsupported project format." }
+    if !label(p.name) || (p.unit != "ft" && p.unit != "m") || p.notes.len() > 32000 { return "Check project name, units and notes." }
+    if !size(p.markup) || !size(p.tax) || p.tax > 100.0 { return "Check tax and markup percentages." }
+    if p.marks.len() > 50000 || p.conditions.len() > 3000 || p.sheets.len() > 2000 { return "Project exceeds the document limit." }
+    let ids: std.Set<u64> = std.Set.new()
+    let pages: Map<u64,u64> = Map.new()
+    let styles: Map<u64,str> = Map.new()
+    let kinds: Vec<str> = ["area","line","count","attachment"]
+    let bases: Vec<str> = ["primary","area","length","volume","count"]
+    let bids: std.Set<u64> = std.Set.new()
+    for b in p.bids {
+        if !id_ok(mut ids,b.id,p.next) || !label(b.name) || (b.kind != "alternate" && b.kind != "change") { return "Check the option name and type." }
+        let _ = bids.insert(b.id)
+    }
+    for i in 0..p.sheets.len() {
+        let page = p.sheets[i]
+        if !id_ok(mut ids,page.id,p.next) || !label(page.name) || !label(page.asset) { return "Check sheet name and source." }
+        if !(page.width >= 1.0 && page.height >= 1.0 && page.width <= 50000.0 && page.height <= 50000.0) { return "Invalid sheet dimensions." }
+        if !size(page.scale) || page.scale > 100.0 || !size(page.ppi) || (page.verified && page.scale == 0.0) || page.repeat < 1 || page.repeat > 10000 { return "Check scale and sheet repetitions." }
+        if page.rotation >= 360 || page.rotation % 90 != 0 || !(page.zoom >= 0.01 && page.zoom <= 100.0 && page.angle.abs() <= 360.0 && page.dx.abs() <= 50000.0 && page.dy.abs() <= 50000.0) { return "Check the sheet alignment." }
+        pages.insert(page.id,i)
+    }
+    for page in p.sheets {
+        if page.overlay != 0 && (page.overlay == page.id || !pages.contains(page.overlay)) { return "Select a different revision." }
+    }
+    for c in p.conditions {
+        if !id_ok(mut ids,c.id,p.next) || !label(c.name) || !is_color(c.color) { return "Check the condition name and color." }
+        if !kinds.contains(c.kind) || !bases.contains(c.basis) { return "Invalid measurement type." }
+        if !size(c.height) || !size(c.depth) || !size(c.width) || !size(c.slope) || c.slope > 100.0 || !size(c.waste) || c.waste > 1000.0 { return "Check dimensions, slope and waste." }
+        if c.material > 100000000 || c.labor > 100000000 || c.sub > 100000000 { return "Rates must be between 0 and 1,000,000." }
+        styles.insert(c.id,c.kind.clone())
+    }
+    for m in p.marks {
+        if !id_ok(mut ids,m.id,p.next) || (m.bid != 0 && !bids.contains(m.bid)) { return "Check the mark and bid." }
+        let i = pages.get(m.sheet) catch { NotFound => return "Sheet not found." }
+        if !fits(m.points,p.sheets[i]) || !shape(m) { return "Keep marks on the sheet and avoid crossing edges." }
+        if m.repeat < 1 || m.repeat > 10000 || m.text.len() > 4096 || m.area.len() > 240 { return "Check repetitions, location or note length." }
+        let measured = kinds.contains(m.kind)
+        if measured && (styles.get(m.condition) ?? "") != m.kind || !measured && m.condition != 0 { return "Choose a matching condition." }
+        if m.kind == "link" && !pages.contains(m.target) { return "Select a link destination." }
+        if m.kind == "attachment" {
+            let found = false
+            for host in p.marks {
+                if host.id == m.parent && host.sheet == m.sheet && host.bid == m.bid && (host.kind == "line" || host.kind == "area") { found = true }
+            }
+            if !found { return "Select a host line or area for this opening." }
+        } else if m.parent != 0 { return "Only attachments may have a host." }
+        if m.kind == "line" || m.kind == "dimension" {
+            for j in 1..m.points.len() {
+                if distance(m.points[j-1],m.points[j]) < 0.000001 { return "Choose distinct endpoints." }
+            }
+        }
+        if !m.holes.is_empty() {
+            for hole in m.holes {
+                if m.kind != "area" || !fits(hole,p.sheets[i]) { return "Invalid opening." }
+            }
+            let problem = edit_check_holes(m.points,m.holes)
+            if !problem.is_empty() { return problem }
+        }
+    }
+    validate_zones(p)
+}

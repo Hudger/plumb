@@ -1,0 +1,776 @@
+namespace plan
+
+// Heuristics for reading a sheet candidate from searchable PDF text.
+// Deterministic and offline: no network, no model calls, no file access.
+
+@derive(std.Json)
+pub struct Suggestion {
+    pub name: str
+    pub scale: f64
+    pub label: str
+    pub links: Vec<str>,
+}
+
+@derive(Copy)
+priv struct SgSpan {
+    start: u64,
+    end: u64,
+    value: f64,
+}
+
+priv struct SgScale {
+    meters_per_inch: f64,
+    label: str,
+}
+
+@derive(Copy)
+priv struct SgCode {
+    end: u64,
+}
+
+priv fn sg_is_digit(b: u8) -> bool { b >= 48 && b <= 57 }
+priv fn sg_is_upper(b: u8) -> bool { b >= 65 && b <= 90 }
+priv fn sg_is_alpha(b: u8) -> bool { (b >= 65 && b <= 90) || (b >= 97 && b <= 122) }
+priv fn sg_is_alnum(b: u8) -> bool { sg_is_alpha(b) || sg_is_digit(b) }
+
+priv fn sg_find(s: str, needle: str, from: u64) -> Option<u64> {
+    if from > s.len() { return .None }
+    let at = std.text.find_from(s, needle, from) catch { NotFound => return .None }
+    .Some(at)
+}
+
+priv fn sg_norm(s: str) -> str {
+    let t = s.replace("\r\n", "\n").replace("\r", " ").replace("\t", " ")
+    let t = t.replace("\u{00a0}", " ").replace("\u{2018}", "'").replace("\u{2019}", "'")
+    let t = t.replace("\u{201c}", "\"").replace("\u{201d}", "\"").replace("\u{2032}", "'")
+    let t = t.replace("\u{2033}", "\"").replace("\u{2013}", "-").replace("\u{2014}", "-")
+    let t = t.replace("\u{2212}", "-").replace("\u{00bc}", " 1/4").replace("\u{00bd}", " 1/2")
+    t.replace("\u{00be}", " 3/4")
+}
+
+priv fn sg_skip_space_fwd(s: str, pos: u64) -> u64 {
+    let i = pos
+    while i < s.len() && (s.byte(i) == 32 || s.byte(i) == 9) { i += 1 }
+    i
+}
+
+priv fn sg_skip_space_back(s: str, pos: u64) -> u64 {
+    let i = pos
+    while i > 0 && (s.byte(i - 1) == 32 || s.byte(i - 1) == 9) { i -= 1 }
+    i
+}
+
+priv fn sg_digits(s: str, a: u64, b: u64) -> Option<f64> {
+    if a >= b || b - a > 9 { return .None }
+    let n: u64 = 0
+    let i = a
+    while i < b {
+        let c = s.byte(i)
+        if !sg_is_digit(c) { return .None }
+        n = n * 10 + (c - 48).to_u64()
+        i += 1
+    }
+    .Some(n.to_f64())
+}
+
+priv fn sg_boundary_before(s: str, start: u64) -> bool {
+    if start == 0 { return true }
+    let c = s.byte(start - 1)
+    !sg_is_alnum(c) && c != 46 && c != 47 && c != 45
+}
+
+priv fn sg_number_back(s: str, end: u64) -> Option<SgSpan> {
+    if end == 0 { return .None }
+    let den_end = end
+    let den_start = den_end
+    while den_start > 0 && sg_is_digit(s.byte(den_start - 1)) { den_start -= 1 }
+    if den_start < den_end && den_start > 0 && s.byte(den_start - 1) == 47 {
+        let slash = den_start - 1
+        let num_end = slash
+        let num_start = num_end
+        while num_start > 0 && sg_is_digit(s.byte(num_start - 1)) { num_start -= 1 }
+        if num_start < num_end {
+            let .Some(den) = sg_digits(s, den_start, den_end) else { return .None }
+            let .Some(num) = sg_digits(s, num_start, num_end) else { return .None }
+            if den > 0.0 {
+                let whole: f64 = 0.0
+                let start = num_start
+                let p = num_start
+                let has_dash = p > 0 && s.byte(p - 1) == 45
+                if has_dash {
+                    p -= 1
+                } else {
+                    while p > 0 && s.byte(p - 1) == 32 { p -= 1 }
+                }
+                if p > 0 && sg_is_digit(s.byte(p - 1)) {
+                    let w_end = p
+                    let w_start = w_end
+                    while w_start > 0 && sg_is_digit(s.byte(w_start - 1)) { w_start -= 1 }
+                    let .Some(w) = sg_digits(s, w_start, w_end) else { return .None }
+                    whole = w
+                    start = w_start
+                } else if has_dash {
+                    return .None
+                }
+                if sg_boundary_before(s, start) {
+                    return .Some(SgSpan { start, end, value: whole + num / den })
+                }
+            }
+        }
+    }
+    let i = end
+    let seen_dot = false
+    while i > 0 {
+        let c = s.byte(i - 1)
+        if sg_is_digit(c) {
+            i -= 1
+            continue
+        }
+        if c == 46 && !seen_dot {
+            seen_dot = true
+            i -= 1
+            continue
+        }
+        break
+    }
+    if i == end { return .None }
+    if s.byte(i) == 46 || s.byte(end - 1) == 46 { return .None }
+    if !sg_boundary_before(s, i) { return .None }
+    let v = std.num.parse_f64(s[i..end]) catch { std.Malformed => return .None }
+    if !v.is_finite() { return .None }
+    .Some(SgSpan { start: i, end, value: v })
+}
+
+priv fn sg_number_fwd(s: str, pos: u64) -> Option<SgSpan> {
+    let n = s.len()
+    let start = pos
+    let i = pos
+    while i < n && sg_is_digit(s.byte(i)) { i += 1 }
+    if i == start { return .None }
+    let decimal = false
+    if i < n && s.byte(i) == 46 {
+        let dot = i
+        let j = dot + 1
+        while j < n && sg_is_digit(s.byte(j)) { j += 1 }
+        if j == dot + 1 { return .None }
+        i = j
+        decimal = true
+    }
+    if !decimal && i < n && s.byte(i) == 47 {
+        let slash = i
+        let j = slash + 1
+        while j < n && sg_is_digit(s.byte(j)) { j += 1 }
+        if j == slash + 1 { return .None }
+        let .Some(num) = sg_digits(s, start, slash) else { return .None }
+        let .Some(den) = sg_digits(s, slash + 1, j) else { return .None }
+        if den <= 0.0 { return .None }
+        return .Some(SgSpan { start, end: j, value: num / den })
+    }
+    if decimal {
+        let v = std.num.parse_f64(s[start..i]) catch { std.Malformed => return .None }
+        if !v.is_finite() { return .None }
+        return .Some(SgSpan { start, end: i, value: v })
+    }
+    let whole_end = i
+    let .Some(whole) = sg_digits(s, start, whole_end) else { return .None }
+    let p = i
+    let sep = false
+    if p < n && s.byte(p) == 45 {
+        sep = true
+        p += 1
+    } else {
+        let q = sg_skip_space_fwd(s, p)
+        if q > p {
+            sep = true
+            p = q
+        }
+    }
+    if sep {
+        let fstart = p
+        let d = p
+        while d < n && sg_is_digit(s.byte(d)) { d += 1 }
+        if d > fstart && d < n && s.byte(d) == 47 {
+            let slash = d
+            let e = slash + 1
+            while e < n && sg_is_digit(s.byte(e)) { e += 1 }
+            if e > slash + 1 {
+                let .Some(a) = sg_digits(s, fstart, slash) else { return .None }
+                let .Some(b) = sg_digits(s, slash + 1, e) else { return .None }
+                if b <= 0.0 { return .None }
+                return .Some(SgSpan { start, end: e, value: whole + a / b })
+            }
+        }
+    }
+    .Some(SgSpan { start, end: whole_end, value: whole })
+}
+
+priv fn sg_left_inches(low: str, eq: u64) -> Option<SgSpan> {
+    let end = sg_skip_space_back(low, eq)
+    if end == 0 { return .None }
+    let unit_start = end
+    let unit_alpha = false
+    if low.byte(end - 1) == 34 {
+        unit_start = end - 1
+    } else if end >= 6 && std.text.matches_at(low, end - 6, "inches") {
+        unit_start = end - 6
+        unit_alpha = true
+    } else if end >= 4 && std.text.matches_at(low, end - 4, "inch") {
+        unit_start = end - 4
+        unit_alpha = true
+    } else if end >= 2 && std.text.matches_at(low, end - 2, "in") {
+        unit_start = end - 2
+        unit_alpha = true
+    } else {
+        return .None
+    }
+    if unit_alpha {
+        if unit_start > 0 && sg_is_alpha(low.byte(unit_start - 1)) { return .None }
+        if end < low.len() && sg_is_alnum(low.byte(end)) { return .None }
+    }
+    let num_end = sg_skip_space_back(low, unit_start)
+    let .Some(span) = sg_number_back(low, num_end) else { return .None }
+    .Some(span)
+}
+
+priv fn sg_right_feet(low: str, pos: u64) -> Option<SgSpan> {
+    let n = low.len()
+    let i = sg_skip_space_fwd(low, pos)
+    let .Some(num) = sg_number_fwd(low, i) else { return .None }
+    let j = sg_skip_space_fwd(low, num.end)
+    let feet_ok = false
+    let quote_feet = false
+    let unit_end = j
+    if j < n && low.byte(j) == 39 {
+        feet_ok = true
+        quote_feet = true
+        unit_end = j + 1
+    } else if j + 2 <= n && std.text.matches_at(low, j, "ft") {
+        feet_ok = true
+        unit_end = j + 2
+    } else if j + 4 <= n && std.text.matches_at(low, j, "feet") {
+        feet_ok = true
+        unit_end = j + 4
+    } else if j + 4 <= n && std.text.matches_at(low, j, "foot") {
+        feet_ok = true
+        unit_end = j + 4
+    }
+    if !feet_ok { return .None }
+    if unit_end < n {
+        let c = low.byte(unit_end)
+        if !quote_feet && sg_is_alnum(c) { return .None }
+        if quote_feet && sg_is_alpha(c) { return .None }
+    }
+    let total = num.value
+    let end = unit_end
+    if quote_feet {
+        let p = sg_skip_space_fwd(low, end)
+        let dash = false
+        if p < n && low.byte(p) == 45 {
+            dash = true
+            p = sg_skip_space_fwd(low, p + 1)
+        }
+        if p < n && sg_is_digit(low.byte(p)) {
+            let .Some(inch) = sg_number_fwd(low, p) else { return .None }
+            let q = sg_skip_space_fwd(low, inch.end)
+            let inch_ok = false
+            let iend = q
+            if q < n && low.byte(q) == 34 {
+                inch_ok = true
+                iend = q + 1
+            } else if q + 6 <= n && std.text.matches_at(low, q, "inches") {
+                inch_ok = true
+                iend = q + 6
+            } else if q + 4 <= n && std.text.matches_at(low, q, "inch") {
+                inch_ok = true
+                iend = q + 4
+            } else if q + 2 <= n && std.text.matches_at(low, q, "in") {
+                inch_ok = true
+                iend = q + 2
+            }
+            if inch_ok {
+                total += inch.value / 12.0
+                end = iend
+            } else if dash {
+                return .None
+            }
+        } else if dash {
+            return .None
+        }
+    }
+    if !total.is_finite() { return .None }
+    .Some(SgSpan { start: num.start, end, value: total })
+}
+
+priv fn sg_not_to_scale(low: str) -> bool {
+    if low.contains("not to scale") || low.contains("do not scale") || low.contains("n.t.s") {
+        return true
+    }
+    let from: u64 = 0
+    let at = from
+    while at < low.len() {
+        let .Some(hit) = sg_find(low, "nts", at) else { break }
+        let before_ok = hit == 0 || !sg_is_alnum(low.byte(hit - 1))
+        let after = hit + 3
+        let after_ok = after >= low.len() || !sg_is_alnum(low.byte(after))
+        if before_ok && after_ok { return true }
+        at = hit + 1
+    }
+    false
+}
+
+priv fn sg_prefix_ok(prefix: str) -> bool {
+    match prefix {
+        "a" | "s" | "e" | "m" | "p" | "c" | "i" | "l" | "g" | "t" | "h" | "x" | "q" | "z" | "f" | "d" => true,
+        "fp" | "fa" | "fs" | "ad" | "id" | "av" | "ac" | "el" | "me" | "pl" | "st" | "ci" | "la" | "te" | "ar" | "sp" | "td" | "sd" | "pt" | "in" | "lt" | "ch" | "co" | "ex" | "si" | "gr" | "dt" => true,
+        _ => false,
+    }
+}
+
+priv fn sg_code_at(clean: str, low: str, pos: u64) -> Option<SgCode> {
+    let n = low.len()
+    if pos >= n { return .None }
+    if pos > 0 {
+        let prev = low.byte(pos - 1)
+        if sg_is_alnum(prev) || prev == 46 || prev == 47 || prev == 45 { return .None }
+    }
+    if !sg_is_upper(clean.byte(pos)) { return .None }
+    let i = pos + 1
+    if i < n && sg_is_upper(clean.byte(i)) { i += 1 }
+    if i < n && sg_is_alpha(low.byte(i)) { return .None }
+    let pstart = pos
+    let pend = i
+    if i < n && low.byte(i) == 45 {
+        if i + 1 < n && sg_is_digit(low.byte(i + 1)) {
+            i += 1
+        } else {
+            return .None
+        }
+    }
+    let dstart = i
+    let dcount: u64 = 0
+    while i < n && sg_is_digit(low.byte(i)) && dcount < 4 {
+        i += 1
+        dcount += 1
+    }
+    if dcount == 0 { return .None }
+    if i < n && sg_is_digit(low.byte(i)) { return .None }
+    let total_digits = dcount
+    if i < n && low.byte(i) == 46 {
+        let j = i + 1
+        let c: u64 = 0
+        while j < n && sg_is_digit(low.byte(j)) && c < 2 {
+            j += 1
+            c += 1
+        }
+        if c > 0 {
+            if j < n && sg_is_digit(low.byte(j)) { return .None }
+            i = j
+            total_digits += c
+        }
+    }
+    if total_digits < 2 { return .None }
+    if i < n {
+        let nx = low.byte(i)
+        if sg_is_alnum(nx) || nx == 47 { return .None }
+        if nx == 46 && i + 1 < n && sg_is_digit(low.byte(i + 1)) { return .None }
+    }
+    let prefix = low[pstart..pend]
+    if !sg_prefix_ok(prefix) { return .None }
+    let _ = dstart
+    .Some(SgCode { end: i })
+}
+
+priv fn sg_collapse(s: str) -> str {
+    // Copy contiguous chunks while collapsing ASCII whitespace.
+    let n = s.len()
+    let res = ""
+    let started = false
+    let pending = false
+    let i = 0
+    while i < n {
+        let c = s.byte(i)
+        if c == 32 || c == 9 || c == 10 || c == 13 {
+            if started { pending = true }
+            i += 1
+            continue
+        }
+        let j = i + 1
+        while j < n {
+            let b = s.byte(j)
+            if b == 32 || b == 9 || b == 10 || b == 13 { break }
+            j += 1
+        }
+        if pending {
+            res.push(" ")
+            pending = false
+        }
+        res.push(s[i..j])
+        started = true
+        i = j
+    }
+    res
+}
+
+priv fn sg_trim_marks(s: str) -> str {
+    let n = s.len()
+    let a: u64 = 0
+    let b: u64 = n
+    while a < b {
+        let c = s.byte(a)
+        if c == 32 || c == 45 || c == 58 || c == 44 || c == 46 || c == 183 { a += 1 } else { break }
+    }
+    while b > a {
+        let c = s.byte(b - 1)
+        if c == 32 || c == 45 || c == 58 || c == 44 || c == 46 { b -= 1 } else { break }
+    }
+    s[a..b]
+}
+
+priv fn sg_title_line(line: str) -> Option<str> {
+    let t = sg_collapse(line)
+    if t.len() < 3 || t.len() > 80 { return .None }
+    let low = std.text.ascii_lower_str(t)
+    let letters: u64 = 0
+    let digits: u64 = 0
+    let n = low.len()
+    for i in 0..n {
+        let c = low.byte(i)
+        if sg_is_alpha(c) { letters += 1 } else if sg_is_digit(c) { digits += 1 }
+    }
+    if letters < 2 || digits > letters { return .None }
+    let bad = [
+        "scale", "revision", "date", "sheet no", "sheet number", "project no",
+        "project number", "drawn", "checked", "approved", "issued", "address",
+        "copyright", "consultant", "client", "notes", "north", "key plan",
+        "drawing no", "drawing number", "status", "phase", "discipline",
+        "do not", "not to", "1:", " = ", "@", "www.", "http", "tel", "fax",
+        "email", "license", "permit", "sheet", "drawing", "dwg",
+    ]
+    for b in bad {
+        if low.contains(b) { return .None }
+    }
+    if !low.contains(" ") {
+        let .Some(c) = sg_code_at(t, low, 0) else { return .Some(t) }
+        if c.end == low.len() { return .None }
+    }
+    .Some(t)
+}
+
+priv fn sg_labeled_code(clean_lines: Vec<str>, low_lines: Vec<str>) -> Option<str> {
+    let labels = [
+        "sheet number", "sheet no.", "sheet no", "sheet #", "sheet:",
+        "drawing number", "drawing no.", "drawing no", "dwg no.", "dwg no",
+        "dwg:", "drawing:",
+    ]
+    for li in 0..low_lines.len() {
+        let low = low_lines[li]
+        let clean = clean_lines[li]
+        for k in 0..labels.len() {
+            let key = labels[k]
+            let from: u64 = 0
+            while from < low.len() {
+                let .Some(at) = sg_find(low, key, from) else { break }
+                let before_ok = at == 0 || !sg_is_alnum(low.byte(at - 1))
+                if before_ok {
+                    let p = at + key.len()
+                    while p < low.len() {
+                        let c = low.byte(p)
+                        if c == 32 || c == 58 || c == 45 || c == 35 || c == 46 || c == 44 || c == 9 {
+                            p += 1
+                        } else {
+                            break
+                        }
+                    }
+                    let .Some(code) = sg_code_at(clean, low, p) else {
+                        from = at + 1
+                        continue
+                    }
+                    return .Some(clean[p..code.end].trim())
+                }
+                from = at + 1
+            }
+        }
+    }
+    .None
+}
+
+priv fn sg_labeled_title(clean_lines: Vec<str>, low_lines: Vec<str>) -> Option<str> {
+    let labels = ["sheet title", "drawing title", "plan title", "title:"]
+    for li in 0..low_lines.len() {
+        let low = low_lines[li]
+        let clean = clean_lines[li]
+        for k in 0..labels.len() {
+            let key = labels[k]
+            let from: u64 = 0
+            while from < low.len() {
+                let .Some(at) = sg_find(low, key, from) else { break }
+                let before_ok = at == 0 || !sg_is_alnum(low.byte(at - 1))
+                if before_ok {
+                    let p = at + key.len()
+                    while p < low.len() {
+                        let c = low.byte(p)
+                        if c == 32 || c == 58 || c == 45 || c == 9 { p += 1 } else { break }
+                    }
+                    let rest = sg_trim_marks(clean[p..clean.len()])
+                    if rest.len() >= 2 {
+                        let collapsed = sg_collapse(rest)
+                        if collapsed.len() <= 120 {
+                            let .Some(title) = sg_title_line(collapsed) else {
+                                // Explicitly labeled title may contain words such as "sheet".
+                                return .Some(collapsed)
+                            }
+                            return .Some(title)
+                        }
+                    }
+                }
+                from = at + 1
+            }
+        }
+    }
+    .None
+}
+
+priv fn sg_is_ref_before(low: str, pos: u64) -> bool {
+    let e = pos
+    while e > 0 && (low.byte(e - 1) == 32 || low.byte(e - 1) == 9) { e -= 1 }
+    let s = e
+    while s > 0 && sg_is_alpha(low.byte(s - 1)) { s -= 1 }
+    if s == e { return false }
+    let w = low[s..e]
+    w == "see" || w == "refer" || w == "ref" || w == "per" || w == "on" || w == "from" || w == "to" || w == "for" || w == "detail" || w == "match" || w == "similar" || w == "sheet" || w == "drawing"
+}
+
+priv fn sg_find_code_line(clean_lines: Vec<str>, low_lines: Vec<str>, code: str) -> Option<u64> {
+    for li in 0..low_lines.len() {
+        let low = low_lines[li]
+        let clean = clean_lines[li]
+        let i: u64 = 0
+        while i < low.len() {
+            let .Some(c) = sg_code_at(clean, low, i) else {
+                i += 1
+                continue
+            }
+            if clean[i..c.end] == code { return .Some(li) }
+            i = c.end
+        }
+    }
+    .None
+}
+
+priv fn sg_infer_title(clean_lines: Vec<str>, low_lines: Vec<str>, code: str) -> Option<str> {
+    let li_opt = sg_find_code_line(clean_lines, low_lines, code)
+    if li_opt is .Some(li) {
+        let low = low_lines[li]
+        let clean = clean_lines[li]
+        let i: u64 = 0
+        while i < low.len() {
+            let .Some(c) = sg_code_at(clean, low, i) else {
+                i += 1
+                continue
+            }
+            if clean[i..c.end] == code {
+                let after = sg_trim_marks(clean[c.end..clean.len()])
+                let before = sg_trim_marks(clean[0..i])
+                if sg_title_line(after) is .Some(t) { return .Some(t) }
+                if sg_title_line(before) is .Some(t) { return .Some(t) }
+                break
+            }
+            i = c.end
+        }
+        let offsets = [1u64, 2u64, 3u64]
+        for off in offsets {
+            if li >= off {
+                if sg_title_line(clean_lines[li - off]) is .Some(t) { return .Some(t) }
+            }
+            if li + off < clean_lines.len() {
+                if sg_title_line(clean_lines[li + off]) is .Some(t) { return .Some(t) }
+            }
+        }
+    }
+    let keys = ["floor plan", "plan", "elevation", "section", "detail", "schedule", "roof", "site", "foundation", "framing", "layout"]
+    for li in 0..clean_lines.len() {
+        let .Some(t) = sg_title_line(clean_lines[li]) else { continue }
+        let low = std.text.ascii_lower_str(t)
+        for k in 0..keys.len() {
+            if low.contains(keys[k]) { return .Some(t) }
+        }
+    }
+    .None
+}
+
+/// Read a deterministic sheet/scale/links suggestion from searchable PDF text.
+/// Returns scale 0.0 when ppi or units are invalid, when the sheet is not to
+/// scale, when scales conflict, or when no scale is present.
+pub fn suggest(text: str, ppi: f64, unit: str) -> Suggestion {
+    let norm = sg_norm(text)
+    let low_all = std.text.ascii_lower_str(norm)
+    let clean_flat = norm.replace("\n", " ")
+    let low_flat = low_all.replace("\n", " ")
+    let clean_lines = norm.split("\n")
+    let low_lines = low_all.split("\n")
+
+    let code_opt = sg_labeled_code(clean_lines, low_lines)
+    let all_codes: Vec<str> = []
+    let all_first: Vec<u64> = []
+    let all_count: Vec<u64> = []
+    let all_nref: Vec<u64> = []
+    let i: u64 = 0
+    while i < low_flat.len() {
+        let .Some(c) = sg_code_at(clean_flat, low_flat, i) else {
+            i += 1
+            continue
+        }
+        let code = clean_flat[i..c.end].trim()
+        let is_ref = sg_is_ref_before(low_flat, i)
+        let found = false
+        for k in 0..all_codes.len() {
+            if all_codes[k] == code {
+                all_count[k] += 1
+                if !is_ref { all_nref[k] += 1 }
+                found = true
+                break
+            }
+        }
+        if !found {
+            all_codes.push(code.clone())
+            all_first.push(i)
+            all_count.push(1)
+            all_nref.push(if is_ref { 0 } else { 1 })
+        }
+        i = c.end
+    }
+    let code = code_opt ?? ""
+    if code.is_empty() && !all_codes.is_empty() {
+        let any_nref = false
+        for k in 0..all_codes.len() {
+            if all_nref[k] > 0 { any_nref = true }
+        }
+        let best: u64 = 0
+        for k in 1..all_codes.len() {
+            let a = if any_nref { all_nref[k] } else { all_count[k] }
+            let b = if any_nref { all_nref[best] } else { all_count[best] }
+            if a > b {
+                best = k
+            } else if a == b && all_first[k] < all_first[best] {
+                best = k
+            }
+        }
+        code = all_codes[best].clone()
+    }
+
+    let title_opt = sg_labeled_title(clean_lines, low_lines)
+    let title = title_opt ?? ""
+    if title.is_empty() && !code.is_empty() {
+        title = sg_infer_title(clean_lines, low_lines, code) ?? ""
+    }
+
+    let name = ""
+    if !code.is_empty() && !title.is_empty() {
+        name = "${code} · ${title}"
+    } else if !code.is_empty() {
+        name = code.clone()
+    } else if !title.is_empty() {
+        name = title.clone()
+    }
+
+    let links: Vec<str> = []
+    for k in 0..all_codes.len() {
+        if all_codes[k] == code { continue }
+        if !links.contains(all_codes[k].clone()) {
+            links.push(all_codes[k].clone())
+        }
+        if links.len() >= 64 { break }
+    }
+
+    let scale: f64 = 0.0
+    let label = ""
+    let ppi_ok = ppi.is_finite() && ppi > 0.0
+    let unit_text = std.text.ascii_lower_str(unit.trim())
+    let unit_m: f64 = if unit_text == "ft" || unit_text == "foot" || unit_text == "feet" {
+        0.3048
+    } else if unit_text == "m" || unit_text == "meter" || unit_text == "metre" || unit_text == "meters" || unit_text == "metres" {
+        1.0
+    } else if unit_text == "in" || unit_text == "inch" || unit_text == "inches" {
+        0.0254
+    } else if unit_text == "cm" {
+        0.01
+    } else if unit_text == "mm" {
+        0.001
+    } else if unit_text == "yd" || unit_text == "yard" || unit_text == "yards" {
+        0.9144
+    } else {
+        0.0
+    }
+    if ppi_ok && unit_m > 0.0 && !sg_not_to_scale(low_flat) {
+        let dets: Vec<SgScale> = []
+        let invalid = false
+        let n = low_flat.len()
+        for pos in 0..n {
+            let ch = low_flat.byte(pos)
+            if ch == 61 {
+                let left = sg_left_inches(low_flat, pos)
+                let right = sg_right_feet(low_flat, pos + 1)
+                if left.is_some() && right.is_some() {
+                    let .Some(l) = left else { continue }
+                    let .Some(r) = right else { continue }
+                    if l.value <= 0.0 || r.value <= 0.0 || !l.value.is_finite() || !r.value.is_finite() {
+                        invalid = true
+                    } else {
+                        let meters = r.value * 0.3048 / l.value
+                        let label_text = clean_flat[l.start..r.end].trim()
+                        dets.push(SgScale { meters_per_inch: meters, label: label_text.clone() })
+                    }
+                }
+            } else if ch == 58 {
+                let e = pos
+                while e > 0 && (low_flat.byte(e - 1) == 32 || low_flat.byte(e - 1) == 9) { e -= 1 }
+                let left_end = e
+                let s = e
+                while s > 0 && (sg_is_digit(low_flat.byte(s - 1)) || low_flat.byte(s - 1) == 46) { s -= 1 }
+                if s < left_end && (low_flat[s..left_end] == "1" || low_flat[s..left_end] == "1.0") {
+                    let before_ok = s == 0 || (!sg_is_alnum(low_flat.byte(s - 1)) && low_flat.byte(s - 1) != 46 && low_flat.byte(s - 1) != 47 && low_flat.byte(s - 1) != 45)
+                    let p0 = sg_skip_space_fwd(low_flat, pos + 1)
+                    let p = p0
+                    while p < n && sg_is_digit(low_flat.byte(p)) { p += 1 }
+                    if before_ok && p > p0 {
+                        let after_ok = p >= n || (!sg_is_alnum(low_flat.byte(p)) && low_flat.byte(p) != 46 && low_flat.byte(p) != 47)
+                        if after_ok {
+                            let parsed = sg_digits(low_flat, p0, p)
+                            if parsed.is_none() {
+                                invalid = true
+                            } else {
+                                let .Some(d) = parsed else { continue }
+                                if d <= 0.0 || d > 100000.0 {
+                                    invalid = true
+                                } else {
+                                    let meters = d * 0.0254
+                                    let label_text = clean_flat[s..p].trim()
+                                    dets.push(SgScale { meters_per_inch: meters, label: label_text.clone() })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !invalid && !dets.is_empty() {
+            let ref_m = dets[0].meters_per_inch
+            let conflict = false
+            for k in 1..dets.len() {
+                let m = dets[k].meters_per_inch
+                let tol = 1e-6 * std.f64.max(1.0, std.f64.abs(ref_m))
+                if std.f64.abs(m - ref_m) > tol {
+                    conflict = true
+                }
+            }
+            if !conflict && ref_m > 0.0 && ref_m.is_finite() {
+                let value = ref_m / unit_m / ppi
+                if value.is_finite() && value > 0.0 {
+                    scale = value
+                    label = dets[0].label.clone()
+                }
+            }
+        }
+    }
+    Suggestion { name, scale, label, links }
+}

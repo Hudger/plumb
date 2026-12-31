@@ -1,0 +1,270 @@
+/* Takeoff marks over a sheet. Scoped to the overlay fragment root;
+   --po-u is the sheet scale unit set inline by desk.overlay
+   (largest sheet side / 1000), so every size tracks the plan. */
+.plumb-overlay {
+  --po-paper: #ffffff;
+  --po-ink: #18161d;
+  --po-muted: #62606a;
+  --po-line: #cfcbd8;
+  --po-accent: #7342f4;
+  --po-danger: #b82842;
+  --po-u: 1;
+  font-family: Manrope, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+.plumb-overlay .po-mark {
+  cursor: pointer;
+}
+
+.plumb-overlay .po-mark.is-selected {
+  cursor: move;
+}
+
+.plumb-overlay .po-shape {
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+/* Measured and annotation geometry. Colour stays inline per mark;
+   only weight, dash and opacity live here so they can scale. */
+.plumb-overlay .po-area-fill {
+  fill-opacity: 0.18;
+  stroke-width: calc(var(--po-u) * 2.6 * 1px);
+}
+
+.plumb-overlay .po-area-line {
+  stroke-width: calc(var(--po-u) * 2.6 * 1px);
+}
+
+.plumb-overlay .po-zone-line {
+  fill-opacity: 0.07;
+  stroke-width: calc(var(--po-u) * 2.6 * 1px);
+  stroke-dasharray: calc(var(--po-u) * 9 * 1px) calc(var(--po-u) * 6 * 1px);
+}
+
+.plumb-overlay .po-line {
+  stroke-width: calc(var(--po-u) * 5 * 1px);
+}
+
+.plumb-overlay .po-tick {
+  stroke-width: calc(var(--po-u) * 3.4 * 1px);
+  stroke-linecap: round;
+}
+
+.plumb-overlay .po-dim-line {
+  stroke-width: calc(var(--po-u) * 2 * 1px);
+}
+
+.plumb-overlay .po-dim-ext {
+  stroke-width: calc(var(--po-u) * 1.4 * 1px);
+  stroke-opacity: 0.72;
+}
+
+.plumb-overlay .po-arrow-line,
+.plumb-overlay .po-ink-line {
+  stroke-width: calc(var(--po-u) * 3.4 * 1px);
+}
+
+.plumb-overlay .po-leader {
+  stroke-width: calc(var(--po-u) * 1.8 * 1px);
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.plumb-overlay .po-rect,
+.plumb-overlay .po-oval,
+.plumb-overlay .po-cloud {
+  stroke-width: calc(var(--po-u) * 2.8 * 1px);
+}
+
+.plumb-overlay .po-rect,
+.plumb-overlay .po-oval {
+  fill-opacity: 0.08;
+}
+
+.plumb-overlay .po-cloud {
+  fill-opacity: 0.05;
+}
+
+.plumb-overlay .po-highlight-fill {
+  fill-opacity: 0.30;
+  stroke-opacity: 0.45;
+  stroke-width: calc(var(--po-u) * 1.5 * 1px);
+}
+
+.plumb-overlay .po-highlight-line {
+  stroke-width: calc(var(--po-u) * 10 * 1px);
+  opacity: 0.38;
+}
+
+.plumb-overlay .po-highlight-dot {
+  opacity: 0.55;
+}
+
+/* Counts, attachments and link symbols read on any sheet ink. */
+.plumb-overlay .po-count-ring {
+  stroke: var(--po-paper);
+  stroke-width: calc(var(--po-u) * 3 * 1px);
+}
+
+.plumb-overlay .po-count-dot {
+  fill: var(--po-paper);
+  stroke: none;
+}
+
+.plumb-overlay .po-attach-diamond {
+  fill: var(--po-paper);
+  stroke-width: calc(var(--po-u) * 3.2 * 1px);
+  stroke-linejoin: round;
+}
+
+.plumb-overlay .po-attach-dot {
+  stroke: none;
+}
+
+.plumb-overlay .po-anchor-dot {
+  fill: var(--po-paper);
+  stroke-width: calc(var(--po-u) * 2.2 * 1px);
+}
+
+.plumb-overlay .po-link-ring {
+  fill: var(--po-paper);
+  stroke-width: calc(var(--po-u) * 3 * 1px);
+}
+
+.plumb-overlay .po-link-arrow {
+  stroke-width: calc(var(--po-u) * 2.6 * 1px);
+}
+
+.plumb-overlay .po-dot {
+  stroke: none;
+}
+
+/* Selection: a heavier primary stroke plus vertex handles, drawn by
+   the fragment on top of every other mark. */
+.plumb-overlay .po-mark.is-selected .po-area-fill,
+.plumb-overlay .po-mark.is-selected .po-area-line,
+.plumb-overlay .po-mark.is-selected .po-zone-line,
+.plumb-overlay .po-mark.is-selected .po-line,
+.plumb-overlay .po-mark.is-selected .po-dim-line,
+.plumb-overlay .po-mark.is-selected .po-arrow-line,
+.plumb-overlay .po-mark.is-selected .po-rect,
+.plumb-overlay .po-mark.is-selected .po-oval,
+.plumb-overlay .po-mark.is-selected .po-cloud {
+  stroke-width: calc(var(--po-u) * 4.5 * 1px);
+}
+
+.plumb-overlay .po-mark.is-selected .po-area-fill {
+  fill-opacity: 0.26;
+}
+
+.plumb-overlay .po-handle {
+  fill: var(--po-paper);
+  stroke: var(--po-accent);
+  stroke-width: calc(var(--po-u) * 2.6 * 1px);
+  pointer-events: none;
+}
+
+.plumb-overlay .po-hit {
+  fill: var(--po-paper);
+  fill-opacity: 0;
+  stroke: none;
+  pointer-events: all;
+  cursor: move;
+}
+
+/* Quantity and note labels. The paper halo (paint-order stroke) knocks
+   out plan ink behind the glyphs without a boxed plaque per mark. */
+.plumb-overlay .po-label {
+  font-family: Manrope, system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: calc(var(--po-u) * 13 * 1px);
+  font-weight: 650;
+  fill: var(--po-ink);
+  stroke: var(--po-paper);
+  stroke-opacity: 0.92;
+  stroke-width: calc(var(--po-u) * 4.5 * 1px);
+  stroke-linejoin: round;
+  paint-order: stroke;
+  dominant-baseline: central;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.plumb-overlay .po-label-more {
+  font-size: calc(var(--po-u) * 10.5 * 1px);
+  font-weight: 600;
+  fill: var(--po-muted);
+}
+
+.plumb-overlay .po-mark.is-warning .po-label {
+  text-decoration-line: underline;
+  text-decoration-color: var(--po-danger);
+  text-decoration-thickness: calc(var(--po-u) * 1.6 * 1px);
+}
+
+.plumb-overlay .po-mark.is-warning .po-label-more {
+  fill: var(--po-danger);
+}
+
+/* Legend in the sheet corner, only when the view asks for it. */
+.plumb-overlay .po-legend-box {
+  fill: var(--po-paper);
+  fill-opacity: 0.94;
+  stroke: var(--po-line);
+  stroke-width: calc(var(--po-u) * 1.4 * 1px);
+}
+
+.plumb-overlay .po-legend-title {
+  font-family: Manrope, system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: calc(var(--po-u) * 13.5 * 1px);
+  font-weight: 700;
+  fill: var(--po-ink);
+  dominant-baseline: central;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.plumb-overlay .po-legend-text {
+  font-family: Manrope, system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: calc(var(--po-u) * 12 * 1px);
+  font-weight: 550;
+  fill: var(--po-ink);
+  dominant-baseline: central;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.plumb-overlay .po-legend-line {
+  stroke-width: calc(var(--po-u) * 4 * 1px);
+}
+
+.plumb-overlay .po-legend-swatch {
+  stroke-width: calc(var(--po-u) * 1.8 * 1px);
+}
+
+.plumb-overlay .po-legend-dot {
+  stroke: var(--po-paper);
+  stroke-width: calc(var(--po-u) * 2.5 * 1px);
+}
+
+.plumb-overlay .po-legend-diamond {
+  fill: var(--po-paper);
+  stroke-width: calc(var(--po-u) * 3 * 1px);
+  stroke-linejoin: round;
+}
+
+/* Marks move instantly on re-render; nothing here animates. Editor
+   handles are chrome, so printed sheets keep only the marks. */
+@media (prefers-reduced-motion: reduce) {
+  .plumb-overlay * {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+@media print {
+  .plumb-overlay .po-hit,
+  .plumb-overlay .po-handle {
+    display: none;
+  }
+}

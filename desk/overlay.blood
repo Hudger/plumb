@@ -1,0 +1,808 @@
+namespace desk
+
+// Editable takeoff marks over one sheet.
+//
+// overlay returns the inner fragment for an external
+// <svg viewBox='0 0 sheet.width sheet.height'>: a single
+// <g class='plumb-overlay'> holding one <g data-mark> per visible mark.
+// Marks render back to front (zones and annotation regions first, notes
+// last) and the selected mark renders last so its handles stay reachable.
+// Pointer handling belongs to the caller: every mark group carries
+// data-mark, and the selected mark's vertex handles carry data-vertex.
+
+priv struct Ix {
+    conditions: Map<u64, u64>
+    readings: Map<u64, u64>
+    sheets: Map<u64, u64>
+    accepted: std.Set<u64>
+}
+
+priv struct Ctx {
+    sheet: plan.Sheet
+    u: f64
+    ix: Ix
+}
+
+@derive(Copy)
+priv struct Bounds {
+    x0: f64
+    y0: f64
+    x1: f64
+    y1: f64
+}
+
+priv struct DimGeo {
+    a: plan.Point
+    b: plan.Point
+    a2: plan.Point
+    b2: plan.Point
+    mid: plan.Point
+    off: plan.Point
+}
+
+/// Sheet-unit value rounded to hundredths, without grouping separators,
+/// so the result is safe inside SVG point and path lists.
+priv fn coord(v: f64) -> str {
+    if !v.is_finite() { return "0" }
+    let c: f64 = std.num.clamp(v, -1000000000.0f64, 1000000000.0f64)
+    let neg = c < 0.0
+    let a = if neg { -c } else { c }
+    let hundredths: u64 = (a * 100.0 + 0.5).to_u64()
+    let whole = hundredths / 100u64
+    let frac = hundredths % 100u64
+    let sign = if neg && hundredths > 0u64 { "-" } else { "" }
+    if frac == 0u64 { return "${sign}${whole}" }
+    if frac % 10u64 == 0u64 {
+        let tenth = frac / 10u64
+        return "${sign}${whole}.${tenth}"
+    }
+    "${sign}${whole}.${frac}"
+}
+
+/// Condition colours are #RRGGBB; anything else falls back.
+priv fn safe_color(value: str, fallback: str) -> str {
+    if value.len() != 7 || !value.starts_with("#") { return fallback.clone() }
+    for i in 1..7 {
+        let ch = value.byte(i)
+        if !(ch >= 48 && ch <= 57 || ch >= 65 && ch <= 70 || ch >= 97 && ch <= 102) { return fallback.clone() }
+    }
+    value.clone()
+}
+
+priv fn seg_len(a: plan.Point, b: plan.Point) -> f64 {
+    std.f64.hypot(a.x - b.x, a.y - b.y)
+}
+
+priv fn pt_at(pts: Vec<plan.Point>, i: u64) -> plan.Point {
+    pts.get_cloned(i) ?? plan.Point { x: 0.0, y: 0.0 }
+}
+
+priv fn point_bounds(pts: Vec<plan.Point>) -> Bounds {
+    let b = Bounds { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+    let started = false
+    for pt in pts {
+        if !started {
+            b.x0 = pt.x
+            b.y0 = pt.y
+            b.x1 = pt.x
+            b.y1 = pt.y
+            started = true
+        } else {
+            b.x0 = std.num.min(b.x0, pt.x)
+            b.y0 = std.num.min(b.y0, pt.y)
+            b.x1 = std.num.max(b.x1, pt.x)
+            b.y1 = std.num.max(b.y1, pt.y)
+        }
+    }
+    b
+}
+
+priv fn bounds_center(b: Bounds) -> plan.Point {
+    plan.Point { x: (b.x0 + b.x1) / 2.0, y: (b.y0 + b.y1) / 2.0 }
+}
+
+priv fn average_point(pts: Vec<plan.Point>) -> plan.Point {
+    let n = pts.len()
+    if n == 0u64 { return plan.Point { x: 0.0, y: 0.0 } }
+    let sx: f64 = 0.0
+    let sy: f64 = 0.0
+    for pt in pts {
+        sx += pt.x
+        sy += pt.y
+    }
+    let count = n.to_f64()
+    plan.Point { x: sx / count, y: sy / count }
+}
+
+/// Polygon centroid for closed rings; the vertex average for open or
+/// degenerate point sets.
+priv fn centroid(pts: Vec<plan.Point>) -> plan.Point {
+    let n = pts.len()
+    if n < 3u64 { return average_point(pts) }
+    let cross_total: f64 = 0.0
+    let cx: f64 = 0.0
+    let cy: f64 = 0.0
+    for i in 0..n {
+        let p = pt_at(pts, i)
+        let q = pt_at(pts, (i + 1) % n)
+        let cross = p.x * q.y - q.x * p.y
+        cross_total += cross
+        cx += (p.x + q.x) * cross
+        cy += (p.y + q.y) * cross
+    }
+    let denom = 3.0 * cross_total
+    if denom.abs() < 0.000000001 { return average_point(pts) }
+    plan.Point { x: cx / denom, y: cy / denom }
+}
+
+/// Point halfway along an open polyline by travelled length.
+priv fn path_mid(pts: Vec<plan.Point>) -> plan.Point {
+    let n = pts.len()
+    if n == 0u64 { return plan.Point { x: 0.0, y: 0.0 } }
+    if n == 1u64 { return pt_at(pts, 0) }
+    let total: f64 = 0.0
+    for i in 0..n - 1 {
+        total += seg_len(pt_at(pts, i), pt_at(pts, i + 1))
+    }
+    if total <= 0.0 { return average_point(pts) }
+    let half = total / 2.0
+    let walked: f64 = 0.0
+    for i in 0..n - 1 {
+        let a = pt_at(pts, i)
+        let b = pt_at(pts, i + 1)
+        let seg = seg_len(a, b)
+        if seg > 0.0 && walked + seg >= half {
+            let t = (half - walked) / seg
+            return plan.Point { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }
+        }
+        walked += seg
+    }
+    pt_at(pts, n - 1)
+}
+
+priv fn points_attr(pts: Vec<plan.Point>) -> str {
+    let out = ""
+    for pt in pts { out.push("${coord(pt.x)},${coord(pt.y)} ") }
+    out
+}
+
+priv fn path_attr(pts: Vec<plan.Point>, close: bool) -> str {
+    let out = ""
+    let n = pts.len()
+    for i in 0..n {
+        let pt = pt_at(pts, i)
+        if i == 0u64 { out.push("M${coord(pt.x)} ${coord(pt.y)}") } else { out.push("L${coord(pt.x)} ${coord(pt.y)}") }
+    }
+    if close && n > 0u64 { out.push("Z") }
+    out
+}
+
+priv fn condition_at(p: plan.Project, ctx: Ctx, id: u64) -> Option<plan.Condition> {
+    let .Some(pos) = ctx.ix.conditions.lookup(id) else { return .None }
+    p.conditions.get_cloned(pos)
+}
+
+priv fn reading_at(r: plan.Report, ctx: Ctx, mark_id: u64) -> Option<plan.Reading> {
+    let .Some(pos) = ctx.ix.readings.lookup(mark_id) else { return .None }
+    r.readings.get_cloned(pos)
+}
+
+priv fn sheet_at(p: plan.Project, ctx: Ctx, id: u64) -> Option<plan.Sheet> {
+    let .Some(pos) = ctx.ix.sheets.lookup(id) else { return .None }
+    p.sheets.get_cloned(pos)
+}
+
+priv fn condition_label(c: plan.Condition) -> str {
+    let name = c.name.trim()
+    if !name.is_empty() { return name.clone() }
+    let code = c.code.trim()
+    if !code.is_empty() { return code.clone() }
+    "Condition ${c.id}"
+}
+
+priv fn first_line(s: str) -> str {
+    s.lines().get_cloned(0) ?? ""
+}
+
+priv fn is_measured(kind: str) -> bool {
+    match kind {
+        "area" | "line" | "count" | "attachment" => true,
+        _ => false
+    }
+}
+
+priv fn is_known(kind: str) -> bool {
+    match kind {
+        "area" | "line" | "count" | "attachment" | "zone" | "dimension" | "note" | "arrow" | "highlight" | "cloud" | "ink" | "rectangle" | "oval" | "link" | "callout" => true,
+        _ => false
+    }
+}
+
+priv fn kind_title(kind: str) -> str {
+    match kind {
+        "area" => "Area",
+        "line" => "Line",
+        "count" => "Count",
+        "attachment" => "Attachment",
+        "zone" => "Zone",
+        "dimension" => "Dimension",
+        "note" => "Note",
+        "arrow" => "Arrow",
+        "highlight" => "Highlight",
+        "cloud" => "Cloud",
+        "ink" => "Ink",
+        "rectangle" => "Rectangle",
+        "oval" => "Oval",
+        "link" => "Link",
+        "callout" => "Callout",
+        _ => kind.clone()
+    }
+}
+
+priv fn default_color(kind: str) -> str {
+    match kind {
+        "highlight" => "#E3A008",
+        "cloud" => "#B82842",
+        "dimension" | "note" | "arrow" | "ink" | "callout" => "#18161D",
+        _ => "#7342F4"
+    }
+}
+
+priv fn layer_of(kind: str) -> u64 {
+    match kind {
+        "zone" => 0u64,
+        "highlight" | "cloud" | "rectangle" | "oval" => 1u64,
+        "area" => 2u64,
+        "line" | "ink" => 3u64,
+        "dimension" | "arrow" => 4u64,
+        "callout" | "link" | "count" | "attachment" => 5u64,
+        "note" => 6u64,
+        _ => 2u64
+    }
+}
+
+priv fn qty_label(reading: plan.Reading) -> str {
+    let unit = reading.unit.trim()
+    if unit.is_empty() { plan.number(reading.qty) } else { "${plan.number(reading.qty)} $unit" }
+}
+
+/// A mark is shown when it sits on the resolved sheet, belongs to the
+/// viewed bid, matches the viewed area (when one is set), and its
+/// condition is not hidden. Bid 0 is the base bid; the sentinel
+/// 999999999 shows the base bid plus every accepted bid.
+priv fn visible_mark(p: plan.Project, ctx: Ctx, s: View, m: plan.Mark) -> bool {
+    if m.sheet != ctx.sheet.id { return false }
+    let bid_ok = if s.bid == 0u64 {
+        m.bid == 0u64
+    } else if s.bid == 999999999u64 {
+        m.bid == 0u64 || ctx.ix.accepted.contains(m.bid)
+    } else {
+        m.bid == s.bid
+    }
+    if !bid_ok { return false }
+    if !s.area.is_empty() && m.area != s.area { return false }
+    if m.condition != 0u64 {
+        let .Some(pos) = ctx.ix.conditions.lookup(m.condition) else { return true }
+        let cond = p.conditions.get_cloned(pos) ?? plan.Condition { id: 0, name: "", kind: "", color: "" }
+        if cond.hidden { return false }
+    }
+    true
+}
+
+priv fn arrow_head(tip: plan.Point, from: plan.Point, len: f64, wid: f64, color: str, cls: str) -> str {
+    let span = seg_len(tip, from)
+    if span <= 0.0 { return "" }
+    let ux = (tip.x - from.x) / span
+    let uy = (tip.y - from.y) / span
+    let nx = -uy
+    let ny = ux
+    let bx = tip.x - ux * len
+    let by = tip.y - uy * len
+    let hw = wid / 2.0
+    "<polygon class='$cls' points='${coord(tip.x)},${coord(tip.y)} ${coord(bx + nx * hw)},${coord(by + ny * hw)} ${coord(bx - nx * hw)},${coord(by - ny * hw)}' fill='${html.escape_attr(color)}' stroke='none'/>"
+}
+
+priv fn end_tick(endpoint: plan.Point, neighbour: plan.Point, color: str, u: f64) -> str {
+    let span = seg_len(endpoint, neighbour)
+    if span <= 0.0 { return "" }
+    let nx = -(neighbour.y - endpoint.y) / span
+    let ny = (neighbour.x - endpoint.x) / span
+    let half = 11.0 * u
+    "<line class='po-tick' x1='${coord(endpoint.x - nx * half)}' y1='${coord(endpoint.y - ny * half)}' x2='${coord(endpoint.x + nx * half)}' y2='${coord(endpoint.y + ny * half)}' stroke='${html.escape_attr(color)}' stroke-width='${coord(3.4 * u)}'/>"
+}
+
+priv fn diamond_attr(pt: plan.Point, r: f64) -> str {
+    "${coord(pt.x)},${coord(pt.y - r)} ${coord(pt.x + r)},${coord(pt.y)} ${coord(pt.x)},${coord(pt.y + r)} ${coord(pt.x - r)},${coord(pt.y)}"
+}
+
+priv fn dot_svg(pt: plan.Point, cls: str, fill: str, r: f64) -> str {
+    "<circle class='$cls' cx='${coord(pt.x)}' cy='${coord(pt.y)}' r='${coord(r)}' fill='${html.escape_attr(fill)}' stroke='none'/>"
+}
+
+priv fn border_score(pt: plan.Point, w: f64, h: f64) -> f64 {
+    std.num.min(std.num.min(pt.x, pt.y), std.num.min(w - pt.x, h - pt.y))
+}
+
+/// Dimension line offset to whichever side of the measured segment
+/// keeps the line farther from the sheet edge.
+priv fn dim_geo(m: plan.Mark, ctx: Ctx) -> DimGeo {
+    let a = pt_at(m.points, 0)
+    let b = if m.points.len() > 1u64 { pt_at(m.points, 1) } else { a }
+    let span = seg_len(a, b)
+    let mid = plan.Point { x: (a.x + b.x) / 2.0, y: (a.y + b.y) / 2.0 }
+    if span <= 0.0 {
+        return DimGeo { a: a, b: b, a2: a, b2: b, mid: a, off: plan.Point { x: 0.0, y: 0.0 } }
+    }
+    let nx = -(b.y - a.y) / span
+    let ny = (b.x - a.x) / span
+    let off_len = 22.0 * ctx.u
+    let cand1 = plan.Point { x: mid.x + nx * off_len, y: mid.y + ny * off_len }
+    let cand2 = plan.Point { x: mid.x - nx * off_len, y: mid.y - ny * off_len }
+    let sgn: f64 = if border_score(cand1, ctx.sheet.width, ctx.sheet.height) >= border_score(cand2, ctx.sheet.width, ctx.sheet.height) { 1.0 } else { -1.0 }
+    let off = plan.Point { x: nx * off_len * sgn, y: ny * off_len * sgn }
+    DimGeo {
+        a: a,
+        b: b,
+        a2: plan.Point { x: a.x + off.x, y: a.y + off.y },
+        b2: plan.Point { x: b.x + off.x, y: b.y + off.y },
+        mid: plan.Point { x: mid.x + off.x, y: mid.y + off.y },
+        off: off
+    }
+}
+
+priv fn cloud_edge(x1: f64, y1: f64, x2: f64, y2: f64, u: f64) -> str {
+    let from = plan.Point { x: x1, y: y1 }
+    let to = plan.Point { x: x2, y: y2 }
+    let len = seg_len(from, to)
+    if len <= 0.0 { return "" }
+    let est: u64 = (len / (34.0 * u) + 0.5).to_u64()
+    let count = std.num.min(28u64, std.num.max(1u64, est))
+    let sx = (x2 - x1) / count.to_f64()
+    let sy = (y2 - y1) / count.to_f64()
+    let r = std.f64.hypot(sx, sy) / 2.0
+    let out = ""
+    for step_at in 0..count {
+        let _ = step_at
+        out.push("a${coord(r)} ${coord(r)} 0 0 0 ${coord(sx)} ${coord(sy)}")
+    }
+    out
+}
+
+/// Scalloped revision cloud around the bounds of its points. Arcs sweep
+/// counterclockwise along a clockwise perimeter, so each bump faces out.
+priv fn cloud_path(b: Bounds, u: f64) -> str {
+    if b.x1 - b.x0 <= 0.0 || b.y1 - b.y0 <= 0.0 { return "" }
+    "M${coord(b.x0)} ${coord(b.y0)}${cloud_edge(b.x0, b.y0, b.x1, b.y0, u)}${cloud_edge(b.x1, b.y0, b.x1, b.y1, u)}${cloud_edge(b.x1, b.y1, b.x0, b.y1, u)}${cloud_edge(b.x0, b.y1, b.x0, b.y0, u)}Z"
+}
+
+priv fn shape_svg(ctx: Ctx, m: plan.Mark, color: str) -> str {
+    let u = ctx.u
+    let pts = m.points
+    let n = pts.len()
+    if n == 0u64 { return "" }
+    let c = html.escape_attr(color)
+    let b = point_bounds(pts)
+    let first = pt_at(pts, 0)
+    let last = pt_at(pts, n - 1)
+    match m.kind {
+        "area" => {
+            if n == 1u64 { return dot_svg(first, "po-dot", color, 5.0 * u) }
+            if n == 2u64 {
+                return "<polyline class='po-shape po-area-line' points='${points_attr(pts)}' fill='none' stroke='$c' stroke-width='${coord(2.6 * u)}' stroke-linecap='round' stroke-linejoin='round'/>"
+            }
+            let d = path_attr(pts, true)
+            for hole in m.holes {
+                if hole.len() >= 3u64 { d.push(" ${path_attr(hole, true)}") }
+            }
+            "<path class='po-shape po-area-fill' d='$d' fill='$c' fill-opacity='0.18' fill-rule='evenodd' stroke='$c' stroke-opacity='0.95' stroke-width='${coord(2.6 * u)}' stroke-linejoin='round'/>"
+        },
+        "zone" => {
+            if n == 1u64 {
+                return "<circle class='po-shape po-zone-line' cx='${coord(first.x)}' cy='${coord(first.y)}' r='${coord(14.0 * u)}' fill='$c' fill-opacity='0.07' stroke='$c' stroke-width='${coord(2.6 * u)}' stroke-dasharray='${coord(9.0 * u)} ${coord(6.0 * u)}'/>"
+            }
+            if n == 2u64 {
+                return "<line class='po-shape po-zone-line' x1='${coord(first.x)}' y1='${coord(first.y)}' x2='${coord(last.x)}' y2='${coord(last.y)}' stroke='$c' stroke-width='${coord(2.6 * u)}' stroke-dasharray='${coord(9.0 * u)} ${coord(6.0 * u)}' stroke-linecap='round'/>"
+            }
+            "<path class='po-shape po-zone-line' d='${path_attr(pts, true)}' fill='$c' fill-opacity='0.07' stroke='$c' stroke-width='${coord(2.6 * u)}' stroke-dasharray='${coord(9.0 * u)} ${coord(6.0 * u)}' stroke-linejoin='round'/>"
+        },
+        "line" => {
+            let out = "<polyline class='po-shape po-line' points='${points_attr(pts)}' fill='none' stroke='$c' stroke-width='${coord(5.0 * u)}' stroke-linecap='round' stroke-linejoin='round'/>"
+            if n >= 2u64 {
+                out.push(end_tick(first, pt_at(pts, 1), color, u))
+                out.push(end_tick(last, pt_at(pts, n - 2), color, u))
+            }
+            out
+        },
+        "count" => {
+            let out = ""
+            for pt in pts {
+                out.push("<circle class='po-count-ring' cx='${coord(pt.x)}' cy='${coord(pt.y)}' r='${coord(10.0 * u)}' fill='$c' stroke='#FFFFFF' stroke-width='${coord(3.0 * u)}'/>")
+                out.push(dot_svg(pt, "po-count-dot", "#FFFFFF", 3.2 * u))
+            }
+            out
+        },
+        "attachment" => {
+            let out = ""
+            for pt in pts {
+                out.push("<polygon class='po-attach-diamond' points='${diamond_attr(pt, 11.0 * u)}' fill='#FFFFFF' stroke='$c' stroke-width='${coord(3.2 * u)}' stroke-linejoin='round'/>")
+                out.push(dot_svg(pt, "po-attach-dot", color, 3.2 * u))
+            }
+            out
+        },
+        "dimension" => {
+            if n < 2u64 { return dot_svg(first, "po-dot", color, 4.0 * u) }
+            let g = dim_geo(m, ctx)
+            if seg_len(g.a, g.b) <= 0.0 { return dot_svg(first, "po-dot", color, 4.0 * u) }
+            let over: f64 = 1.18
+            let gap: f64 = 0.18
+            let out = "<line class='po-dim-ext' x1='${coord(g.a.x + g.off.x * gap)}' y1='${coord(g.a.y + g.off.y * gap)}' x2='${coord(g.a.x + g.off.x * over)}' y2='${coord(g.a.y + g.off.y * over)}' stroke='$c' stroke-width='${coord(1.4 * u)}'/>"
+            out.push("<line class='po-dim-ext' x1='${coord(g.b.x + g.off.x * gap)}' y1='${coord(g.b.y + g.off.y * gap)}' x2='${coord(g.b.x + g.off.x * over)}' y2='${coord(g.b.y + g.off.y * over)}' stroke='$c' stroke-width='${coord(1.4 * u)}'/>")
+            out.push("<line class='po-shape po-dim-line' x1='${coord(g.a2.x)}' y1='${coord(g.a2.y)}' x2='${coord(g.b2.x)}' y2='${coord(g.b2.y)}' stroke='$c' stroke-width='${coord(2.0 * u)}'/>")
+            out.push(arrow_head(g.a2, g.b2, 15.0 * u, 5.5 * u, color, "po-arrowhead"))
+            out.push(arrow_head(g.b2, g.a2, 15.0 * u, 5.5 * u, color, "po-arrowhead"))
+            out
+        },
+        "note" => {
+            let out = ""
+            if n > 1u64 {
+                out.push("<polyline class='po-leader' points='${points_attr(pts)}' fill='none' stroke='$c' stroke-width='${coord(1.8 * u)}'/>")
+            }
+            out.push("<circle class='po-anchor-dot' cx='${coord(first.x)}' cy='${coord(first.y)}' r='${coord(4.5 * u)}' fill='#FFFFFF' stroke='$c' stroke-width='${coord(2.2 * u)}'/>")
+            out
+        },
+        "arrow" => {
+            if n < 2u64 { return dot_svg(first, "po-dot", color, 4.0 * u) }
+            let out = "<polyline class='po-shape po-arrow-line' points='${points_attr(pts)}' fill='none' stroke='$c' stroke-width='${coord(3.4 * u)}' stroke-linecap='round' stroke-linejoin='round'/>"
+            out.push(arrow_head(last, pt_at(pts, n - 2), 17.0 * u, 7.0 * u, color, "po-arrowhead"))
+            out
+        },
+        "highlight" => {
+            let bw = b.x1 - b.x0
+            let bh = b.y1 - b.y0
+            if bw > 26.0 * u && bh > 26.0 * u {
+                return "<rect class='po-highlight-fill' x='${coord(b.x0)}' y='${coord(b.y0)}' width='${coord(bw)}' height='${coord(bh)}' fill='$c' fill-opacity='0.30' stroke='$c' stroke-opacity='0.45' stroke-width='${coord(1.5 * u)}'/>"
+            }
+            if n == 1u64 { return dot_svg(first, "po-highlight-dot", color, 8.0 * u) }
+            "<polyline class='po-highlight-line' points='${points_attr(pts)}' fill='none' stroke='$c' stroke-width='${coord(10.0 * u)}' stroke-linecap='round' stroke-linejoin='round'/>"
+        },
+        "cloud" => {
+            let d = cloud_path(b, u)
+            if d.is_empty() { return dot_svg(bounds_center(b), "po-dot", color, 4.0 * u) }
+            "<path class='po-shape po-cloud' d='$d' fill='$c' fill-opacity='0.05' stroke='$c' stroke-width='${coord(2.8 * u)}' stroke-linejoin='round'/>"
+        },
+        "ink" => {
+            if n == 1u64 { return dot_svg(first, "po-dot", color, 3.5 * u) }
+            "<polyline class='po-shape po-ink-line' points='${points_attr(pts)}' fill='none' stroke='$c' stroke-width='${coord(3.4 * u)}' stroke-linecap='round' stroke-linejoin='round'/>"
+        },
+        "rectangle" => {
+            let bw = b.x1 - b.x0
+            let bh = b.y1 - b.y0
+            if bw <= 0.0 && bh <= 0.0 { return dot_svg(first, "po-dot", color, 4.0 * u) }
+            if bw <= 0.0 || bh <= 0.0 {
+                return "<line class='po-shape po-rect' x1='${coord(b.x0)}' y1='${coord(b.y0)}' x2='${coord(b.x1)}' y2='${coord(b.y1)}' stroke='$c' stroke-width='${coord(2.8 * u)}' stroke-linecap='round'/>"
+            }
+            "<rect class='po-shape po-rect' x='${coord(b.x0)}' y='${coord(b.y0)}' width='${coord(bw)}' height='${coord(bh)}' fill='$c' fill-opacity='0.08' stroke='$c' stroke-width='${coord(2.8 * u)}'/>"
+        },
+        "oval" => {
+            let bw = b.x1 - b.x0
+            let bh = b.y1 - b.y0
+            if bw <= 0.0 && bh <= 0.0 { return dot_svg(first, "po-dot", color, 4.0 * u) }
+            let ctr = bounds_center(b)
+            "<ellipse class='po-shape po-oval' cx='${coord(ctr.x)}' cy='${coord(ctr.y)}' rx='${coord(bw / 2.0)}' ry='${coord(bh / 2.0)}' fill='$c' fill-opacity='0.08' stroke='$c' stroke-width='${coord(2.8 * u)}'/>"
+        },
+        "callout" => {
+            if n == 1u64 {
+                return "<circle class='po-anchor-dot' cx='${coord(first.x)}' cy='${coord(first.y)}' r='${coord(6.0 * u)}' fill='#FFFFFF' stroke='$c' stroke-width='${coord(2.4 * u)}'/>"
+            }
+            let out = "<polyline class='po-leader' points='${points_attr(pts)}' fill='none' stroke='$c' stroke-width='${coord(1.8 * u)}'/>"
+            let side: f64 = if last.x > ctx.sheet.width * 0.55 { -1.0 } else { 1.0 }
+            out.push("<line class='po-leader' x1='${coord(last.x)}' y1='${coord(last.y)}' x2='${coord(last.x + side * 16.0 * u)}' y2='${coord(last.y)}' stroke='$c' stroke-width='${coord(1.8 * u)}'/>")
+            out.push("<circle class='po-anchor-dot' cx='${coord(first.x)}' cy='${coord(first.y)}' r='${coord(4.5 * u)}' fill='#FFFFFF' stroke='$c' stroke-width='${coord(2.2 * u)}'/>")
+            out
+        },
+        "link" => {
+            let out = ""
+            for pt in pts {
+                let from = plan.Point { x: pt.x - 4.5 * u, y: pt.y + 4.5 * u }
+                let tip = plan.Point { x: pt.x + 5.5 * u, y: pt.y - 5.5 * u }
+                out.push("<circle class='po-link-ring' cx='${coord(pt.x)}' cy='${coord(pt.y)}' r='${coord(11.0 * u)}' fill='#FFFFFF' stroke='$c' stroke-width='${coord(3.0 * u)}'/>")
+                out.push("<line class='po-link-arrow' x1='${coord(from.x)}' y1='${coord(from.y)}' x2='${coord(tip.x)}' y2='${coord(tip.y)}' stroke='$c' stroke-width='${coord(2.6 * u)}' stroke-linecap='round'/>")
+                out.push(arrow_head(tip, from, 8.0 * u, 6.0 * u, color, "po-arrowhead"))
+            }
+            out
+        },
+        _ => {
+            if n == 1u64 { return dot_svg(first, "po-dot", color, 5.0 * u) }
+            if n == 2u64 {
+                return "<polyline class='po-shape po-line' points='${points_attr(pts)}' fill='none' stroke='$c' stroke-width='${coord(4.0 * u)}' stroke-linecap='round' stroke-linejoin='round'/>"
+            }
+            "<path class='po-shape po-area-fill' d='${path_attr(pts, true)}' fill='$c' fill-opacity='0.12' stroke='$c' stroke-width='${coord(2.6 * u)}' stroke-linejoin='round'/>"
+        }
+    }
+}
+
+priv fn label_svg(x: f64, y: f64, u: f64, anchor: str, primary: str, secondary: str) -> str {
+    let main = primary.trim()
+    let more_owned = secondary.trim()
+    let body = if main.is_empty() { more_owned } else { main }
+    if body.is_empty() { return "" }
+    let tail = if main.is_empty() { "" } else { first_line(secondary) }
+    let out = "<text class='po-label' x='${coord(x)}' y='${coord(y)}' font-size='${coord(13.0 * u)}' text-anchor='${html.escape_attr(anchor)}' dominant-baseline='central'>"
+    let lines = body.lines()
+    for i in 0..lines.len() {
+        let line = lines.get_cloned(i) ?? ""
+        if i == 0u64 {
+            out.push(html.escape_text(line))
+        } else {
+            out.push("<tspan x='${coord(x)}' dy='1.2em'>${html.escape_text(line)}</tspan>")
+        }
+    }
+    if !tail.is_empty() {
+        out.push("<tspan class='po-label-more' x='${coord(x)}' dy='1.3em'>${html.escape_text(tail)}</tspan>")
+    }
+    out.push("</text>")
+    out
+}
+
+priv fn mark_svg(p: plan.Project, ctx: Ctx, r: plan.Report, m: plan.Mark, selected: bool) -> str {
+    let u = ctx.u
+    let fallback = default_color(m.kind)
+    let cond_name = ""
+    let color = fallback.clone()
+    if m.condition != 0u64 {
+        let cond = condition_at(p, ctx, m.condition)
+        if cond is .Some(found) {
+            cond_name = condition_label(found)
+            color = safe_color(found.color, fallback)
+        }
+    }
+    let qty = ""
+    let warning = ""
+    let reading = reading_at(r, ctx, m.id)
+    if reading is .Some(rd) {
+        qty = qty_label(rd)
+        warning = rd.warning.trim().clone()
+    }
+    let measured = is_measured(m.kind)
+    let text = m.text.trim().clone()
+    let primary = ""
+    let secondary = ""
+    if measured {
+        primary = qty.clone()
+        if !selected && m.kind == "count" && m.repeat == 1 { primary = "" }
+        if primary.is_empty() && (m.kind == "count" || m.kind == "attachment") && m.repeat > 1u64 {
+            primary = plan.number(m.repeat.to_f64())
+        }
+        if !text.is_empty() {
+            secondary = first_line(text)
+        } else if selected && !cond_name.is_empty() {
+            secondary = cond_name.clone()
+        }
+    } else if m.kind == "zone" {
+        primary = text.clone()
+        if primary.is_empty() { primary = cond_name.clone() }
+        if !primary.is_empty() && !qty.is_empty() { primary = "$primary · $qty" }
+    } else if m.kind == "dimension" {
+        primary = text.clone()
+        if primary.is_empty() { primary = qty.clone() }
+        if primary.is_empty() && ctx.sheet.scale > 0.0 && m.points.len() >= 2u64 {
+            let span = seg_len(pt_at(m.points, 0), pt_at(m.points, 1)) * ctx.sheet.scale
+            let unit = p.unit.trim()
+            let scaled = if unit.is_empty() { plan.number(span) } else { "${plan.number(span)} $unit" }
+            primary = scaled
+        }
+    } else {
+        primary = text.clone()
+        if primary.is_empty() && m.kind == "link" {
+            let target = sheet_at(p, ctx, m.target)
+            if target is .Some(found_sheet) { primary = found_sheet.name.trim().clone() }
+        }
+    }
+    let aria = kind_title(m.kind)
+    if !cond_name.is_empty() { aria = "$aria: $cond_name" }
+    if measured && !qty.is_empty() { aria = "$aria $qty" }
+    if m.deduct { aria = "$aria (deduction)" }
+    if !warning.is_empty() { aria = "$aria $warning" }
+    let kcls = if is_known(m.kind) { m.kind.clone() } else { "other" }
+    let sel_cls = if selected { " is-selected" } else { "" }
+    let warn_cls = if warning.is_empty() { "" } else { " is-warning" }
+    let sel_attr = if selected { " data-selected='true'" } else { "" }
+    let out = "<g class='plumb-ov-mark po-mark po-kind-$kcls$sel_cls$warn_cls' data-mark='${m.id}' data-kind='${html.escape_attr(m.kind)}'$sel_attr aria-label='${html.escape_attr(aria)}'><title>${html.escape_text(aria)}</title>"
+    out.push(shape_svg(ctx, m, color))
+    let b = point_bounds(m.points)
+    let zero = plan.Point { x: 0.0, y: 0.0 }
+    let first = if m.points.is_empty() { zero } else { pt_at(m.points, 0) }
+    let last = if m.points.is_empty() { zero } else { pt_at(m.points, m.points.len() - 1) }
+    match m.kind {
+        "area" | "zone" => {
+            let ctr = if m.points.len() >= 3u64 { centroid(m.points) } else { bounds_center(b) }
+            let offset = std.num.min((b.y1-b.y0)*0.26, 32.0*u)
+            out.push(label_svg(ctr.x, ctr.y + offset, u, "middle", primary, secondary))
+        },
+        "line" => {
+            let mid = path_mid(m.points)
+            let y: f64 = std.num.clamp(mid.y - 14.0 * u, 0.0f64, ctx.sheet.height)
+            out.push(label_svg(mid.x, y, u, "middle", primary, secondary))
+        },
+        "count" | "attachment" | "link" => {
+            let end_side = first.x > ctx.sheet.width * 0.62
+            let anchor = if end_side { "end" } else { "start" }
+            let lx = if end_side { first.x - 16.0 * u } else { first.x + 16.0 * u }
+            out.push(label_svg(lx, first.y, u, anchor, primary, secondary))
+        },
+        "dimension" => {
+            let g = dim_geo(m, ctx)
+            let off_len = seg_len(zero, g.off)
+            if off_len > 0.0 {
+                let lx: f64 = std.num.clamp(g.mid.x + g.off.x / off_len * 14.0 * u, 0.0f64, ctx.sheet.width)
+                let ly: f64 = std.num.clamp(g.mid.y + g.off.y / off_len * 14.0 * u, 0.0f64, ctx.sheet.height)
+                out.push(label_svg(lx, ly, u, "middle", primary, secondary))
+            }
+        },
+        "note" => {
+            let at = if m.points.len() > 1u64 { last } else { first }
+            let end_side = at.x > ctx.sheet.width * 0.62
+            let anchor = if end_side { "end" } else { "start" }
+            let lx = if end_side { at.x - 14.0 * u } else { at.x + 14.0 * u }
+            out.push(label_svg(lx, at.y, u, anchor, primary, secondary))
+        },
+        "callout" => {
+            let end_side = last.x > ctx.sheet.width * 0.55
+            let anchor = if end_side { "end" } else { "start" }
+            let lx = if end_side { last.x - 22.0 * u } else { last.x + 22.0 * u }
+            out.push(label_svg(lx, last.y - 10.0 * u, u, anchor, primary, secondary))
+        },
+        "cloud" | "rectangle" | "oval" => {
+            let ctr = bounds_center(b)
+            out.push(label_svg(ctr.x, ctr.y, u, "middle", primary, secondary))
+        },
+        "arrow" | "highlight" => {
+            let at = if m.kind == "highlight" { bounds_center(b) } else { path_mid(m.points) }
+            let y: f64 = std.num.clamp(at.y - 12.0 * u, 0.0f64, ctx.sheet.height)
+            out.push(label_svg(at.x, y, u, "middle", primary, secondary))
+        },
+        "ink" => {
+            let at = path_mid(m.points)
+            let y: f64 = std.num.clamp(at.y - 10.0 * u, 0.0f64, ctx.sheet.height)
+            out.push(label_svg(at.x, y, u, "middle", primary, secondary))
+        },
+        _ => {
+            if m.points.len() >= 3u64 {
+                let ctr = centroid(m.points)
+                out.push(label_svg(ctr.x, ctr.y, u, "middle", primary, secondary))
+            } else if m.points.len() == 2u64 {
+                let mid = path_mid(m.points)
+                out.push(label_svg(mid.x, mid.y - 12.0 * u, u, "middle", primary, secondary))
+            } else if m.points.len() == 1u64 {
+                let end_side = first.x > ctx.sheet.width * 0.62
+                let anchor = if end_side { "end" } else { "start" }
+                let lx = if end_side { first.x - 14.0 * u } else { first.x + 14.0 * u }
+                out.push(label_svg(lx, first.y, u, anchor, primary, secondary))
+            }
+        }
+    }
+    if selected {
+        for i in 0..m.points.len() {
+            let pt = pt_at(m.points, i)
+            out.push("<circle class='po-hit' data-vertex='$i' cx='${coord(pt.x)}' cy='${coord(pt.y)}' r='${coord(16.0 * u)}' fill='#FFFFFF' fill-opacity='0'/>")
+            out.push("<circle class='po-handle' cx='${coord(pt.x)}' cy='${coord(pt.y)}' r='${coord(7.0 * u)}' fill='#FFFFFF' stroke='#7342F4' stroke-width='${coord(2.6 * u)}'/>")
+        }
+    }
+    out.push("</g>")
+    out
+}
+
+priv fn legend_svg(p: plan.Project, ctx: Ctx, s: View) -> str {
+    let u = ctx.u
+    let shown: std.Set<u64> = std.Set.new()
+    for m in p.marks {
+        if m.condition != 0u64 && visible_mark(p, ctx, s, m) {
+            let _ = shown.insert(m.condition)
+        }
+    }
+    let count: u64 = 0
+    let longest: u64 = 0
+    for c in p.conditions {
+        if shown.contains(c.id) {
+            count += 1
+            let label = condition_label(c)
+            longest = std.num.max(longest, label.len())
+        }
+    }
+    if count == 0u64 { return "" }
+    let margin = 16.0 * u
+    let pad = 14.0 * u
+    let text_est = longest.to_f64() * 8.5 * u
+    let wanted_w = pad * 2.0 + 36.0 * u + 12.0 * u + text_est
+    let max_w = ctx.sheet.width - margin * 2.0
+    let box_w = if max_w > 0.0 { std.num.min(wanted_w, max_w) } else { wanted_w }
+    let box_h = pad * 2.0 + 24.0 * u + count.to_f64() * 22.0 * u
+    let box_x: f64 = std.num.clamp(margin, 0.0f64, std.num.max(0.0f64, ctx.sheet.width - box_w))
+    let box_y: f64 = std.num.clamp(margin, 0.0f64, std.num.max(0.0f64, ctx.sheet.height - box_h))
+    let sw_x = box_x + pad
+    let text_x = sw_x + 48.0 * u
+    let title_y = box_y + pad + 12.0 * u
+    let out = "<g class='po-legend' aria-label='Legend'><title>Legend</title>"
+    out.push("<rect class='po-legend-box' x='${coord(box_x)}' y='${coord(box_y)}' width='${coord(box_w)}' height='${coord(box_h)}' rx='${coord(8.0 * u)}' ry='${coord(8.0 * u)}'/>")
+    out.push("<text class='po-legend-title' x='${coord(sw_x)}' y='${coord(title_y)}' font-size='${coord(13.5 * u)}' dominant-baseline='central'>Legend</text>")
+    let row_y = title_y + 21.0 * u + 11.0 * u
+    for c in p.conditions {
+        if !shown.contains(c.id) { continue }
+        let label = condition_label(c)
+        let color = safe_color(c.color, "#7342F4")
+        let cc = html.escape_attr(color)
+        if c.kind == "line" {
+            out.push("<line class='po-legend-line' x1='${coord(sw_x)}' y1='${coord(row_y)}' x2='${coord(sw_x + 36.0 * u)}' y2='${coord(row_y)}' stroke='$cc' stroke-width='${coord(4.0 * u)}' stroke-linecap='round'/>")
+        } else if c.kind == "count" {
+            out.push("<circle class='po-legend-dot' cx='${coord(sw_x + 18.0 * u)}' cy='${coord(row_y)}' r='${coord(8.0 * u)}' fill='$cc' stroke='#FFFFFF' stroke-width='${coord(2.5 * u)}'/>")
+        } else if c.kind == "attachment" {
+            let ctr = plan.Point { x: sw_x + 18.0 * u, y: row_y }
+            out.push("<polygon class='po-legend-diamond' points='${diamond_attr(ctr, 9.0 * u)}' fill='#FFFFFF' stroke='$cc' stroke-width='${coord(3.0 * u)}' stroke-linejoin='round'/>")
+        } else {
+            out.push("<rect class='po-legend-swatch' x='${coord(sw_x)}' y='${coord(row_y - 6.0 * u)}' width='${coord(36.0 * u)}' height='${coord(12.0 * u)}' fill='$cc' fill-opacity='0.22' stroke='$cc' stroke-width='${coord(1.8 * u)}'/>")
+        }
+        out.push("<text class='po-legend-text' x='${coord(text_x)}' y='${coord(row_y)}' font-size='${coord(12.0 * u)}' dominant-baseline='central'>${html.escape_text(label)}</text>")
+        row_y += 22.0 * u
+    }
+    out.push("</g>")
+    out
+}
+
+/// Inner SVG fragment of editable takeoff marks for the viewed sheet,
+/// bid and area. The caller owns the surrounding svg element and all
+/// pointer handling; marks expose data-mark and, when selected,
+/// data-vertex handles for delegation.
+pub fn overlay(p: plan.Project, s: View, r: plan.Report) -> str {
+    let conditions: Map<u64, u64> = Map.new()
+    let readings: Map<u64, u64> = Map.new()
+    let sheets: Map<u64, u64> = Map.new()
+    let accepted: std.Set<u64> = std.Set.new()
+    let at: u64 = 0
+    for c in p.conditions {
+        if !conditions.contains(c.id) { conditions.insert(c.id, at) }
+        at += 1
+    }
+    at = 0
+    for rd in r.readings {
+        if !readings.contains(rd.mark) { readings.insert(rd.mark, at) }
+        at += 1
+    }
+    at = 0
+    for page in p.sheets {
+        if !sheets.contains(page.id) { sheets.insert(page.id, at) }
+        at += 1
+    }
+    for b in p.bids {
+        if b.accepted {
+            let _ = accepted.insert(b.id)
+        }
+    }
+    let .Some(sheet_pos) = sheets.lookup(s.sheet) else { return "" }
+    let sheet = p.sheets.get_cloned(sheet_pos) ?? plan.Sheet { id: 0, name: "", asset: "", width: 0.0, height: 0.0 }
+    if !sheet.width.is_finite() || !sheet.height.is_finite() || sheet.width < 1.0 || sheet.height < 1.0 { return "" }
+    let u = std.num.max(sheet.width, sheet.height) / 1840.0
+    let ctx = Ctx {
+        sheet: sheet,
+        u: u,
+        ix: Ix { conditions: conditions, readings: readings, sheets: sheets, accepted: accepted }
+    }
+    let out = "<g class='plumb-overlay' style='--po-u:${coord(u)}' aria-label='Takeoff marks'>"
+    for layer in 0..7 {
+        for m in p.marks {
+            if m.id == s.selected && s.selected != 0u64 { continue }
+            if layer_of(m.kind) != layer { continue }
+            if !visible_mark(p, ctx, s, m) { continue }
+            out.push(mark_svg(p, ctx, r, m, false))
+        }
+    }
+    if s.selected != 0u64 {
+        for m in p.marks {
+            if m.id == s.selected && visible_mark(p, ctx, s, m) {
+                out.push(mark_svg(p, ctx, r, m, true))
+            }
+        }
+    }
+    if s.legend { out.push(legend_svg(p, ctx, s)) }
+    out.push("</g>")
+    out
+}

@@ -1,0 +1,142 @@
+namespace plan
+
+@derive(Copy, std.Json)
+pub struct Point { pub x: f64, pub y: f64 }
+
+@derive(std.Json)
+pub struct Sheet {
+    pub id: u64
+    pub name: str
+    pub asset: str
+    pub width: f64
+    pub height: f64
+    pub ppi: f64 = 0.0
+    pub scale: f64 = 0.0
+    pub verified: bool = false
+    pub folder: str = ""
+    pub repeat: u64 = 1
+    pub rotation: u64 = 0
+    pub overlay: u64 = 0
+    pub dx: f64 = 0.0
+    pub dy: f64 = 0.0
+    pub zoom: f64 = 1.0
+    pub angle: f64 = 0.0
+}
+
+@derive(std.Json)
+pub struct Condition {
+    pub id: u64
+    pub name: str
+    pub kind: str
+    pub color: str
+    pub layer: str = "General"
+    pub code: str = ""
+    pub hidden: bool = false
+    pub locked: bool = false
+    pub height: f64 = 0.0
+    pub width: f64 = 0.0
+    pub depth: f64 = 0.0
+    pub slope: f64 = 0.0
+    pub waste: f64 = 0.0
+    pub basis: str = "primary"
+    pub material: u64 = 0
+    pub labor: u64 = 0
+    pub sub: u64 = 0
+}
+
+@derive(std.Json)
+pub struct Mark {
+    pub id: u64
+    pub sheet: u64
+    pub condition: u64 = 0
+    pub kind: str
+    pub points: Vec<Point>
+    pub holes: Vec<Vec<Point>> = []
+    pub parent: u64 = 0
+    pub area: str = ""
+    pub text: str = ""
+    pub repeat: u64 = 1
+    pub deduct: bool = false
+    pub bid: u64 = 0
+    pub target: u64 = 0
+}
+
+@derive(std.Json)
+pub struct Bid {
+    pub id: u64
+    pub name: str
+    pub kind: str
+    pub accepted: bool = false
+}
+
+@derive(std.Json)
+pub struct Project {
+    pub version: u64 = 1
+    pub next: u64 = 1
+    pub name: str = "Untitled project"
+    pub client: str = ""
+    pub number: str = ""
+    pub due: str = ""
+    pub estimator: str = ""
+    pub notes: str = ""
+    pub status: str = "Bidding"
+    pub unit: str = "ft"
+    pub locked: bool = false
+    pub markup: f64 = 0.0
+    pub tax: f64 = 0.0
+    pub sheets: Vec<Sheet> = []
+    pub conditions: Vec<Condition> = []
+    pub marks: Vec<Mark> = []
+    pub bids: Vec<Bid> = []
+}
+
+@derive(std.Json)
+pub struct Action {
+    pub op: str
+    pub id: u64 = 0
+    pub sheet: u64 = 0
+    pub condition: u64 = 0
+    pub parent: u64 = 0
+    pub bid: u64 = 0
+    pub points: Vec<Point> = []
+    pub ids: Vec<u64> = []
+    pub fields: Map<str,str> = Map.new()
+}
+
+@derive(std.Json)
+pub struct Reading {
+    pub mark: u64
+    pub condition: u64
+    pub qty: f64 = 0.0
+    pub unit: str = ""
+    pub length: f64 = 0.0
+    pub area: f64 = 0.0
+    pub volume: f64 = 0.0
+    pub count: f64 = 0.0
+    pub segments: u64 = 0
+    pub warning: str = ""
+}
+
+@derive(std.Json)
+pub struct Line {
+    pub condition: u64
+    pub qty: f64 = 0.0
+    pub unit: str = ""
+    pub order: f64 = 0.0
+    pub material: i64 = 0
+    pub labor: i64 = 0
+    pub sub: i64 = 0
+    pub total: i64 = 0
+    pub marks: Vec<u64> = []
+}
+
+@derive(std.Json)
+pub struct Report {
+    pub lines: Vec<Line> = []
+    pub readings: Vec<Reading> = []
+    pub subtotal: i64 = 0
+    pub markup: i64 = 0
+    pub tax: i64 = 0
+    pub total: i64 = 0
+    pub issues: Vec<str> = []
+}

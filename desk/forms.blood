@@ -1,0 +1,335 @@
+namespace desk
+
+// Dialog forms for the modal panel. The host owns the dialog element, reads
+// each form's data-op and data-id, and serializes the named fields with
+// FormData into the fields map of a plan action. Field names below match the
+// plan actions exactly; a missing field keeps its current value in those
+// actions, so panels only carry the fields they edit.
+
+priv fn num(value: f64) -> str {
+    if !value.is_finite() { return "" }
+    if value == 0.0 { return "0" }
+    let shown = std.text.show(value)
+    if shown.ends_with(".0") { shown[0..shown.len() - 2].clone() } else { shown }
+}
+
+priv fn pad2(n: u64) -> str {
+    if n < 10u64 { "0$n" } else { "$n" }
+}
+
+priv fn dollars(cents: u64) -> str {
+    "${cents / 100}.${pad2(cents % 100)}"
+}
+
+priv fn yes_no(value: bool) -> str {
+    if value { "yes" } else { "no" }
+}
+
+priv fn is_kind(kind: str) -> bool {
+    kind == "area" || kind == "line" || kind == "count" || kind == "attachment"
+}
+
+priv fn unit_label(base: str, unit: str) -> str {
+    "$base ($unit)"
+}
+
+priv fn condition_by(p: plan.Project, id: u64) -> plan.Condition {
+    for c in p.conditions {
+        if c.id == id { return c.clone() }
+    }
+    plan.Condition { id: 0, name: "", kind: "line", color: "#7342f4" }
+}
+
+priv fn sheet_by(p: plan.Project, id: u64) -> plan.Sheet {
+    for page in p.sheets {
+        if page.id == id { return page.clone() }
+    }
+    plan.Sheet { id: 0, name: "", asset: "", width: 0.0, height: 0.0 }
+}
+
+priv fn bid_by(p: plan.Project, id: u64) -> plan.Bid {
+    for b in p.bids {
+        if b.id == id { return b.clone() }
+    }
+    plan.Bid { id: 0, name: "", kind: "alternate" }
+}
+
+priv fn mark_by(p: plan.Project, id: u64) -> plan.Mark {
+    for m in p.marks {
+        if m.id == id { return m.clone() }
+    }
+    plan.Mark { id: 0, sheet: 0, kind: "", points: [], repeat: 1 }
+}
+
+priv fn kind_options(current: str) -> str {
+    let out = loom_draft.option("area", "Area", current)
+    out.push(loom_draft.option("line", "Line", current))
+    out.push(loom_draft.option("count", "Count", current))
+    out.push(loom_draft.option("attachment", "Attachment", current))
+    out
+}
+
+priv fn basis_options(current: str) -> str {
+    let out = loom_draft.option("primary", "Primary", current)
+    out.push(loom_draft.option("area", "Area", current))
+    out.push(loom_draft.option("length", "Length", current))
+    out.push(loom_draft.option("volume", "Volume", current))
+    out.push(loom_draft.option("count", "Count", current))
+    out
+}
+
+priv fn unit_options(current: str) -> str {
+    let out = loom_draft.option("ft", "Feet", current)
+    out.push(loom_draft.option("m", "Meters", current))
+    out
+}
+
+priv fn yes_no_options(current: str) -> str {
+    let out = loom_draft.option("yes", "Yes", current)
+    out.push(loom_draft.option("no", "No", current))
+    out
+}
+
+priv fn rotation_options(current: u64) -> str {
+    let cur = "$current"
+    let out = loom_draft.option("0", "0°", cur)
+    out.push(loom_draft.option("90", "90°", cur))
+    out.push(loom_draft.option("180", "180°", cur))
+    out.push(loom_draft.option("270", "270°", cur))
+    out
+}
+
+priv fn bid_kind_options(current: str) -> str {
+    let out = loom_draft.option("alternate", "Alternate", current)
+    out.push(loom_draft.option("change", "Change order", current))
+    out
+}
+
+priv fn overlay_options(p: plan.Project, current: u64, own: u64) -> str {
+    let cur = "$current"
+    let out = loom_draft.option("0", "None", cur)
+    for page in p.sheets {
+        if page.id == own { continue }
+        let value = "${page.id}"
+        let label = if page.name.is_empty() { "Sheet ${page.id}" } else { page.name.clone() }
+        out.push(loom_draft.option(value, label, cur))
+    }
+    out
+}
+
+priv fn head(title: str, hint: str = "") -> str {
+    let out = "<div class='fm-head'><h2>${html.escape_text(title)}</h2>"
+    if !hint.is_empty() {
+        out.push("<p class='fm-hint'>${html.escape_text(hint)}</p>")
+    }
+    out.push("</div>")
+    out
+}
+
+priv fn area_field(key: str, label: str, value: str, rows: u64 = 4) -> str {
+    "<label>${html.escape_text(label)}<textarea name='${html.escape_attr(key)}' rows='$rows'>${html.escape_text(value)}</textarea></label>"
+}
+
+priv fn footer() -> str {
+    let out = "<div class='fm-actions'>"
+    out.push(loom_draft.button("close", "Cancel", "", "", 0, false))
+    out.push("<button type='submit' class='fm-primary'>Save</button>")
+    out.push("</div>")
+    out
+}
+
+priv fn project_form(p: plan.Project) -> str {
+    let out = "<form data-op='project' data-id='0' class='fm'>"
+    out.push(head("Project settings"))
+    if p.locked { out.push("<p class='fm-hint fm-warn'>This project is locked. Unlock it to make changes.</p>") }
+    out.push("<fieldset><legend>Details</legend><div class='fm-grid'>")
+    out.push(loom_draft.input("name", "Name", p.name))
+    out.push(loom_draft.input("client", "Client", p.client))
+    out.push(loom_draft.input("number", "Project number", p.number))
+    out.push(loom_draft.input("due", "Due date", p.due))
+    out.push(loom_draft.input("estimator", "Estimator", p.estimator))
+    out.push(loom_draft.input("status", "Status", p.status))
+    out.push("</div></fieldset>")
+    out.push("<fieldset><legend>Estimate</legend><div class='fm-grid'>")
+    out.push(loom_draft.select("unit", "Units", unit_options(p.unit)))
+    out.push(loom_draft.input("markup", "Markup (%)", num(p.markup), "number"))
+    out.push(loom_draft.input("tax", "Tax (%)", num(p.tax), "number"))
+    out.push("</div></fieldset>")
+    out.push(area_field("notes", "Notes", p.notes))
+    out.push(footer())
+    out.push("</form>")
+    out
+}
+
+priv fn condition_form(p: plan.Project, s: View, is_new: bool) -> str {
+    let c = if is_new { plan.Condition { id: 0, name: "", kind: "line", color: "#7342f4" } } else { condition_by(p, s.condition) }
+    let kind = if is_new && is_kind(s.tool) { s.tool.clone() } else if is_new { "line" } else { c.kind.clone() }
+    let id: u64 = if is_new { 0 } else { s.condition }
+    let title = if is_new { "New condition" } else { "Edit condition" }
+    let out = "<form data-op='condition' data-id='$id' class='fm'>"
+    out.push(head(title, if is_new { "Name the work, then choose how it is measured from the plans." } else { "" }))
+    if !is_new && c.locked { out.push("<p class='fm-hint fm-warn'>This condition is locked. Unlock it before editing.</p>") }
+    out.push("<fieldset><legend>Details</legend><div class='fm-grid'>")
+    out.push(loom_draft.input("name", "Name", if is_new { "" } else { c.name }))
+    out.push(loom_draft.select("kind", "Measurement type", kind_options(kind)))
+    out.push("</div>")
+    if is_new {
+        out.push("<div class='fm-suggest-row'>")
+        out.push(loom_draft.button("suggest-kind", "Suggest measurement", "", "fm-suggest", 0, false))
+        out.push("<p class='fm-hint'>Based on the name you entered. You can change it afterwards.</p>")
+        out.push("</div>")
+    }
+    out.push("</fieldset>")
+    out.push("<fieldset><legend>Placement</legend><div class='fm-grid'>")
+    out.push(loom_draft.input("layer", "Layer", c.layer))
+    out.push(loom_draft.input("code", "Code", c.code))
+    out.push(loom_draft.input("color", "Color", c.color, "color"))
+    out.push(loom_draft.select("basis", "Quantity basis", basis_options(c.basis)))
+    out.push("</div></fieldset>")
+    out.push("<fieldset><legend>Dimensions</legend><div class='fm-grid'>")
+    out.push(loom_draft.input("height", unit_label("Height", p.unit), num(c.height), "number"))
+    out.push(loom_draft.input("width", unit_label("Width", p.unit), num(c.width), "number"))
+    out.push(loom_draft.input("depth", unit_label("Depth", p.unit), num(c.depth), "number"))
+    out.push(loom_draft.input("slope", "Slope (rise / run)", num(c.slope), "number"))
+    out.push(loom_draft.input("waste", "Waste (%)", num(c.waste), "number"))
+    out.push("</div></fieldset>")
+    out.push("<fieldset><legend>Rates</legend><div class='fm-grid'>")
+    out.push(loom_draft.input("material", "Material", dollars(c.material), "number"))
+    out.push(loom_draft.input("labor", "Labor", dollars(c.labor), "number"))
+    out.push(loom_draft.input("sub", "Subcontractor", dollars(c.sub), "number"))
+    out.push("</div></fieldset>")
+    out.push(footer())
+    out.push("</form>")
+    out
+}
+
+priv fn sheet_form(p: plan.Project, s: View) -> str {
+    let page = sheet_by(p, s.sheet)
+    let id: u64 = s.sheet
+    let repeat_text = "${page.repeat}"
+    let out = "<form data-op='sheet' data-id='$id' data-sheet='$id' class='fm'>"
+    out.push(head("Sheet settings"))
+    if !page.name.is_empty() { out.push("<p class='fm-hint'>${html.escape_text(page.name)}</p>") }
+    out.push("<fieldset><legend>Sheet</legend><div class='fm-grid'>")
+    out.push(loom_draft.input("name", "Name", page.name))
+    out.push(loom_draft.select("rotation", "Rotation", rotation_options(page.rotation)))
+    out.push(loom_draft.input("repeat", "Repeat", repeat_text, "number"))
+    out.push(loom_draft.input("folder", "Folder", page.folder))
+    out.push("</div></fieldset>")
+    out.push("<fieldset><legend>Drawing scale</legend>")
+    out.push("<p class='fm-hint'>Printed scales require a correctly sized PDF. Verify against a known distance before pricing.</p>")
+    if page.ppi > 0.0 {
+        out.push("<select name='preset' aria-label='Printed scale'><option value=''>Keep current scale</option>")
+        for ratio in [8u64,12,16,24,32,48,64,96,128,192,240,480,600,1200] {
+            let label = match ratio {
+                48 => "1/4 in = 1 ft", 96 => "1/8 in = 1 ft", 64 => "3/16 in = 1 ft",
+                24 => "1/2 in = 1 ft", 192 => "1/16 in = 1 ft", 128 => "3/32 in = 1 ft",
+                240 => "1 in = 20 ft", 480 => "1 in = 40 ft", 600 => "1 in = 50 ft", 1200 => "1 in = 100 ft",
+                _ => "1:$ratio"
+            }
+            out.push("<option value='$ratio'>$label</option>")
+        }
+        for ratio in [10u64,20,25,50,75,100,200,250,500,1000] {
+            out.push("<option value='$ratio'>1:$ratio</option>")
+        }
+        out.push("</select>")
+    }
+    out.push(loom_draft.button("read-sheet","Read title and scale from PDF","file-search-2","",id,false))
+    out.push("<div id='sheet-suggestion'></div></fieldset>")
+    out.push(footer())
+    out.push("</form>")
+    out
+}
+
+priv fn scale_form(p: plan.Project, s: View) -> str {
+    let page = sheet_by(p, s.sheet)
+    let id: u64 = s.sheet
+    let scale_text = num(page.scale)
+    let unit_text = html.escape_text(p.unit)
+    let state_text = if page.verified { "verified" } else { "not verified" }
+    let out = "<form data-op='scale' data-id='$id' data-sheet='$id' class='fm'>"
+    out.push(head("Set sheet scale", "Mark two points on the sheet with the measure tool, then enter the distance between them."))
+    if page.scale > 0.0 {
+        let cls = if page.verified { "fm-hint fm-ok" } else { "fm-hint" }
+        out.push("<p class='$cls'>Current scale $scale_text $unit_text, $state_text</p>")
+    }
+    out.push("<fieldset><legend>Measurement</legend><div class='fm-grid'>")
+    out.push(loom_draft.input("distance", unit_label("Distance between points", p.unit), "", "number"))
+    out.push(loom_draft.select("verified", "Verified", yes_no_options(yes_no(page.verified))))
+    out.push("</div></fieldset>")
+    out.push(footer())
+    out.push("</form>")
+    out
+}
+
+priv fn bid_form(p: plan.Project, s: View, is_new: bool) -> str {
+    let b = if is_new { plan.Bid { id: 0, name: "", kind: "alternate" } } else { bid_by(p, s.bid) }
+    let id: u64 = if is_new { 0 } else { s.bid }
+    let title = if is_new { "New bid option" } else { "Edit bid option" }
+    let out = "<form data-op='bid' data-id='$id' class='fm'>"
+    out.push(head(title))
+    out.push("<fieldset><legend>Option</legend><div class='fm-grid'>")
+    out.push(loom_draft.input("name", "Name", b.name))
+    out.push(loom_draft.select("kind", "Type", bid_kind_options(b.kind)))
+    out.push(loom_draft.select("accepted", "Accepted", yes_no_options(yes_no(b.accepted))))
+    out.push("</div></fieldset>")
+    out.push(footer())
+    out.push("</form>")
+    out
+}
+
+priv fn mark_form(p: plan.Project, s: View) -> str {
+    let m = mark_by(p, s.selected)
+    let id: u64 = s.selected
+    let repeat_text = "${m.repeat}"
+    let context = m.kind.clone()
+    for c in p.conditions {
+        if c.id == m.condition && !c.name.is_empty() { context = c.name.clone() }
+    }
+    let out = "<form data-op='assign' data-id='$id' data-mark='$id' class='fm'>"
+    out.push(head("Edit mark"))
+    if !context.is_empty() { out.push("<p class='fm-hint'>${html.escape_text(context)}</p>") }
+    out.push("<fieldset><legend>Mark</legend><div class='fm-grid'>")
+    out.push(loom_draft.input("area", "Area / location", m.area))
+    out.push(loom_draft.input("repeat", "Repeat", repeat_text, "number"))
+    out.push(loom_draft.select("deduct", "Deduct", yes_no_options(yes_no(m.deduct))))
+    out.push("</div></fieldset>")
+    out.push(area_field("text", "Note", m.text, 3))
+    out.push(footer())
+    out.push("</form>")
+    out
+}
+
+priv fn alignment_form(p: plan.Project, s: View) -> str {
+    let page = sheet_by(p, s.sheet)
+    let id: u64 = s.sheet
+    let out = "<form data-op='sheet' data-id='$id' data-sheet='$id' class='fm'>"
+    out.push(head("Align sheet", "Overlay another revision on this sheet, then nudge it into position."))
+    out.push("<fieldset><legend>Overlay</legend>")
+    out.push(loom_draft.select("overlay", "Overlay sheet", overlay_options(p, page.overlay, id)))
+    out.push("</fieldset>")
+    out.push("<fieldset><legend>Position</legend><div class='fm-grid'>")
+    out.push(loom_draft.input("dx", "X offset", num(page.dx), "number"))
+    out.push(loom_draft.input("dy", "Y offset", num(page.dy), "number"))
+    out.push(loom_draft.input("angle", "Angle (°)", num(page.angle), "number"))
+    out.push(loom_draft.input("zoom", "Zoom", num(page.zoom), "number"))
+    out.push("</div></fieldset>")
+    out.push(footer())
+    out.push("</form>")
+    out
+}
+
+/// Render the inner content of the modal dialog for the panel in the view.
+/// Returns an empty string when no panel is selected.
+pub fn form(p: plan.Project, s: View) -> str {
+    if s.panel == "project-edit" { return project_form(p) }
+    if s.panel == "condition-new" { return condition_form(p, s, true) }
+    if s.panel == "condition-edit" { return condition_form(p, s, false) }
+    if s.panel == "sheet-edit" { return sheet_form(p, s) }
+    if s.panel == "bid-new" { return bid_form(p, s, true) }
+    if s.panel == "bid-edit" { return bid_form(p, s, false) }
+    if s.panel == "mark-edit" { return mark_form(p, s) }
+    if s.panel == "scale" { return scale_form(p, s) }
+    if s.panel == "alignment" { return alignment_form(p, s) }
+    ""
+}
