@@ -19,6 +19,10 @@ A standalone checkout must build using only public dependencies.
   not a user profile. Check the per-platform screenshots and journey logs.
 - For bundles run `npm run build -- --release` and follow
   [packaging](docs/packaging.md). Never commit build outputs or local data.
+- `node site/build.mjs` renders the Blood Web showcase into `target/site/`.
+  Check its tour and install links at desktop and phone widths. Only those
+  public assets belong on the `plumb-site` Worker at `plumb.hudger.com`.
+  Use `npx wrangler@4.177.0 deploy --dry-run` to check the deployment.
 
 ## Code boundaries
 

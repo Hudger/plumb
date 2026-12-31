@@ -6,7 +6,7 @@
 
 Measure a drawing, price the work and trace any quantity back to the marks that produced it. Plumb is an open-source desktop app for construction estimators. Your projects live on your computer.
 
-[Get started](#get-started) · [Build a desktop bundle](docs/packaging.md) · [Connect an agent](docs/agents.md) · [Optional AI](docs/guide.md) · [MIT license](LICENSE)
+[Product tour](https://plumb.hudger.com/) · [Get started](#get-started) · [Build a desktop bundle](docs/packaging.md) · [Connect an agent](docs/agents.md) · [Optional AI](docs/guide.md) · [MIT license](LICENSE)
 
 ![Juniper House floor plan in Plumb. Colored rooms show flooring areas, a line measures cabinetry, and circles count doors.](docs/readme/takeoff.png)
 
