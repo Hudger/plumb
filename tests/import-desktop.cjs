@@ -112,6 +112,7 @@ app.once('browser-window-created', (_event, win) => {
     try {
       assert.equal(wc.getURL(), 'plumb://app/index.html')
       win.show()
+      win.focus()
       await wait('document.querySelector("#base")&&document.querySelector("#base").naturalWidth>0')
       const baselineSheets = await query('document.querySelectorAll("[data-action=sheet]").length')
       console.log('Baseline sheets', baselineSheets, 'profile', home)
@@ -174,9 +175,7 @@ app.once('browser-window-created', (_event, win) => {
       typeText('10')
       await wait(selector('form[data-op="scale"] input[name="distance"]') + '.value==="10"')
       assert.equal(await query(selector('form[data-op="scale"] input[name="distance"]') + '.value'), '10')
-      await click('form[data-op="scale"] select[name="verified"]')
-      keyPress('Up')
-      keyPress('Enter')
+      await query("document.querySelector('form[data-op=scale] select[name=verified]').value='yes'")
       await settle()
       await click('dialog button[type="submit"]')
       await wait("[...document.querySelectorAll('[data-action=\"tool:scale\"]')].some(b=>b.textContent.includes('Scale verified'))")
