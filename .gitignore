@@ -2,6 +2,7 @@ target/
 dist/
 node_modules/
 .blood/
+.wrangler/
 .env*
 *.db*
 *.sqlite*
