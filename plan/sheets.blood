@@ -1,0 +1,290 @@
+namespace plan
+
+// Sheet exchange and preparation.
+// Points stay in drawing coordinates; scale converts drawing units to project
+// units. Replacing raster artwork keeps stored geometry tied to the same
+// measured quantities and requires a fresh scale verification.
+
+priv const SH_ASPECT_TOLERANCE: f64 = 0.001
+
+priv fn sh_field(a: Action, key: str, fallback: str) -> str {
+    (a.fields.get(key) ?? fallback.clone()).trim()
+}
+
+priv fn sh_parse_real(a: Action, key: str) -> Option<f64> {
+    if !a.fields.contains(key) {
+        return .None
+    }
+    let text = sh_field(a, key, "")
+    if text.is_empty() {
+        return .None
+    }
+    let n = std.num.parse_f64(text) catch { std.Malformed => return .None }
+    if !n.is_finite() {
+        return .None
+    }
+    .Some(n)
+}
+
+priv fn sh_sheet_index(p: Project, id: u64) -> Option<u64> {
+    let i: u64 = 0
+    while i < p.sheets.len() {
+        if p.sheets[i].id == id {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn sh_same_aspect(old_w: f64, old_h: f64, new_w: f64, new_h: f64) -> bool {
+    if old_w <= 0.0 || old_h <= 0.0 || new_w <= 0.0 || new_h <= 0.0 {
+        return false
+    }
+    let left = new_w * old_h
+    let right = new_h * old_w
+    let scale = std.f64.max(std.f64.abs(left), std.f64.abs(right))
+    if scale <= 0.0 {
+        return false
+    }
+    std.f64.abs(left - right) / scale <= SH_ASPECT_TOLERANCE
+}
+
+priv fn sh_bound(value: f64, max: f64) -> f64 {
+    if !value.is_finite() || value < 0.0 {
+        return 0.0
+    }
+    if value > max {
+        return max
+    }
+    value
+}
+
+priv fn sh_map_points(points: Vec<Point>, rw: f64, rh: f64, width: f64, height: f64) -> Vec<Point> {
+    let out: Vec<Point> = []
+    let i: u64 = 0
+    while i < points.len() {
+        let pt = points[i]
+        out.push(Point { x: sh_bound(pt.x * rw, width), y: sh_bound(pt.y * rh, height) })
+        i += 1
+    }
+    out
+}
+
+priv fn sh_map_holes(holes: Vec<Vec<Point>>, rw: f64, rh: f64, width: f64, height: f64) -> Vec<Vec<Point>> {
+    let out: Vec<Vec<Point>> = []
+    let i: u64 = 0
+    while i < holes.len() {
+        out.push(sh_map_points(holes[i].clone(), rw, rh, width, height))
+        i += 1
+    }
+    out
+}
+
+priv fn sh_reset_alignment(mut page: Sheet) {
+    page.overlay = 0
+    page.dx = 0.0
+    page.dy = 0.0
+    page.angle = 0.0
+    page.zoom = 1.0
+}
+
+/// Return a portable subset containing only the selected sheets. An empty or
+/// invalid selection is rejected by returning a project with no sheets.
+pub fn exchange_sheets(p: Project, ids: Vec<u64>) -> Project {
+    let draft = p.clone()
+    let selected: std.Set<u64> = std.Set.new()
+    let valid = ids.len() > 0
+    for id in ids {
+        if sh_sheet_index(p, id) is .None {
+            valid = false
+        } else {
+            let _ = selected.insert(id)
+        }
+    }
+    if !valid {
+        draft.sheets = []
+        draft.marks = []
+        return draft
+    }
+    let kept: std.Set<u64> = std.Set.new()
+    let sheets: Vec<Sheet> = []
+    for i in 0..p.sheets.len() {
+        let page = p.sheets[i]
+        if !selected.contains(page.id) {
+            continue
+        }
+        let copy = page.clone()
+        if copy.overlay != 0 && !selected.contains(copy.overlay) {
+            copy.overlay = 0
+        }
+        sheets.push(move copy)
+        let _ = kept.insert(page.id)
+    }
+    let marks: Vec<Mark> = []
+    for i in 0..p.marks.len() {
+        let m = p.marks[i]
+        if !kept.contains(m.sheet) {
+            continue
+        }
+        if m.kind == "link" && !kept.contains(m.target) {
+            continue
+        }
+        marks.push(m.clone())
+    }
+    draft.sheets = sheets
+    draft.marks = marks
+    draft
+}
+
+priv fn sh_replace_sheet(mut p: Project, a: Action) -> str {
+    let .Some(index) = sh_sheet_index(p, a.sheet) else {
+        return "Sheet not found."
+    }
+    let page = p.sheets[index].clone()
+    let asset = sh_field(a, "asset", "")
+    if asset.is_empty() || asset.len() > 512 {
+        return "Choose a plan file for this sheet."
+    }
+    let new_w = sh_parse_real(a, "width") ?? -1.0
+    let new_h = sh_parse_real(a, "height") ?? -1.0
+    if !(new_w >= 1.0 && new_w <= 50000.0 && new_h >= 1.0 && new_h <= 50000.0) {
+        return "Enter valid sheet dimensions."
+    }
+    let new_ppi = page.ppi
+    if a.fields.contains("ppi") {
+        let text = sh_field(a, "ppi", "")
+        if text.is_empty() {
+            new_ppi = 0.0
+        } else {
+            let .Some(ppi) = sh_parse_real(a, "ppi") else {
+                return "Enter a valid sheet density."
+            }
+            new_ppi = ppi
+        }
+    }
+    if !new_ppi.is_finite() || new_ppi < 0.0 || new_ppi > 10000.0 {
+        return "Enter a valid sheet density."
+    }
+    let same_aspect = sh_same_aspect(page.width, page.height, new_w, new_h)
+    let has_marks = false
+    for m in p.marks {
+        if m.sheet == page.id {
+            has_marks = true
+        }
+    }
+    if !same_aspect && has_marks {
+        return "Keep the same aspect ratio when replacing a marked sheet."
+    }
+    let draft = p.clone()
+    let rw = new_w / page.width
+    let rh = new_h / page.height
+    draft.sheets[index].asset = asset
+    draft.sheets[index].width = new_w
+    draft.sheets[index].height = new_h
+    draft.sheets[index].ppi = new_ppi
+    draft.sheets[index].verified = false
+    if same_aspect {
+        if page.scale > 0.0 {
+            draft.sheets[index].scale = page.scale / rw
+        }
+        let mi: u64 = 0
+        while mi < draft.marks.len() {
+            if draft.marks[mi].sheet == page.id {
+                let mapped = sh_map_points(draft.marks[mi].points.clone(), rw, rh, new_w, new_h)
+                let holes = sh_map_holes(draft.marks[mi].holes.clone(), rw, rh, new_w, new_h)
+                draft.marks[mi].points = mapped
+                draft.marks[mi].holes = holes
+            }
+            mi += 1
+        }
+    }
+    // Overlay alignment is expressed against the replaced raster. Clear any
+    // relationship that referenced it in either direction.
+    let si: u64 = 0
+    while si < draft.sheets.len() {
+        let other = draft.sheets[si].id
+        if other == page.id {
+            if draft.sheets[si].overlay != 0 {
+                sh_reset_alignment(mut draft.sheets[si])
+            }
+        } else if draft.sheets[si].overlay == page.id {
+            sh_reset_alignment(mut draft.sheets[si])
+        }
+        si += 1
+    }
+    let invalid = validate(draft)
+    if !invalid.is_empty() {
+        return invalid
+    }
+    p = move draft
+    ""
+}
+
+priv fn sh_share_scale(mut p: Project, a: Action) -> str {
+    let .Some(source_index) = sh_sheet_index(p, a.sheet) else {
+        return "Sheet not found."
+    }
+    let source = p.sheets[source_index].clone()
+    if !source.scale.is_finite() || source.scale <= 0.0 || source.scale > 100.0 {
+        return "Calibrate this sheet before sharing its scale."
+    }
+    if !source.ppi.is_finite() || source.ppi <= 0.0 {
+        return "Set this sheet density before sharing its scale."
+    }
+    if a.ids.len() == 0 {
+        return "Choose sheets to share this scale with."
+    }
+    let targets: Vec<u64> = []
+    for id in a.ids {
+        if id == source.id {
+            continue
+        }
+        if sh_sheet_index(p, id) is .None {
+            return "Sheet not found."
+        }
+        if !targets.contains(id) {
+            targets.push(id)
+        }
+    }
+    if targets.is_empty() {
+        return "Choose another sheet for this scale."
+    }
+    let draft = p.clone()
+    for id in targets {
+        let .Some(ti) = sh_sheet_index(draft, id) else {
+            return "Sheet not found."
+        }
+        let target_ppi = draft.sheets[ti].ppi
+        if !target_ppi.is_finite() || target_ppi <= 0.0 {
+            return "Set the density for every target sheet before sharing a scale."
+        }
+        let converted = source.scale * source.ppi / target_ppi
+        if !converted.is_finite() || converted <= 0.0 || converted > 100.0 {
+            return "Shared scale is outside the supported range."
+        }
+        draft.sheets[ti].scale = converted
+        draft.sheets[ti].verified = false
+    }
+    let invalid = validate(draft)
+    if !invalid.is_empty() {
+        return invalid
+    }
+    p = move draft
+    ""
+}
+
+/// Prepare one sheet for a new raster or copy a calibrated scale to other
+/// sheets. Failed operations leave the project unchanged.
+pub fn prepare_sheet(mut p: Project, a: Action) -> str {
+    if p.locked {
+        return "This project is locked."
+    }
+    if a.op == "replace-sheet" {
+        return sh_replace_sheet(mut p, a)
+    }
+    if a.op == "share-scale" {
+        return sh_share_scale(mut p, a)
+    }
+    "Unknown sheet operation."
+}

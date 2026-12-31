@@ -1,0 +1,371 @@
+namespace plan
+
+// Transformations apply one similarity transform to the selected marks and
+// any implicitly selected attached children. The center is the bounding-box
+// center of the complete selection geometry, including holes.
+
+@derive(Copy)
+priv struct TfMap {
+    cx: f64
+    cy: f64
+    cos_a: f64
+    sin_a: f64
+    scale: f64
+    flip_h: bool
+    flip_v: bool
+}
+
+priv fn tf_find_page(p: Project, id: u64) -> Option<u64> {
+    let i: u64 = 0
+    while i < p.sheets.len() {
+        if p.sheets[i].id == id {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn tf_condition_hidden(p: Project, cid: u64) -> bool {
+    if cid == 0 {
+        return false
+    }
+    for c in p.conditions {
+        if c.id == cid {
+            return c.hidden
+        }
+    }
+    false
+}
+
+priv fn tf_box_kind(kind: str) -> bool {
+    kind == "highlight" || kind == "cloud" || kind == "rectangle" || kind == "oval"
+}
+
+priv fn tf_right_angle(degrees: f64) -> bool {
+    let turn = std.f64.rem_euclid(degrees, 360.0)
+    let quarter = std.f64.round(turn / 90.0) * 90.0
+    std.f64.abs(turn - quarter) <= 0.0000001
+}
+
+priv fn tf_parse_angle(text: str) -> Option<f64> {
+    if text.is_empty() {
+        return .None
+    }
+    let n = std.num.parse_f64(text) catch { std.Malformed => return .None }
+    if !n.is_finite() {
+        return .None
+    }
+    .Some(n)
+}
+
+priv fn tf_parse_scale(text: str) -> Option<f64> {
+    if text.is_empty() {
+        return .None
+    }
+    let n = std.num.parse_f64(text) catch { std.Malformed => return .None }
+    if !n.is_finite() || n <= 0.0 {
+        return .None
+    }
+    .Some(n)
+}
+
+priv fn tf_point(map: TfMap, pt: Point) -> Point {
+    let dx = pt.x - map.cx
+    let dy = pt.y - map.cy
+    let rx0 = dx * map.cos_a - dy * map.sin_a
+    let ry0 = dx * map.sin_a + dy * map.cos_a
+    let sx = rx0 * map.scale
+    let sy = ry0 * map.scale
+    let rx = if map.flip_h { -sx } else { sx }
+    let ry = if map.flip_v { -sy } else { sy }
+    Point { x: map.cx + rx, y: map.cy + ry }
+}
+
+priv fn tf_points(map: TfMap, points: Vec<Point>) -> Vec<Point> {
+    let out: Vec<Point> = []
+    let i: u64 = 0
+    while i < points.len() {
+        out.push(tf_point(map, points[i]))
+        i += 1
+    }
+    out
+}
+
+priv fn tf_holes(map: TfMap, holes: Vec<Vec<Point>>) -> Vec<Vec<Point>> {
+    let out: Vec<Vec<Point>> = []
+    let i: u64 = 0
+    while i < holes.len() {
+        out.push(tf_points(map, holes[i]))
+        i += 1
+    }
+    out
+}
+
+priv fn tf_points_finite(points: Vec<Point>) -> bool {
+    for pt in points {
+        if !pt.x.is_finite() || !pt.y.is_finite() {
+            return false
+        }
+    }
+    true
+}
+
+priv fn tf_points_fit(points: Vec<Point>, width: f64, height: f64) -> bool {
+    for pt in points {
+        if !pt.x.is_finite() || !pt.y.is_finite() || pt.x < 0.0 || pt.y < 0.0 || pt.x > width || pt.y > height {
+            return false
+        }
+    }
+    true
+}
+
+priv fn tf_holes_finite(holes: Vec<Vec<Point>>) -> bool {
+    for hole in holes {
+        if !tf_points_finite(hole) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn tf_holes_fit(holes: Vec<Vec<Point>>, width: f64, height: f64) -> bool {
+    for hole in holes {
+        if !tf_points_fit(hole, width, height) {
+            return false
+        }
+    }
+    true
+}
+
+/// Rotate, proportionally scale and/or flip selected marks about the center
+/// of their common bounding box. Transforms are applied in the order rotate,
+/// scale, flip. Horizontal flip mirrors left-right; vertical mirrors top-bottom.
+/// The map keys are angle (degrees), scale (positive factor) and flip
+/// ("horizontal", "vertical" or ""). Rejected edits leave the project unchanged.
+pub fn transform_marks(mut p: Project, a: Action) -> str {
+    if p.locked {
+        return "This project is locked."
+    }
+    if a.fields.len() == 0 {
+        return "transform requires angle, scale or flip."
+    }
+    let angle: f64 = 0.0
+    let scale: f64 = 1.0
+    let flip_h = false
+    let flip_v = false
+    let has_op = false
+    for (key, value) in a.fields.entries() {
+        let text = value.trim()
+        if key == "angle" {
+            if text.is_empty() {
+                continue
+            }
+            let .Some(v) = tf_parse_angle(text) else {
+                return "angle must be a finite number of degrees."
+            }
+            angle = v
+            has_op = true
+        } else if key == "scale" {
+            if text.is_empty() {
+                continue
+            }
+            let .Some(v) = tf_parse_scale(text) else {
+                return "scale must be a positive finite factor."
+            }
+            scale = v
+            has_op = true
+        } else if key == "flip" {
+            if text.is_empty() {
+                continue
+            }
+            if text == "horizontal" {
+                flip_h = true
+            } else if text == "vertical" {
+                flip_v = true
+            } else {
+                return "flip must be horizontal or vertical."
+            }
+            has_op = true
+        } else {
+            return "unknown transform field: ${key}"
+        }
+    }
+    if !has_op {
+        return "transform requires angle, scale or flip."
+    }
+
+    let roots = edit_action_targets(a)
+    let nodes = edit_expand_attachments(p, roots)
+    let target_err = edit_check_targets(p, nodes)
+    if target_err != "" {
+        return target_err
+    }
+    let .Some(first_idx) = edit_find_mark(p, nodes[0]) else {
+        return "mark ${nodes[0]} not found"
+    }
+    let selection_sheet = p.marks[first_idx].sheet
+    let selection_bid = p.marks[first_idx].bid
+    if a.sheet != 0 && selection_sheet != a.sheet {
+        return "Select marks from one sheet."
+    }
+    if a.bid != 0 && selection_bid != a.bid {
+        return "Select marks in one bid scope."
+    }
+
+    let i: u64 = 0
+    while i < nodes.len() {
+        let .Some(idx) = edit_find_mark(p, nodes[i]) else {
+            return "mark ${nodes[i]} not found"
+        }
+        let kind = p.marks[idx].kind.clone()
+        if p.marks[idx].sheet != selection_sheet {
+            return "Select marks from one sheet."
+        }
+        if p.marks[idx].bid != selection_bid {
+            return "Select marks in one bid scope."
+        }
+        if tf_condition_hidden(p, p.marks[idx].condition) {
+            return "condition ${p.marks[idx].condition} is hidden"
+        }
+        if tf_box_kind(kind) && !tf_right_angle(angle) {
+            return "Cannot rotate a ${kind} annotation by a non-right angle; use a multiple of 90 degrees."
+        }
+        i += 1
+    }
+
+    let .Some(page_i) = tf_find_page(p, selection_sheet) else {
+        return "Sheet not found."
+    }
+    let page_w = p.sheets[page_i].width
+    let page_h = p.sheets[page_i].height
+
+    let has_geom = false
+    let min_x: f64 = 0.0
+    let min_y: f64 = 0.0
+    let max_x: f64 = 0.0
+    let max_y: f64 = 0.0
+    let b: u64 = 0
+    while b < nodes.len() {
+        let .Some(idx) = edit_find_mark(p, nodes[b]) else {
+            return "mark ${nodes[b]} not found"
+        }
+        let pi: u64 = 0
+        while pi < p.marks[idx].points.len() {
+            let pt = p.marks[idx].points[pi]
+            if !pt.x.is_finite() || !pt.y.is_finite() {
+                return "Selection has an invalid point."
+            }
+            if !has_geom {
+                min_x = pt.x
+                min_y = pt.y
+                max_x = pt.x
+                max_y = pt.y
+                has_geom = true
+            } else {
+                if pt.x < min_x { min_x = pt.x }
+                if pt.y < min_y { min_y = pt.y }
+                if pt.x > max_x { max_x = pt.x }
+                if pt.y > max_y { max_y = pt.y }
+            }
+            pi += 1
+        }
+        let hi: u64 = 0
+        while hi < p.marks[idx].holes.len() {
+            let hole = p.marks[idx].holes[hi]
+            let vi: u64 = 0
+            while vi < hole.len() {
+                let pt = hole[vi]
+                if !pt.x.is_finite() || !pt.y.is_finite() {
+                    return "Selection has an invalid point."
+                }
+                if !has_geom {
+                    min_x = pt.x
+                    min_y = pt.y
+                    max_x = pt.x
+                    max_y = pt.y
+                    has_geom = true
+                } else {
+                    if pt.x < min_x { min_x = pt.x }
+                    if pt.y < min_y { min_y = pt.y }
+                    if pt.x > max_x { max_x = pt.x }
+                    if pt.y > max_y { max_y = pt.y }
+                }
+                vi += 1
+            }
+            hi += 1
+        }
+        b += 1
+    }
+    if !has_geom {
+        return "Selection has no geometry."
+    }
+    let cx = (min_x + max_x) * 0.5
+    let cy = (min_y + max_y) * 0.5
+    if !cx.is_finite() || !cy.is_finite() {
+        return "Selection has an invalid bounding center."
+    }
+    let radians = std.f64.rem_euclid(angle, 360.0) * std.f64.PI / 180.0
+    let cos_a = std.f64.cos(radians)
+    let sin_a = std.f64.sin(radians)
+    if !cos_a.is_finite() || !sin_a.is_finite() {
+        return "angle must be a finite number of degrees."
+    }
+    let map = TfMap {
+        cx: cx,
+        cy: cy,
+        cos_a: cos_a,
+        sin_a: sin_a,
+        scale: scale,
+        flip_h: flip_h,
+        flip_v: flip_v,
+    }
+
+    let draft = p.clone()
+    let t: u64 = 0
+    while t < nodes.len() {
+        let .Some(idx) = edit_find_mark(draft, nodes[t]) else {
+            return "mark ${nodes[t]} not found"
+        }
+        let kind = draft.marks[idx].kind.clone()
+        let new_points = tf_points(map, draft.marks[idx].points)
+        let new_holes = tf_holes(map, draft.marks[idx].holes)
+        if !tf_points_finite(new_points) || !tf_holes_finite(new_holes) {
+            return "Transformed mark ${nodes[t]} has a nonfinite point."
+        }
+        if !tf_points_fit(new_points, page_w, page_h) || !tf_holes_fit(new_holes, page_w, page_h) {
+            return "Transformed mark ${nodes[t]} is outside the sheet bounds."
+        }
+        let shape_err = edit_shape_error(kind, new_points)
+        if shape_err != "" {
+            return "Transformed mark ${nodes[t]}: ${shape_err}"
+        }
+        if kind == "line" || kind == "dimension" {
+            let j: u64 = 1
+            while j < new_points.len() {
+                if distance(new_points[j - 1], new_points[j]) < 0.000001 {
+                    return "Transformed mark ${nodes[t]}: Choose distinct endpoints."
+                }
+                j += 1
+            }
+        }
+        if kind != "area" && new_holes.len() > 0 {
+            return "Transformed mark ${nodes[t]} cannot have openings."
+        }
+        if kind == "area" && new_holes.len() > 0 {
+            let hole_err = edit_check_holes(new_points, new_holes)
+            if hole_err != "" {
+                return "Transformed mark ${nodes[t]}: ${hole_err}"
+            }
+        }
+        draft.marks[idx].points = new_points
+        draft.marks[idx].holes = new_holes
+        t += 1
+    }
+    let zone_err = validate_zones(draft)
+    if !zone_err.is_empty() {
+        return zone_err
+    }
+    p = move draft
+    ""
+}

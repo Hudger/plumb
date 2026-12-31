@@ -28,14 +28,52 @@
 //
 // send() actions emitted:
 //   { op: 'select', id }                  pick a mark (0 clears)
+//   { op: 'toggle', id }                  shift-click a mark in select
 //   { op: 'move', id, points: [{x,y}] }   delta in sheet units
 //   { op: 'vertices', id, points }        full replacement points
 //   { op: 'complete', points }            new drawing of any kind
 //   { op: 'error', text }                 user-facing failure note
 //
-// Returns { zoom(factor), fit(), focus(x,y), finish(), cancel(), back(),
-// compare(mode) }. cancel()/back() return true when they consumed the key.
-// compare(mode) takes 'base' | 'both' | 'revision' and returns the mode.
+// Display projection (platform/projection.mjs): page.deskew (degrees,
+// -15..15; positive rotates the displayed sheet clockwise), page.mirrorX,
+// page.mirrorY, page.brightness (25..200), page.contrast (25..300),
+// page.invert and page.bitonal adjust only how the sheet is shown.
+// Stored sheet coordinates never change: every gesture, snap, focus,
+// fit, zoom and frame call converts through the shared projection matrix
+// (and its inverse), and SVG text is counter-transformed about its anchor
+// so labels stay readable under a flip/deskew. Bitonal renders a
+// thresholded copy of the base artwork; the original asset is untouched.
+// print.css replays the same correction (CSS variables set on #paper)
+// plus the display filter / bitonal rendition on printed output.
+//
+// 'marquee', 'zoom-region' and 'deskew' are two-click tools: they emit
+// { op: 'complete', points: [a, b] } in original sheet coordinates (the
+// first two show a rectangle preview). For 'zoom-region' this binding
+// also frames the rectangle right after sending.
+//
+// Returns { zoom(factor), zoomTo(percent), fit(), frame(a, b), focus(x,y),
+// finish(), cancel(), back(), compare(mode) }. cancel()/back() return true
+// when they consumed the key. compare(mode) takes 'base' | 'both' |
+// 'revision' and returns the mode. zoomTo(percent) sets the zoom level
+// (100 = 1 sheet unit per stage pixel) about the stage centre and returns
+// the new scale factor. frame(a, b) fits the sheet rectangle spanned by
+// two opposite corners (a rectangle object as the single argument also
+// works) and returns true on success.
+
+import {
+  normalizeProjection,
+  projectedBounds,
+  rectFromPoints,
+  textCounterMatrix,
+  cssMatrix,
+  svgMatrix,
+  applyMatrix,
+  invertMatrix,
+  viewMatrix,
+  totalMatrix,
+  filterCss,
+  applyBitonal,
+} from './projection.mjs';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const ACCENT = '#7342f4';
@@ -63,7 +101,16 @@ const TWO_TOOLS = [
   'oval',
   'callout',
   'split',
+  'marquee',
+  'zoom-region',
+  'deskew',
 ];
+// Two-click tools whose rubber band is the rectangle spanned by the two
+// points (preview only; the completed points stay the two clicked corners).
+const RECT_PREVIEW_TOOLS = ['group', 'symbols', 'marquee', 'zoom-region'];
+// Bitonal renditions are capped so a huge scan cannot stall the binding;
+// screen and print both scale the <img>, so this stays crisp in practice.
+const BITONAL_MAX_PIXELS = 6000000;
 const FREE_TOOLS = ['ink'];
 const CLOSED_TOOLS = ['area', 'zone', 'backout'];
 const OPEN_TOOLS = ['line','arc'];
@@ -125,7 +172,9 @@ function stubApi(camera) {
   const k = camera && Number.isFinite(camera.k) ? camera.k : 1;
   return {
     zoom() { return k; },
+    zoomTo() { return k; },
     fit() { return false; },
+    frame() { return false; },
     focus() { return false; },
     finish() { return false; },
     cancel() { return false; },
@@ -196,8 +245,83 @@ export function bindCanvas(args) {
   const rotDeg = () => camera.rot || 0;
   const cx = W / 2;
   const cy = H / 2;
-  const angleOf = () => (rotDeg() * Math.PI) / 180;
-  const swapped = () => ((((rotDeg() % 180) + 180) % 180 + 180) % 180) === 90;
+
+  // ---- display projection (shared by every mapping below) ----
+  const proj = normalizeProjection(page);
+  function viewM() {
+    return viewMatrix(W, H, proj, rotDeg());
+  }
+  function totalM() {
+    return totalMatrix(W, H, proj, rotDeg(), camera);
+  }
+  // Axis-aligned bounds, in view space, of an original-space rectangle's
+  // four corners mapped through the view matrix.
+  function viewBoundsOf(rect) {
+    const m = viewM();
+    const corners = [
+      { x: rect.x, y: rect.y },
+      { x: rect.x + rect.width, y: rect.y },
+      { x: rect.x + rect.width, y: rect.y + rect.height },
+      { x: rect.x, y: rect.y + rect.height },
+    ].map((p) => applyMatrix(m, p));
+    const xs = corners.map((p) => p.x);
+    const ys = corners.map((p) => p.y);
+    const minX = Math.min(...xs);
+    const minY = Math.min(...ys);
+    return {
+      minX,
+      minY,
+      width: Math.max(...xs) - minX,
+      height: Math.max(...ys) - minY,
+      centre: { x: (minX + Math.max(...xs)) / 2, y: (minY + Math.max(...ys)) / 2 },
+    };
+  }
+
+  // If the projection or sheet rotation changed since the last bind of
+  // this camera, keep the original point at the stage centre centred
+  // (same zoom) instead of letting the view jump to the mirrored spot.
+  if (camera._init && Array.isArray(camera._totalMatrix) && Number.isFinite(camera.k)) {
+    const prevInv = invertMatrix(camera._totalMatrix);
+    const sizeNow = stageSize();
+    if (prevInv && sizeNow.w > 0 && sizeNow.h > 0) {
+      const centreOrig = applyMatrix(prevInv, { x: sizeNow.w / 2, y: sizeNow.h / 2 });
+      const qNew = applyMatrix(viewM(), centreOrig);
+      if (Number.isFinite(qNew.x) && Number.isFinite(qNew.y)) {
+        camera.x = sizeNow.w / 2 - camera.k * qNew.x;
+        camera.y = sizeNow.h / 2 - camera.k * qNew.y;
+      }
+    }
+  }
+
+  // Bitonal rendition state. 'pending' while the thresholded copy is
+  // being made (no filter on the not-yet-loaded base), 'ready' once it
+  // is shown (filter baked into the pixels, so CSS filter is 'none'),
+  // 'failed' if pixel access was refused (colour adjustments still apply).
+  let bitonalState = proj.bitonal ? 'pending' : 'off';
+  let bitonalUrl = null;
+  function revokeBitonalUrl() {
+    if (bitonalUrl) {
+      try {
+        URL.revokeObjectURL(bitonalUrl);
+      } catch (ignore) {
+        // Revocation is best-effort cleanup.
+      }
+      bitonalUrl = null;
+    }
+  }
+  if (signal && typeof signal.addEventListener === 'function') {
+    signal.addEventListener('abort', revokeBitonalUrl, { once: true });
+  }
+  function currentFilter() {
+    if (proj.bitonal && bitonalState !== 'failed') return 'none';
+    return filterCss(proj);
+  }
+  function applyDisplayFilter() {
+    const value = currentFilter();
+    if (base) base.style.filter = value;
+    // print.css replays the same filter from this variable.
+    paper.style.setProperty('--proj-filter', value || 'none');
+  }
 
   // ---- required inline geometry (visual language stays in host CSS) ----
   stage.style.position = 'relative';
@@ -207,6 +331,23 @@ export function bindCanvas(args) {
   paper.style.top = '0';
   paper.style.left = '0';
   paper.style.transformOrigin = '0 0';
+  // Print replay variables (see print.css): the projected rectangle's
+  // fit factors plus its angle/flip, so printed output fits the page
+  // without clipping the deskewed corners.
+  const bounds = projectedBounds(W, H, proj);
+  const projBounds = camera.rot % 180 ? { width: bounds.height, height: bounds.width } : bounds;
+  paper.style.setProperty('--proj-angle', (camera.rot + proj.deskew) + 'deg');
+  paper.style.setProperty('--proj-sx', proj.mirrorX ? '-1' : '1');
+  paper.style.setProperty('--proj-sy', proj.mirrorY ? '-1' : '1');
+  paper.style.setProperty(
+    '--proj-fit-w',
+    String(projBounds.width > 0 ? W / projBounds.width : 1),
+  );
+  paper.style.setProperty(
+    '--proj-fit-h',
+    String(projBounds.height > 0 ? H / projBounds.height : 1),
+  );
+  applyDisplayFilter();
   if (base) {
     base.style.position = 'absolute';
     base.style.top = '0';
@@ -245,35 +386,25 @@ export function bindCanvas(args) {
   };
 
   function apply() {
-    paper.style.transform =
-      'translate(' + camera.x + 'px, ' + camera.y + 'px) scale(' + camera.k +
-      ') translate(' + cx + 'px, ' + cy + 'px) rotate(' + rotDeg() +
-      'deg) translate(' + -cx + 'px, ' + -cy + 'px)';
+    const total = totalM();
+    paper.style.transform = cssMatrix(total);
+    // Remembered so the next bind can keep the centred sheet point
+    // centred when the projection/rotation changes (see above).
+    camera._totalMatrix = total;
     setZoomLabel();
   }
 
-  // Sheet <-> stage (CSS px inside #stage) through the paper transform.
+  // Sheet <-> stage (CSS px inside #stage) through the shared total
+  // transform (projection + view rotation + camera) and its inverse.
+  // Returned sheet points are always original coordinates.
   function stageToSheet(sx, sy) {
-    const a = angleOf();
-    const cos = Math.cos(a);
-    const sin = Math.sin(a);
-    const mx = (sx - camera.x) / camera.k;
-    const my = (sy - camera.y) / camera.k;
-    const dx = mx - cx;
-    const dy = my - cy;
-    return {
-      x: dx * cos + dy * sin + cx,
-      y: -dx * sin + dy * cos + cy,
-    };
+    const inv = invertMatrix(totalM());
+    if (!inv) return { x: cx, y: cy };
+    return applyMatrix(inv, { x: sx, y: sy });
   }
 
   function sheetToStage(p) {
-    const a = angleOf();
-    const cos = Math.cos(a);
-    const sin = Math.sin(a);
-    const mx = (p.x - cx) * cos - (p.y - cy) * sin + cx;
-    const my = (p.x - cx) * sin + (p.y - cy) * cos + cy;
-    return { x: camera.x + camera.k * mx, y: camera.y + camera.k * my };
+    return applyMatrix(totalM(), p);
   }
 
   function clientToSheet(clientX, clientY) {
@@ -288,11 +419,11 @@ export function bindCanvas(args) {
   function fitView() {
     const size = stageSize();
     if (!(size.w > 0 && size.h > 0)) return false;
-    const bw = swapped() ? H : W;
-    const bh = swapped() ? W : H;
-    camera.k = clamp(Math.min(size.w / bw, size.h / bh) * 0.98, MIN_K, MAX_K);
-    camera.x = size.w / 2 - camera.k * cx;
-    camera.y = size.h / 2 - camera.k * cy;
+    const bounds = viewBoundsOf({ x: 0, y: 0, width: W, height: H });
+    if (!(bounds.width > 0 && bounds.height > 0)) return false;
+    camera.k = clamp(Math.min(size.w / bounds.width, size.h / bounds.height) * 0.98, MIN_K, MAX_K);
+    camera.x = size.w / 2 - camera.k * bounds.centre.x;
+    camera.y = size.h / 2 - camera.k * bounds.centre.y;
     camera._init = true;
     apply();
     return true;
@@ -302,8 +433,9 @@ export function bindCanvas(args) {
     const size = stageSize();
     if (!(size.w > 0 && size.h > 0)) return false;
     camera.k = clamp(Math.min(size.w / SAMPLE_W, size.h / SAMPLE_H), MIN_K, MAX_K);
-    camera.x = size.w / 2 - camera.k * SAMPLE_CX;
-    camera.y = size.h / 2 - camera.k * SAMPLE_CY;
+    const q = applyMatrix(viewM(), { x: SAMPLE_CX, y: SAMPLE_CY });
+    camera.x = size.w / 2 - camera.k * q.x;
+    camera.y = size.h / 2 - camera.k * q.y;
     camera._init = true;
     apply();
     return true;
@@ -327,18 +459,74 @@ export function bindCanvas(args) {
   function zoomAt(factor, sx, sy) {
     if (!Number.isFinite(factor) || factor <= 0) return camera.k;
     const before = stageToSheet(sx, sy);
-    const k2 = clamp(camera.k * factor, MIN_K, MAX_K);
-    if (k2 === camera.k) return camera.k;
-    const a = angleOf();
-    const cos = Math.cos(a);
-    const sin = Math.sin(a);
-    const mx = (before.x - cx) * cos - (before.y - cy) * sin + cx;
-    const my = (before.x - cx) * sin + (before.y - cy) * cos + cy;
+    const currentK = Number.isFinite(camera.k) && camera.k > 0 ? camera.k : 1;
+    const k2 = clamp(currentK * factor, MIN_K, MAX_K);
+    if (k2 === currentK) return camera.k;
+    const q = applyMatrix(viewM(), before);
     camera.k = k2;
-    camera.x = sx - k2 * mx;
-    camera.y = sy - k2 * my;
+    camera.x = sx - k2 * q.x;
+    camera.y = sy - k2 * q.y;
     apply();
     return camera.k;
+  }
+
+  function zoomToView(percent) {
+    if (!Number.isFinite(percent) || percent <= 0) return camera.k;
+    const currentK = Number.isFinite(camera.k) && camera.k > 0 ? camera.k : 1;
+    const target = clamp(percent / 100, MIN_K, MAX_K);
+    const size = stageSize();
+    if (!(size.w > 0 && size.h > 0)) return camera.k;
+    return zoomAt(target / currentK, size.w / 2, size.h / 2);
+  }
+
+  // Fit an original-sheet rectangle into the stage with a small margin.
+  // Accepts two opposite corners, a [corner, corner] pair, or one
+  // rectangle object ({x, y, width, height}).
+  function frameView(a, b) {
+    let rect = null;
+    if (Array.isArray(a) && b === undefined && a.length >= 2 && a[0] && a[1]) {
+      rect = rectFromPoints(a[0], a[1], W, H);
+    } else if (a && b === undefined && Number.isFinite(a.width) && Number.isFinite(a.height)) {
+      rect = rectFromPoints(
+        { x: a.x, y: a.y },
+        { x: a.x + a.width, y: a.y + a.height },
+        W,
+        H,
+      );
+    } else {
+      rect = rectFromPoints(a, b, W, H);
+    }
+    if (!rect) return false;
+    const size = stageSize();
+    if (!(size.w > 0 && size.h > 0)) return false;
+    if (rect.width === 0 && rect.height === 0) {
+      return focusPoint(rect.x, rect.y);
+    }
+    const bounds = viewBoundsOf(rect);
+    const margin = 0.96;
+    const candidates = [];
+    if (bounds.width > 0) candidates.push((size.w * margin) / bounds.width);
+    if (bounds.height > 0) candidates.push((size.h * margin) / bounds.height);
+    if (!candidates.length) return false;
+    camera.k = clamp(Math.min(...candidates), MIN_K, MAX_K);
+    camera.x = size.w / 2 - camera.k * bounds.centre.x;
+    camera.y = size.h / 2 - camera.k * bounds.centre.y;
+    camera._init = true;
+    apply();
+    return true;
+  }
+
+  function focusPoint(x, y) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+    const size = stageSize();
+    if (!(size.w > 0 && size.h > 0)) return false;
+    const p = { x: clamp(x, 0, W), y: clamp(y, 0, H) };
+    const q = applyMatrix(viewM(), p);
+    if (!Number.isFinite(camera.k) || camera.k <= 0) camera.k = 1;
+    camera.x = size.w / 2 - camera.k * q.x;
+    camera.y = size.h / 2 - camera.k * q.y;
+    apply();
+    return true;
   }
 
   // ---- hints ----
@@ -364,6 +552,9 @@ export function bindCanvas(args) {
     if (tool === 'symbols') return 'Click opposite corners around one symbol, leaving a narrow margin.';
     if (tool === 'review-symbols') return 'Toggle matches to include or exclude them. Space + drag to pan.';
     if (tool === 'group') return 'Click opposite corners around the work to repeat.';
+    if (tool === 'marquee') return 'Click opposite corners to select marks inside.';
+    if (tool === 'zoom-region') return 'Click opposite corners to zoom into that area.';
+    if (tool === 'deskew') return 'Click two points along a horizontal edge, then set the correction from them.';
     if (tool === 'place-assembly') return 'Click to place the top left of the group. Esc to finish.';
     if (tool === 'attachment') return 'Click its line or area to place an opening.';
     if (tool === 'note' || tool === 'link') return 'Click to place.';
@@ -420,16 +611,22 @@ export function bindCanvas(args) {
 
   function constrainAngle(p, from, shift) {
     if (!shift || !from) return p;
-    const dx = p.x - from.x;
-    const dy = p.y - from.y;
+    // Snap in stage space so the 45-degree grid follows what is on
+    // screen under the projection/view rotation, then convert back to
+    // original sheet coordinates for storage.
+    const sFrom = sheetToStage(from);
+    const sP = sheetToStage(p);
+    const dx = sP.x - sFrom.x;
+    const dy = sP.y - sFrom.y;
     const len = Math.hypot(dx, dy);
     if (!(len > 0)) return p;
     const step = Math.PI / 4;
     const snapped = Math.round(Math.atan2(dy, dx) / step) * step;
-    return {
-      x: from.x + len * Math.cos(snapped),
-      y: from.y + len * Math.sin(snapped),
+    const target = {
+      x: sFrom.x + len * Math.cos(snapped),
+      y: sFrom.y + len * Math.sin(snapped),
     };
+    return stageToSheet(target.x, target.y);
   }
 
   // ---- preview (g#preview only; never touches mark nodes) ----
@@ -459,20 +656,33 @@ export function bindCanvas(args) {
     const linePts = cursorPt && !inList(FREE_TOOLS, tool) && !inList(SINGLE_TOOLS, tool)
       ? draft.concat([cursorPt])
       : draft;
-    if ((tool === 'group' || tool === 'symbols') && linePts.length === 2) {
-      const [a,b] = linePts;
-      linePts.splice(1,1,{x:b.x,y:a.y},b,{x:a.x,y:b.y},a);
+    if (inList(RECT_PREVIEW_TOOLS, tool) && linePts.length === 2) {
+      const a = linePts[0];
+      const b = linePts[1];
+      const rectPts = [a, { x: b.x, y: a.y }, b, { x: a.x, y: b.y }];
+      preview.appendChild(
+        svgEl('polygon', {
+          points: pts(rectPts),
+          fill: ACCENT,
+          'fill-opacity': '0.12',
+          stroke: ACCENT,
+          'stroke-width': String(wLine),
+          'stroke-dasharray': 8 / camera.k + ' ' + 5 / camera.k,
+          'stroke-linejoin': 'round',
+        }),
+      );
+    } else {
+      preview.appendChild(
+        svgEl('polyline', {
+          points: pts(linePts),
+          fill: 'none',
+          stroke: ACCENT,
+          'stroke-width': String(wLine),
+          'stroke-linecap': 'round',
+          'stroke-linejoin': 'round',
+        }),
+      );
     }
-    preview.appendChild(
-      svgEl('polyline', {
-        points: pts(linePts),
-        fill: 'none',
-        stroke: ACCENT,
-        'stroke-width': String(wLine),
-        'stroke-linecap': 'round',
-        'stroke-linejoin': 'round',
-      }),
-    );
     for (let i = 0; i < draft.length; i += 1) {
       preview.appendChild(
         svgEl('circle', {
@@ -504,6 +714,45 @@ export function bindCanvas(args) {
     return node.closest('[data-mark]');
   }
 
+  // Keep SVG labels readable under a flip/deskew: counter-transform
+  // each text about its anchor so glyphs are neither mirrored nor
+  // tilted by the projection, while the anchor follows the projection.
+  // Runs once per bind on the fresh host markup; the marker attribute
+  // keeps a second pass on the same nodes from compounding.
+  function applyTextCounters() {
+    if (!proj.deskew && !proj.mirrorX && !proj.mirrorY) return;
+    const texts = svg.querySelectorAll('text');
+    for (let i = 0; i < texts.length; i += 1) {
+      const node = texts[i];
+      if (preview && preview.contains(node)) continue;
+      if (node.getAttribute('data-plumb-counter')) continue;
+      const x = Number(node.getAttribute('x'));
+      const y = Number(node.getAttribute('y'));
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      const counter = textCounterMatrix(W, H, proj, { x, y });
+      const existing = node.getAttribute('transform');
+      node.setAttribute(
+        'transform',
+        svgMatrix(counter) + (existing ? ' ' + existing : ''),
+      );
+      node.setAttribute('data-plumb-counter', '1');
+    }
+  }
+
+  // Two-click completion shared by finishDraft and the click path.
+  // 'zoom-region' also frames the rectangle (idempotent if the host
+  // frames it again from the completed points).
+  function sendTwoComplete(points) {
+    try {
+      send({ op: 'complete', points });
+    } catch (ignore) {
+      // Host owns delivery; a throw must not strand the gesture.
+    }
+    if (tool === 'zoom-region' && points.length >= 2) {
+      frameView(points[0], points[1]);
+    }
+  }
+
   function finishDraft() {
     if (inList(SINGLE_TOOLS, tool) || inList(NEUTRAL_TOOLS, tool)) return false;
     if (inList(FREE_TOOLS, tool)) return false;
@@ -518,11 +767,7 @@ export function bindCanvas(args) {
       draft = [];
       cursor = null;
       clearPreview();
-      try {
-        send({ op: 'complete', points });
-      } catch (ignore) {
-        // Host owns delivery; a throw must not strand the gesture.
-      }
+      sendTwoComplete(points);
       refreshHint(0);
       return true;
     }
@@ -550,6 +795,55 @@ export function bindCanvas(args) {
     return true;
   }
 
+  // Build a thresholded copy of the base artwork for bitonal display.
+  // Draws through an offscreen canvas and shows the rendition in the
+  // same <img>, so printed output is bitonal too; the asset itself and
+  // the comparison maths keep using the original. Returns false when
+  // the pixels cannot be read (e.g. a tainted source).
+  async function makeBitonalRendition(src) {
+    try {
+      const img = await loadImage(src);
+      if (signal?.aborted) return false;
+      const iw = img.naturalWidth || img.width;
+      const ih = img.naturalHeight || img.height;
+      if (!(iw > 0 && ih > 0)) return false;
+      const scale = Math.min(1, Math.sqrt(BITONAL_MAX_PIXELS / (iw * ih)));
+      const cw = Math.max(1, Math.round(iw * scale));
+      const ch = Math.max(1, Math.round(ih * scale));
+      const copy = document.createElement('canvas');
+      copy.width = cw;
+      copy.height = ch;
+      const ctx = copy.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return false;
+      ctx.drawImage(img, 0, 0, cw, ch);
+      const data = ctx.getImageData(0, 0, cw, ch);
+      applyBitonal(data.data, proj);
+      ctx.putImageData(data, 0, 0);
+      const blob = await new Promise((resolve) => {
+        try {
+          copy.toBlob((value) => resolve(value), 'image/png');
+        } catch (ignore) {
+          resolve(null);
+        }
+      });
+      if (signal?.aborted) return false;
+      if (blob && typeof URL.createObjectURL === 'function') {
+        revokeBitonalUrl();
+        bitonalUrl = URL.createObjectURL(blob);
+        bitonalState = 'ready';
+        applyDisplayFilter();
+        base.src = bitonalUrl;
+        return true;
+      }
+      bitonalState = 'ready';
+      applyDisplayFilter();
+      base.src = copy.toDataURL('image/png');
+      return true;
+    } catch (ignore) {
+      return false;
+    }
+  }
+
   async function updateBase() {
     // The sheet loads once per binding. A revision request must not cancel it.
     if (!base || typeof asset !== 'function') return;
@@ -558,10 +852,24 @@ export function bindCanvas(args) {
     try {
       const result = await asset(page.asset);
       if (signal?.aborted) return;
-      if (result && typeof result.src === 'string' && result.src) {
+      if (!(result && typeof result.src === 'string' && result.src)) {
+        throw new Error('Missing sheet');
+      }
+      let note = null;
+      if (proj.bitonal) {
+        const ok = await makeBitonalRendition(result.src);
+        if (signal?.aborted) return;
+        if (!ok) {
+          bitonalState = 'failed';
+          applyDisplayFilter();
+          base.src = result.src;
+          note = 'Bitonal preview unavailable; showing the original sheet.';
+        }
+      } else {
         base.src = result.src;
-      } else throw new Error('Missing sheet');
+      }
       refreshHint(draft.length);
+      if (note) setHint(note);
     } catch (ignore) {
       if (signal?.aborted) return;
       fail('Could not load the plan image.');
@@ -721,6 +1029,7 @@ export function bindCanvas(args) {
   let vertexDrag = null;
   let inkStroke = null;
   let downAt = null;
+  let togglePending = null;
 
   const onOpts = { signal };
 
@@ -795,6 +1104,23 @@ export function bindCanvas(args) {
       if (tool === 'pan' || inList(NEUTRAL_TOOLS, tool)) return;
 
       if (tool === 'select') {
+        if (e.shiftKey) {
+          // Shift-click toggles membership: never start a move/vertex
+          // drag, and never let the trailing click deselect. The mark
+          // (if any) is sent on pointerup; 0 marks an empty-area click
+          // that is swallowed whole.
+          const toggleGroup = markGroup(e.target);
+          const toggleId = toggleGroup ? Number(toggleGroup.getAttribute('data-mark')) : 0;
+          const toggleMark = toggleId ? markById(toggleId) : null;
+          e.preventDefault();
+          togglePending = { id: e.pointerId, mark: toggleMark ? toggleId : 0 };
+          try {
+            svg.setPointerCapture(e.pointerId);
+          } catch (ignore) {
+            // Capture is best-effort.
+          }
+          return;
+        }
         const hit = e.target && e.target.closest ? e.target.closest('[data-vertex]') : null;
         const group = markGroup(e.target);
         if (hit && group) {
@@ -876,6 +1202,10 @@ export function bindCanvas(args) {
         panDrag.y = e.clientY;
         suppressClick = true;
         apply();
+        return;
+      }
+      if (togglePending && e.pointerId === togglePending.id) {
+        suppressClick = true;
         return;
       }
       if (vertexDrag && e.pointerId === vertexDrag.id) {
@@ -981,6 +1311,19 @@ export function bindCanvas(args) {
       stage.style.cursor = tool === 'pan' || spaceHeld ? 'grab' : isDrawTool(tool) ? 'crosshair' : 'default';
       return;
     }
+    if (togglePending && e.pointerId === togglePending.id) {
+      const pending = togglePending;
+      togglePending = null;
+      suppressClick = true;
+      if (!cancelled && pending.mark) {
+        try {
+          send({ op: 'toggle', id: pending.mark });
+        } catch (ignore) {
+          // Host owns delivery.
+        }
+      }
+      return;
+    }
     if (vertexDrag && e.pointerId === vertexDrag.id) {
       const drag = vertexDrag;
       vertexDrag = null;
@@ -1058,7 +1401,23 @@ export function bindCanvas(args) {
       }
       if (e.button !== undefined && e.button !== 0) return;
       if (tool === 'select') {
-        if (panDrag || moveDrag || vertexDrag) return;
+        if (panDrag || moveDrag || vertexDrag || togglePending) return;
+        if (e.shiftKey) {
+          // A real shift-click already toggled on pointerup (and set
+          // suppressClick); this covers a click dispatched on its own.
+          const toggleGroup = markGroup(e.target);
+          if (toggleGroup) {
+            const toggleId = Number(toggleGroup.getAttribute('data-mark'));
+            if (toggleId && markById(toggleId)) {
+              try {
+                send({ op: 'toggle', id: toggleId });
+              } catch (ignore) {
+                // Host owns delivery.
+              }
+            }
+          }
+          return;
+        }
         const group = markGroup(e.target);
         if (!group) {
           if (selectedId !== 0) {
@@ -1102,10 +1461,14 @@ export function bindCanvas(args) {
         draft = [];
         cursor = null;
         clearPreview();
-        try {
-          send({ op: 'complete', points });
-        } catch (ignore) {
-          // Host owns delivery.
+        if (inList(TWO_TOOLS, tool)) {
+          sendTwoComplete(points);
+        } else {
+          try {
+            send({ op: 'complete', points });
+          } catch (ignore) {
+            // Host owns delivery.
+          }
         }
         refreshHint(0);
         return;
@@ -1146,6 +1509,7 @@ export function bindCanvas(args) {
   );
 
   // ---- public API ----
+  applyTextCounters();
   ensureInitialView();
   refreshHint(0);
   updateBase();
@@ -1158,25 +1522,21 @@ export function bindCanvas(args) {
       const size = stageSize();
       return zoomAt(factor, size.w / 2, size.h / 2);
     },
+    zoomTo(percent) {
+      if (signal && signal.aborted) return camera.k;
+      return zoomToView(percent);
+    },
     fit() {
       if (signal && signal.aborted) return false;
       return fitView();
     },
+    frame(a, b) {
+      if (signal && signal.aborted) return false;
+      return frameView(a, b);
+    },
     focus(x, y) {
       if (signal && signal.aborted) return false;
-      if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
-      const size = stageSize();
-      if (!(size.w > 0 && size.h > 0)) return false;
-      const p = { x: clamp(x, 0, W), y: clamp(y, 0, H) };
-      const a = angleOf();
-      const cos = Math.cos(a);
-      const sin = Math.sin(a);
-      const mx = (p.x - cx) * cos - (p.y - cy) * sin + cx;
-      const my = (p.x - cx) * sin + (p.y - cy) * cos + cy;
-      camera.x = size.w / 2 - camera.k * mx;
-      camera.y = size.h / 2 - camera.k * my;
-      apply();
-      return true;
+      return focusPoint(x, y);
     },
     finish() {
       if (signal && signal.aborted) return false;

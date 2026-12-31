@@ -1,0 +1,231 @@
+namespace plan
+
+// Search ordered text fragments without losing their original indexes. The
+// raw fragment separator is a newline so a trailing hyphen can be recognized
+// as a line-break hyphen when fragments come from separate PDF text items.
+priv const SEARCH_MAX_ITEMS: u64 = 100000
+priv const SEARCH_MAX_RAW_BYTES: u64 = 2000000
+priv const SEARCH_MAX_NORMALIZED_BYTES: u64 = 2000000
+priv const SEARCH_MAX_QUERY_BYTES: u64 = 4096
+priv const SEARCH_MAX_RESULTS: u64 = 500
+priv const SEARCH_WORK_BUDGET: u64 = 12000000
+
+@derive(Copy, std.Json)
+pub struct SearchHit { pub first: u64, pub last: u64 }
+
+priv struct SearchBuffer {
+    text: str,
+    owners: Vec<u64>,
+}
+
+@derive(Copy)
+priv struct SearchBudget {
+    left: u64,
+    stopped: bool,
+}
+
+priv fn search_spend(mut budget: SearchBudget, amount: u64) -> bool {
+    if amount > budget.left {
+        budget.left = 0
+        budget.stopped = true
+        return false
+    }
+    budget.left -= amount
+    true
+}
+
+priv fn search_is_line_break(c: u32) -> bool {
+    c == 10 || c == 13 || c == 8232 || c == 8233
+}
+
+priv fn search_is_whitespace(c: u32) -> bool {
+    std.text.is_whitespace(std.text.Char(c))
+}
+
+priv fn search_is_hyphen(c: u32) -> bool {
+    c == 45 || c == 8208 || c == 8209 || c == 8210 || c == 8211 ||
+        c == 8212 || c == 8213 || c == 8722 || c == 65106 || c == 65131 || c == 65293
+}
+
+priv fn search_is_combining(c: u32) -> bool {
+    (c >= 768 && c <= 879) || (c >= 6832 && c <= 6911) ||
+        (c >= 7616 && c <= 7679) || (c >= 8400 && c <= 8447) ||
+        (c >= 65056 && c <= 65071)
+}
+
+// Letters, numbers and combining marks remain searchable. Other non-whitespace
+// scalars are punctuation for this deliberately small, deterministic normalizer.
+priv fn search_is_punctuation(c: u32) -> bool {
+    if search_is_combining(c) { return false }
+    !std.text.is_alphanumeric(std.text.Char(c))
+}
+
+priv fn search_fold(c: u32) -> u32 {
+    let folded = std.text.fold_char(std.text.Char(c))
+    folded
+}
+
+priv fn search_raw_push(mut raw: SearchBuffer, text: str, owner: u64, mut budget: SearchBudget) -> bool {
+    let n = text.len()
+    if raw.text.len() > SEARCH_MAX_RAW_BYTES || n > SEARCH_MAX_RAW_BYTES - raw.text.len() {
+        return false
+    }
+    if !search_spend(mut budget, n) { return false }
+    raw.text.push(text)
+    for i in 0..n { raw.owners.push(owner) }
+    true
+}
+
+priv fn search_emit(mut out: SearchBuffer, c: u32, owner: u64, mut budget: SearchBudget) -> bool {
+    let encoded = std.text.from_scalar(c)
+    let n = encoded.len()
+    if out.text.len() > SEARCH_MAX_NORMALIZED_BYTES ||
+        n > SEARCH_MAX_NORMALIZED_BYTES - out.text.len() {
+        return false
+    }
+    if !search_spend(mut budget, n) { return false }
+    out.text.push(encoded)
+    for i in 0..n { out.owners.push(owner) }
+    true
+}
+
+priv fn search_blank(text: str, mut budget: SearchBudget) -> bool {
+    for c: u32 in text.chars() {
+        if !search_spend(mut budget, 1) { return false }
+        if !search_is_whitespace(c) { return false }
+    }
+    true
+}
+
+// Return the next non-whitespace scalar when the whitespace after a hyphen
+// contains a line break. None means ordinary punctuation, not a joined word.
+priv fn search_line_break_after(raw: SearchBuffer, at: u64, mut budget: SearchBudget) -> Option<u64> {
+    let n = raw.text.len()
+    if at >= n { return .None }
+    let j = at
+    let saw_break = false
+    while j < n {
+        if !search_spend(mut budget, 1) { return .None }
+        let decoded = std.text.decode_char(raw.text, j)
+        let c: u32 = decoded.c
+        if !search_is_whitespace(c) {
+            if saw_break { return .Some(j) }
+            return .None
+        }
+        if search_is_line_break(c) { saw_break = true }
+        j += decoded.len
+    }
+    .None
+}
+
+// Strict mode turns punctuation into collapsed spaces. Compact mode removes
+// punctuation but retains ordinary whitespace, and joins hyphenation at line
+// breaks. Both modes trim leading/trailing separators and simple-case-fold.
+priv fn search_normalize(raw: SearchBuffer, compact: bool, mut budget: SearchBudget) -> Option<SearchBuffer> {
+    let out = SearchBuffer { text: "", owners: [] }
+    let pending_space = false
+    let pending_owner: u64 = 0
+    let i: u64 = 0
+    while i < raw.text.len() {
+        if !search_spend(mut budget, 1) { return .None }
+        let decoded = std.text.decode_char(raw.text, i)
+        let c: u32 = decoded.c
+        let owner = raw.owners[i]
+        let next = i + decoded.len
+
+        if compact && search_is_hyphen(c) {
+            let join_at = search_line_break_after(raw, next, mut budget)
+            if budget.stopped { return .None }
+            if join_at is .Some(j) {
+                i = j
+                pending_space = false
+                continue
+            }
+        }
+
+        if search_is_whitespace(c) {
+            if !out.text.is_empty() && !pending_space {
+                pending_space = true
+                pending_owner = owner
+            }
+            i = next
+            continue
+        }
+        if search_is_punctuation(c) {
+            if !compact && !out.text.is_empty() && !pending_space {
+                pending_space = true
+                pending_owner = owner
+            }
+            i = next
+            continue
+        }
+        if pending_space {
+            if !search_emit(mut out, 32, pending_owner, mut budget) { return .None }
+            pending_space = false
+        }
+        if !search_emit(mut out, search_fold(c), owner, mut budget) { return .None }
+        i = next
+    }
+    if budget.stopped { return .None }
+    .Some(out)
+}
+
+/// Find case-insensitive, non-overlapping occurrences in ordered text items.
+/// first/last are inclusive indexes into the original items, including when a
+/// phrase crosses items or skipped blank items. Phrase queries treat punctuation
+/// as collapsed whitespace; single-token queries also accept punctuation-free
+/// text. Line-break hyphenation can be found in either joined or spaced form.
+/// Inputs and work are capped; an over-limit input returns no hits, and the
+/// result list is capped at SEARCH_MAX_RESULTS.
+pub fn search_words(words: Vec<str>, query: str) -> Vec<SearchHit> {
+    if words.len() > SEARCH_MAX_ITEMS || query.len() > SEARCH_MAX_QUERY_BYTES { return [] }
+    let budget = SearchBudget { left: SEARCH_WORK_BUDGET, stopped: false }
+
+    let query_raw = SearchBuffer { text: "", owners: [] }
+    if !search_raw_push(mut query_raw, query, 0, mut budget) { return [] }
+    let .Some(strict_query) = search_normalize(query_raw, false, mut budget) else { return [] }
+    if strict_query.text.is_empty() || budget.stopped { return [] }
+    let use_compact = !strict_query.text.contains(" ")
+    let normalized_query = strict_query
+    if use_compact {
+        let .Some(compact_query) = search_normalize(query_raw, true, mut budget) else { return [] }
+        normalized_query = compact_query
+    }
+    if normalized_query.text.is_empty() || budget.stopped { return [] }
+
+    let raw = SearchBuffer { text: "", owners: [] }
+    let has_text = false
+    for i in 0..words.len() {
+        let text = words[i]
+        let blank = search_blank(text, mut budget)
+        if budget.stopped { return [] }
+        if blank { continue }
+        if has_text {
+            if !search_raw_push(mut raw, "\n", i, mut budget) { return [] }
+        }
+        if !search_raw_push(mut raw, text, i, mut budget) { return [] }
+        has_text = true
+    }
+    if raw.text.is_empty() || budget.stopped { return [] }
+    let .Some(document) = search_normalize(raw, use_compact, mut budget) else { return [] }
+    let needle = normalized_query.text
+    if needle.is_empty() || needle.len() > document.text.len() { return [] }
+
+    let hits: Vec<SearchHit> = []
+    let from: u64 = 0
+    while from < document.text.len() {
+        let remaining = document.text.len() - from
+        if needle.len() > remaining { break }
+        // Pay for the comparison before calling the standard byte matcher.
+        if !search_spend(mut budget, needle.len()) { break }
+        if std.text.matches_at(document.text, from, needle) {
+            let end = from + needle.len()
+            hits.push(SearchHit { first: document.owners[from], last: document.owners[end - 1] })
+            if hits.len() >= SEARCH_MAX_RESULTS { break }
+            from = end
+        } else {
+            from += 1
+        }
+    }
+    hits
+}

@@ -210,6 +210,11 @@ priv fn sheet_form(p: plan.Project, s: View) -> str {
     let out = "<form data-op='sheet' data-id='$id' data-sheet='$id' class='fm'>"
     out.push(head("Sheet settings"))
     if !page.name.is_empty() { out.push("<p class='fm-hint'>${html.escape_text(page.name)}</p>") }
+    out.push("<div class='fm-grid'>")
+    out.push(loom_draft.button("image","Adjust image","sliders-horizontal","",id))
+    out.push(loom_draft.button("replace-sheet","Replace plan","replace","",id))
+    if page.scale > 0.0 && page.ppi > 0.0 { out.push(loom_draft.button("share-scale","Apply scale to sheets","ruler","",id)) }
+    out.push("</div>")
     out.push("<fieldset><legend>Sheet</legend><div class='fm-grid'>")
     out.push(loom_draft.input("name", "Name", page.name))
     out.push(loom_draft.select("rotation", "Rotation", rotation_options(page.rotation)))
@@ -331,6 +336,26 @@ priv fn alignment_form(p: plan.Project, s: View) -> str {
 /// Render the inner content of the modal dialog for the panel in the view.
 /// Returns an empty string when no panel is selected.
 pub fn form(p: plan.Project, s: View) -> str {
+    if s.panel == "image" {
+        let page = sheet_by(p,s.sheet)
+        let out = "<form class='fm' data-op='sheet' data-sheet='${s.sheet}'>"
+        out.push(head("Adjust image","The original is preserved. The drawing and marks stay aligned."))
+        out.push("<fieldset><legend>Exposure</legend><div class='fm-grid'>")
+        out.push(loom_draft.input("brightness","Brightness (%)",num(page.brightness),"number"))
+        out.push(loom_draft.input("contrast","Contrast (%)",num(page.contrast),"number"))
+        out.push(loom_draft.select("invert","Invert",yes_no_options(yes_no(page.invert))))
+        out.push(loom_draft.select("bitonal","Black and white",yes_no_options(yes_no(page.bitonal))))
+        out.push("</div></fieldset><fieldset><legend>Orientation</legend><div class='fm-grid'>")
+        out.push(loom_draft.select("mirrorX","Flip horizontally",yes_no_options(yes_no(page.mirrorX))))
+        out.push(loom_draft.select("mirrorY","Flip vertically",yes_no_options(yes_no(page.mirrorY))))
+        out.push(loom_draft.input("deskew","Deskew (±15°)",num(page.deskew),"number"))
+        out.push(loom_draft.button("level","Pick level edge","ruler","",s.sheet))
+        out.push("</div></fieldset>")
+        out.push(loom_draft.button("reset-image","Reset image","rotate-ccw","",s.sheet))
+        out.push(footer())
+        out.push("</form>")
+        return out
+    }
     if s.panel == "project-edit" { return project_form(p) }
     if s.panel == "condition-new" { return condition_form(p, s, true) }
     if s.panel == "condition-edit" { return condition_form(p, s, false) }

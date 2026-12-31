@@ -1,0 +1,9 @@
+namespace plan
+
+/// Choose the synchronization action from local and remote change flags.
+pub fn sync_choice(local_changed: bool, remote_changed: bool) -> str {
+    if local_changed && remote_changed { return "conflict" }
+    if local_changed { return "push" }
+    if remote_changed { return "pull" }
+    "current"
+}

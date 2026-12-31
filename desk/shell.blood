@@ -82,6 +82,7 @@ priv fn rail(p: plan.Project, s: View, r: plan.Report) -> str {
 
 priv fn toolbar(s: View) -> str {
     let primary = tool(s,"select","mouse-pointer-2","Select",true)
+    primary.push(tool(s,"marquee","square-dashed","Select multiple marks",true))
     primary.push(tool(s,"pan","hand","Pan",true))
     primary.push("<hr>")
     primary.push(tool(s,"line","waypoints","Line"))
@@ -94,6 +95,7 @@ priv fn toolbar(s: View) -> str {
     primary.push(small("batch","Find symbols or repeat a group","square-dashed-mouse-pointer"))
     primary.push(small("compare","Compare revisions","layers"))
     primary.push(small("find","Find on plans","search"))
+    primary.push(small("image","Adjust image","sliders-horizontal"))
     primary.push("<span class='spacer'></span>")
     primary.push(small("undo","Undo","undo-2"))
     primary.push(small("redo","Redo","redo-2"))
@@ -102,6 +104,16 @@ priv fn toolbar(s: View) -> str {
 }
 
 priv fn selection(p: plan.Project, s: View, r: plan.Report) -> str {
+    if s.selection.len() > 1 {
+        let tools = loom_draft.button("transform","Transform","rotate-cw")
+        tools.push(small("assign-selection","Assign location","map-pin"))
+        tools.push(small("copy","Copy selection","copy"))
+        tools.push(small("duplicate","Duplicate","plus"))
+        tools.push(small("mark-more","More actions","ellipsis"))
+        tools.push(small("delete","Delete selection","trash-2"))
+        tools.push(small("clear","Deselect","x"))
+        return "<div class='inspect'><strong>${s.selection.len()} selected</strong>$tools</div>"
+    }
     if s.selected == 0 { return "" }
     for m in p.marks {
         if m.id != s.selected { continue }
@@ -136,7 +148,7 @@ priv fn drawing(p: plan.Project, s: View, r: plan.Report) -> str {
         let w = page.width
         let h = page.height
         let nav = "${small("previous","Previous sheet","chevron-left")}${loom_draft.button("sheet-edit",page.name,"","sheet-title")}${small("next","Next sheet","chevron-right")}"
-        let controls = "${small("zoom-out","Zoom out","minus")}<button data-action='fit' id='zoom'>Fit</button>${small("zoom-in","Zoom in","plus")}"
+        let controls = "${small("zoom-out","Zoom out","minus")}<button data-action='zoom-menu' id='zoom'>Fit</button>${small("zoom-in","Zoom in","plus")}"
         let bar = "<footer class='status'>$nav<span id='hint' role='status'></span>${loom_draft.button("tool:scale",scale,status)}<hr>$controls</footer>"
         let ink = overlay(p,s,r)
         inner = "${toolbar(s)}<div id='stage' tabindex='0' aria-label='Plan drawing'><div id='paper' style='width:${w}px;height:${h}px'><img id='base' alt='Plan' draggable='false'><canvas id='compare' hidden></canvas><svg id='drawing' xmlns='http://www.w3.org/2000/svg' viewBox='0 0 $w $h'>$ink<g id='preview'></g></svg></div>${selection(p,s,r)}</div>$bar"

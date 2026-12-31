@@ -20,8 +20,10 @@ Staging copies exactly these files, nothing else:
 - `desktop/main.cjs`
 - `desktop/preload.cjs`
 - `desktop/store.cjs`
+- `desktop/share.cjs`
 - `desktop/mcp.mjs`
 - `platform/engine.mjs`
+- `platform/projection.mjs`
 - `target/index.html`
 - `target/app.mjs`
 - `target/app.css`

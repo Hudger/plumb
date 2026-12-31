@@ -511,7 +511,7 @@ test(
     const replies = new Map(parseJsonLines(writeRes.stdout).map((m) => [m.id, m]));
 
     assert.equal(replies.get(1).result.protocolVersion, '2025-11-25');
-    assert.equal(replies.get(2).result.tools.length, 6);
+    assert.equal(replies.get(2).result.tools.length, 7);
     assert.equal(replies.get(3).result.structuredContent.name, 'Project One');
     assert.equal(replies.get(4).result.isError, true);
     assert.equal(replies.get(5).result.structuredContent.total, 1);

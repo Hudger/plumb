@@ -17,7 +17,7 @@ Plumb opens **Juniper House**, a fictional three-sheet project with measurements
 1. **Check a quantity.** Open **Summary**, expand **White oak** and click **Trace** beside Dining. The highlighted room accounts for 129.92 of the 480.8 square feet of oak.
 2. **Change the price.** In **Estimate**, edit a material rate or waste allowance. Plumb applies waste to the material order, keeps labor tied to measured work, and shows markup and tax separately.
 3. **Compare revisions.** On A101, open **Compare revisions** and choose A102. Switch between sheets or overlay them to see where the kitchen grew.
-4. **Hand off the job.** Export a marked plan or estimate as PDF, save the numbers as CSV, or send a `.plumb` package that opens as a separate project.
+4. **Hand off the job.** Export a marked plan or estimate as PDF, save the numbers as CSV, or send a `.plumb` package with all or selected sheets. Each package opens as a separate project.
 
 [Check the sample dimensions and coordinates](docs/sample.md)
 
@@ -27,9 +27,9 @@ Plumb opens **Juniper House**, a fictional three-sheet project with measurements
 
 | Step | Tools |
 | --- | --- |
-| Prepare | Import multipage PDFs, TIFFs and raster images. Search PDF text, review title and scale suggestions, or calibrate against a known distance. Work in feet or meters. |
+| Prepare | Import all or selected pages, replace a sheet, straighten a scan, adjust contrast and find text across PDF pages. Check scale against a known distance and apply it to sheets of known density. Work in feet or meters. |
 | Measure | Trace lines and three-point arcs, draw areas and circles, cut holes, count fixtures, and attach openings to walls. Review repeated symbols before adding counts. |
-| Organize | Put work on layers, assign locations, split quantities across phase zones and repeat a group on a sheet with a different scale. |
+| Organize | Put work on layers, assign locations, split quantities across phase zones and repeat a group on a sheet with a different scale. Shift-click or box-select marks to move, mirror, resize or rotate them together. |
 | Review | Check missing rates and unverified scales. Compare quantities between saved revisions and restore an earlier version without erasing later work. |
 | Price | Separate base work, alternates and change orders. Track measured and order quantities, material, labor and subcontract costs, then review the accepted scope. |
 
@@ -63,6 +63,16 @@ npm start
 Select **Plumb → New project** for a blank job. Choose units before adding plans. Press **S** to calibrate, **L** for a line, **A** for an area, **C** for a count and **?** for shortcuts. Double-click or press **Enter** to finish a shape. Edits save locally.
 
 For curved runs, circular areas, repeated symbols or groups, open the dashed selection tool beside **Markup**. Symbol matching runs locally and looks for copies at the same size and orientation. Click a match to include or exclude it before adding counts.
+
+Select a flat area, then choose **More actions → Tile layout**. Set the tile size and offset to see whole tiles and cuts before adding waste. For the sample kitchen, a one-foot grid needs 154 whole tiles and 26 cuts before reuse.
+
+![Tile grid with whole pieces and cuts in the Juniper House kitchen.](docs/readme/tiles.png)
+
+## Work with another estimator
+
+Open **Plumb → Shared projects** and publish into a dedicated folder on a trusted drive. A teammate can open that folder to make a local copy. Both of you can work offline. Use **Sync now** to publish edits or bring in changes. If both copies changed, Plumb keeps both and offers a separate copy for review. It does not merge simultaneous edits.
+
+Use a filesystem with immediate updates and atomic hard links, not a delayed cloud mirror. The drive controls who can see and change the entire job. Each shared revision includes drawings, project notes and rates, up to 128 MiB per snapshot. Local access grants and revision history stay on your computer. Keep backups and never share the live SQLite file.
 
 To price another job with the same rates, choose **Plumb → New project with current conditions and rates**. This carries over units, conditions, markup and tax. Client details, notes, sheets, measurements and bids stay behind.
 

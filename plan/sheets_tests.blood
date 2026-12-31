@@ -1,0 +1,271 @@
+namespace plan
+
+priv fn sh_t_p(x: f64, y: f64) -> Point {
+    Point { x: x, y: y }
+}
+
+priv fn sh_t_close(a: f64, b: f64) -> bool {
+    std.f64.abs(a - b) <= 0.000001
+}
+
+priv fn sh_t_index(p: Project, id: u64) -> u64 {
+    let i: u64 = 0
+    while i < p.marks.len() {
+        if p.marks[i].id == id {
+            return i
+        }
+        i += 1
+    }
+    99999
+}
+
+priv fn sh_t_has_mark(p: Project, id: u64) -> bool {
+    sh_t_index(p, id) != 99999
+}
+
+test "exchange filters sheets with marks bids prices and safe links" {
+    let p = sample()
+    p.bids.push(Bid { id: 26, name: "Alternate", kind: "alternate" })
+    p.sheets[0].overlay = 3
+    p.sheets[1].overlay = 1
+    p.marks.push(Mark { id: 27, sheet: 1, kind: "link", points: [sh_t_p(30.0, 30.0)], target: 2 })
+    p.marks.push(Mark { id: 28, sheet: 1, kind: "link", points: [sh_t_p(40.0, 40.0)], target: 3 })
+    p.marks.push(Mark { id: 29, sheet: 2, kind: "note", points: [sh_t_p(50.0, 50.0)], text: "Revision note" })
+    p.marks.push(Mark { id: 30, sheet: 3, kind: "note", points: [sh_t_p(60.0, 60.0)], text: "Elevation note" })
+    p.next = 31
+    assert validate(p) == ""
+    let original = std.json.encode(p)
+    let out = exchange_sheets(p, [1, 2])
+    assert validate(out) == ""
+    assert out.sheets.len() == 2 && out.sheets[0].id == 1 && out.sheets[1].id == 2
+    assert out.sheets[0].overlay == 0
+    assert out.sheets[1].overlay == 1
+    assert out.bids.len() == 1 && out.bids[0].id == 26 && out.bids[0].name == "Alternate"
+    assert out.conditions.len() == 5 && out.conditions[0].material == 675 && out.conditions[3].labor == 4200
+    assert out.marks.len() == 16
+    assert sh_t_has_mark(out, 9)
+    assert sh_t_has_mark(out, 27)
+    assert !sh_t_has_mark(out, 28)
+    assert sh_t_has_mark(out, 29)
+    assert !sh_t_has_mark(out, 30)
+    assert out.next == 31
+    assert std.json.encode(p) == original
+}
+
+test "exchange rejects empty unknown and invalid sheet selections" {
+    let p = sample()
+    let original = std.json.encode(p)
+    let empty: Vec<u64> = []
+    let a = exchange_sheets(p, empty)
+    assert a.sheets.is_empty()
+    let b = exchange_sheets(p, [999])
+    assert b.sheets.is_empty()
+    let c = exchange_sheets(p, [1, 999])
+    assert c.sheets.is_empty()
+    let d = exchange_sheets(p, [0])
+    assert d.sheets.is_empty()
+    assert d.conditions.len() == 5
+    assert std.json.encode(p) == original
+}
+
+test "replacing a plan maps marks and holes while preserving quantities" {
+    let p = sample()
+    p.marks[0].holes = [[sh_t_p(290.0, 210.0), sh_t_p(300.0, 210.0), sh_t_p(300.0, 220.0), sh_t_p(290.0, 220.0)]]
+    p.marks.push(Mark { id: 26, sheet: 2, kind: "note", points: [sh_t_p(10.0, 10.0)], text: "Other sheet" })
+    p.next = 27
+    p.sheets[0].overlay = 2
+    p.sheets[0].dx = 3.0
+    p.sheets[0].dy = 4.0
+    p.sheets[0].angle = 1.0
+    p.sheets[0].zoom = 0.8
+    p.sheets[1].overlay = 1
+    p.sheets[1].dx = 5.0
+    p.sheets[1].dy = 6.0
+    p.sheets[1].angle = 2.0
+    p.sheets[1].zoom = 1.1
+    assert validate(p) == ""
+    let before = report(p, 1, 0, "")
+    let a = Action { op: "replace-sheet", sheet: 1 }
+    a.fields.insert("asset", "floor-v2")
+    a.fields.insert("width", "2400")
+    a.fields.insert("height", "1680")
+    a.fields.insert("ppi", "150")
+    assert apply(mut p, a) == ""
+    assert p.sheets[0].asset == "floor-v2"
+    assert p.sheets[0].width == 2400.0 && p.sheets[0].height == 1680.0 && p.sheets[0].ppi == 150.0
+    assert sh_t_close(p.sheets[0].scale, 0.05)
+    assert !p.sheets[0].verified
+    assert p.sheets[1].asset == "sample-site-plan" && p.sheets[1].width == 1200.0
+    let m = p.marks[0]
+    assert sh_t_close(m.points[0].x, 540.0) && sh_t_close(m.points[0].y, 380.0)
+    assert sh_t_close(m.holes[0][0].x, 580.0) && sh_t_close(m.holes[0][3].y, 440.0)
+    let other = p.marks[sh_t_index(p, 26)]
+    assert sh_t_close(other.points[0].x, 10.0) && sh_t_close(other.points[0].y, 10.0)
+    let after = report(p, 1, 0, "")
+    assert after.lines.len() == before.lines.len()
+    for i in 0..before.lines.len() {
+        assert sh_t_close(after.lines[i].qty, before.lines[i].qty)
+    }
+    assert after.total == before.total
+    assert p.next == 27
+    assert p.marks.len() == 15
+    assert sh_t_has_mark(p, 9) && sh_t_has_mark(p, 16) && sh_t_has_mark(p, 26)
+    assert p.sheets[0].overlay == 0 && p.sheets[0].dx == 0.0 && p.sheets[0].dy == 0.0 && p.sheets[0].angle == 0.0 && p.sheets[0].zoom == 1.0
+    assert p.sheets[1].overlay == 0 && p.sheets[1].dx == 0.0 && p.sheets[1].dy == 0.0 && p.sheets[1].angle == 0.0 && p.sheets[1].zoom == 1.0
+    assert validate(p) == ""
+}
+
+test "replacement rejects marked aspect changes locked projects and invalid fields" {
+    let p = sample()
+    let original = std.json.encode(p)
+    let a = Action { op: "replace-sheet", sheet: 1 }
+    a.fields.insert("asset", "wide")
+    a.fields.insert("width", "2400")
+    a.fields.insert("height", "1000")
+    a.fields.insert("ppi", "100")
+    assert apply(mut p, a) != ""
+    assert std.json.encode(p) == original
+    let b = Action { op: "replace-sheet", sheet: 3 }
+    b.fields.insert("width", "2400")
+    b.fields.insert("height", "1680")
+    b.fields.insert("ppi", "100")
+    assert apply(mut p, b) != ""
+    assert std.json.encode(p) == original
+    let c = Action { op: "replace-sheet", sheet: 3 }
+    c.fields.insert("asset", "elev-v2")
+    c.fields.insert("width", "0")
+    c.fields.insert("height", "1680")
+    c.fields.insert("ppi", "100")
+    assert apply(mut p, c) != ""
+    assert std.json.encode(p) == original
+    let d = Action { op: "replace-sheet", sheet: 3 }
+    d.fields.insert("asset", "elev-v2")
+    d.fields.insert("width", "2400")
+    d.fields.insert("height", "1680")
+    d.fields.insert("ppi", "-5")
+    assert apply(mut p, d) != ""
+    assert std.json.encode(p) == original
+    let e = Action { op: "replace-sheet", sheet: 99 }
+    e.fields.insert("asset", "elev-v2")
+    e.fields.insert("width", "2400")
+    e.fields.insert("height", "1680")
+    e.fields.insert("ppi", "100")
+    assert apply(mut p, e) != ""
+    assert std.json.encode(p) == original
+    let locked = sample()
+    locked.locked = true
+    let locked_original = std.json.encode(locked)
+    assert apply(mut locked, e) != ""
+    assert std.json.encode(locked) == locked_original
+    let locked2 = sample()
+    locked2.locked = true
+    let f = Action { op: "replace-sheet", sheet: 3 }
+    f.fields.insert("asset", "elev-v2")
+    f.fields.insert("width", "2400")
+    f.fields.insert("height", "1680")
+    f.fields.insert("ppi", "100")
+    assert prepare_sheet(mut locked2, f) != ""
+    assert std.json.encode(locked2) == locked_original
+}
+
+test "unmarked sheet replacement allows a new aspect ratio and unhooks revision alignments" {
+    let p = sample()
+    p.sheets[0].overlay = 2
+    p.sheets[0].dx = 1.5
+    p.sheets[0].dy = -2.5
+    p.sheets[0].angle = 3.0
+    p.sheets[0].zoom = 1.1
+    p.sheets[1].overlay = 3
+    p.sheets[1].dx = 4.0
+    p.sheets[1].dy = 5.0
+    p.sheets[1].angle = 6.0
+    p.sheets[1].zoom = 1.2
+    p.sheets[2].overlay = 1
+    p.sheets[2].dx = 7.0
+    p.sheets[2].dy = 8.0
+    p.sheets[2].angle = 9.0
+    p.sheets[2].zoom = 1.3
+    assert validate(p) == ""
+    let a = Action { op: "replace-sheet", sheet: 3 }
+    a.fields.insert("asset", "elev-wide")
+    a.fields.insert("width", "2000")
+    a.fields.insert("height", "500")
+    a.fields.insert("ppi", "120")
+    assert apply(mut p, a) == ""
+    assert p.sheets[2].asset == "elev-wide" && p.sheets[2].width == 2000.0 && p.sheets[2].height == 500.0
+    assert p.sheets[2].scale == 0.1
+    assert !p.sheets[2].verified
+    assert p.sheets[2].overlay == 0 && p.sheets[2].dx == 0.0 && p.sheets[2].dy == 0.0 && p.sheets[2].angle == 0.0 && p.sheets[2].zoom == 1.0
+    assert p.sheets[1].overlay == 0 && p.sheets[1].dx == 0.0 && p.sheets[1].dy == 0.0 && p.sheets[1].angle == 0.0 && p.sheets[1].zoom == 1.0
+    assert p.sheets[0].overlay == 2 && p.sheets[0].dx == 1.5 && p.sheets[0].dy == -2.5 && p.sheets[0].angle == 3.0 && p.sheets[0].zoom == 1.1
+    assert validate(p) == ""
+}
+
+test "share scale converts target sheets by known density" {
+    let p = sample()
+    p.sheets[0].ppi = 100.0
+    p.sheets[0].scale = 0.1
+    p.sheets[0].verified = true
+    p.sheets[1].ppi = 200.0
+    p.sheets[1].scale = 0.2
+    p.sheets[1].verified = true
+    p.sheets[2].ppi = 400.0
+    p.sheets[2].scale = 0.3
+    p.sheets[2].verified = true
+    let a = Action { op: "share-scale", sheet: 1, ids: [2, 3, 1] }
+    assert apply(mut p, a) == ""
+    assert p.sheets[0].scale == 0.1 && p.sheets[0].verified
+    assert sh_t_close(p.sheets[1].scale, 0.05) && !p.sheets[1].verified
+    assert sh_t_close(p.sheets[2].scale, 0.025) && !p.sheets[2].verified
+    assert validate(p) == ""
+}
+
+test "share scale rejects missing density and invalid sources without changes" {
+    let p = sample()
+    p.sheets[0].ppi = 100.0
+    p.sheets[0].scale = 0.1
+    p.sheets[0].verified = true
+    p.sheets[1].ppi = 200.0
+    p.sheets[2].ppi = 0.0
+    let original = std.json.encode(p)
+    let missing = Action { op: "share-scale", sheet: 1, ids: [2, 3] }
+    assert apply(mut p, missing) != ""
+    assert std.json.encode(p) == original
+    let unknown = Action { op: "share-scale", sheet: 1, ids: [2, 99] }
+    assert apply(mut p, unknown) != ""
+    assert std.json.encode(p) == original
+    let empty: Vec<u64> = []
+    let none = Action { op: "share-scale", sheet: 1, ids: empty }
+    assert apply(mut p, none) != ""
+    assert std.json.encode(p) == original
+    let self_only = Action { op: "share-scale", sheet: 1, ids: [1] }
+    assert apply(mut p, self_only) != ""
+    assert std.json.encode(p) == original
+    let p2 = sample()
+    p2.sheets[0].scale = 0.0
+    p2.sheets[0].ppi = 100.0
+    p2.sheets[1].ppi = 200.0
+    let o2 = std.json.encode(p2)
+    assert apply(mut p2, Action { op: "share-scale", sheet: 1, ids: [2] }) != ""
+    assert std.json.encode(p2) == o2
+    let p3 = sample()
+    p3.sheets[0].scale = 0.1
+    p3.sheets[0].ppi = 0.0
+    p3.sheets[1].ppi = 200.0
+    let o3 = std.json.encode(p3)
+    assert apply(mut p3, Action { op: "share-scale", sheet: 1, ids: [2] }) != ""
+    assert std.json.encode(p3) == o3
+    let p4 = sample()
+    p4.locked = true
+    p4.sheets[0].ppi = 100.0
+    p4.sheets[1].ppi = 200.0
+    let o4 = std.json.encode(p4)
+    assert prepare_sheet(mut p4, Action { op: "share-scale", sheet: 1, ids: [2] }) != ""
+    assert std.json.encode(p4) == o4
+    let p5 = sample()
+    p5.sheets[0].ppi = 100.0
+    p5.sheets[1].ppi = 0.05
+    let o5 = std.json.encode(p5)
+    assert apply(mut p5, Action { op: "share-scale", sheet: 1, ids: [2] }) != ""
+    assert std.json.encode(p5) == o5
+}

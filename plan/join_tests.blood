@@ -1,0 +1,254 @@
+namespace plan
+
+priv fn jt_base() -> Project {
+    Project {
+        next: 20,
+        sheets: [
+            Sheet { id: 1, name: "One", asset: "one.pdf", width: 100.0, height: 100.0, scale: 1.0 },
+            Sheet { id: 2, name: "Two", asset: "two.pdf", width: 100.0, height: 100.0, scale: 1.0 },
+        ],
+        conditions: [
+            Condition { id: 3, name: "Wall", kind: "line", color: "#112233" },
+            Condition { id: 5, name: "Opening", kind: "attachment", color: "#223344" },
+            Condition { id: 6, name: "Area", kind: "area", color: "#334455" },
+            Condition { id: 7, name: "Other wall", kind: "line", color: "#445566" },
+        ],
+        bids: [Bid { id: 4, name: "Alternate", kind: "alternate" }],
+        marks: [],
+    }
+}
+
+priv fn jt_line(id: u64, points: Vec<Point>) -> Mark {
+    Mark { id: id, sheet: 1, condition: 3, kind: "line", points: points.clone() }
+}
+
+priv fn jt_pair() -> Project {
+    let p = jt_base()
+    p.marks.push(jt_line(10, [Point { x: 0.0, y: 0.0 }, Point { x: 10.0, y: 0.0 }]))
+    p.marks.push(jt_line(11, [Point { x: 10.0, y: 0.0 }, Point { x: 20.0, y: 0.0 }]))
+    p
+}
+
+priv fn jt_action() -> Action {
+    Action { op: "join-paths", ids: [10, 11] }
+}
+
+priv fn jt_close(a: f64, b: f64) -> bool {
+    std.f64.abs(a - b) <= 0.000001
+}
+
+priv fn jt_length(points: Vec<Point>) -> f64 {
+    let total: f64 = 0.0
+    let i: u64 = 1
+    while i < points.len() {
+        total += distance(points[i - 1], points[i])
+        i += 1
+    }
+    total
+}
+
+priv fn jt_assert_points(actual: Vec<Point>, expected: Vec<Point>) {
+    assert actual.len() == expected.len()
+    let i: u64 = 0
+    while i < expected.len() {
+        assert actual[i].x == expected[i].x
+        assert actual[i].y == expected[i].y
+        i += 1
+    }
+}
+
+priv fn jt_reject(mut p: Project, a: Action) -> str {
+    assert validate(p) == ""
+    let before = std.json.encode(p)
+    let problem = join_paths(mut p, a)
+    assert !problem.is_empty()
+    assert std.json.encode(p) == before
+    problem
+}
+
+test "join paths preserves attributes length and every nonshared vertex" {
+    let p = jt_base()
+    let first = jt_line(10, [
+        Point { x: 0.0, y: 0.0 },
+        Point { x: 5.0, y: 0.0 },
+        Point { x: 10.0, y: 0.0 },
+    ])
+    first.area = "North"
+    first.text = "Main wall"
+    first.repeat = 2
+    first.bid = 4
+    let second = jt_line(11, [
+        Point { x: 10.0, y: 0.0 },
+        Point { x: 15.0, y: 0.0 },
+        Point { x: 20.0, y: 0.0 },
+    ])
+    second.area = "North"
+    second.text = "Main wall"
+    second.repeat = 2
+    second.bid = 4
+    p.marks.push(move first)
+    p.marks.push(move second)
+    assert validate(p) == ""
+    let original_next = p.next
+
+    assert join_paths(mut p, jt_action()) == ""
+
+    assert validate(p) == ""
+    assert p.marks.len() == 1
+    assert p.marks[0].id == 10
+    assert p.next == original_next
+    assert p.marks[0].area == "North"
+    assert p.marks[0].text == "Main wall"
+    assert p.marks[0].repeat == 2
+    assert p.marks[0].bid == 4
+    jt_assert_points(p.marks[0].points, [
+        Point { x: 0.0, y: 0.0 },
+        Point { x: 5.0, y: 0.0 },
+        Point { x: 10.0, y: 0.0 },
+        Point { x: 15.0, y: 0.0 },
+        Point { x: 20.0, y: 0.0 },
+    ])
+    assert jt_close(jt_length(p.marks[0].points), 20.0)
+    let reading = measure(p, p.marks[0])
+    assert jt_close(reading.length, 40.0)
+    assert reading.segments == 4
+}
+
+test "join paths chooses the nearest endpoints in either direction" {
+    let p1 = jt_base()
+    p1.marks.push(jt_line(10, [Point { x: 10.0, y: 0.0 }, Point { x: 15.0, y: 0.0 }, Point { x: 20.0, y: 0.0 }]))
+    p1.marks.push(jt_line(11, [Point { x: 20.0, y: 0.0 }, Point { x: 25.0, y: 0.0 }, Point { x: 30.0, y: 0.0 }]))
+    assert join_paths(mut p1, jt_action()) == ""
+    jt_assert_points(p1.marks[0].points, [Point { x: 10.0, y: 0.0 }, Point { x: 15.0, y: 0.0 }, Point { x: 20.0, y: 0.0 }, Point { x: 25.0, y: 0.0 }, Point { x: 30.0, y: 0.0 }])
+
+    let p2 = jt_base()
+    p2.marks.push(jt_line(10, [Point { x: 10.0, y: 0.0 }, Point { x: 15.0, y: 0.0 }, Point { x: 20.0, y: 0.0 }]))
+    p2.marks.push(jt_line(11, [Point { x: 30.0, y: 0.0 }, Point { x: 25.0, y: 0.0 }, Point { x: 20.0, y: 0.0 }]))
+    assert join_paths(mut p2, jt_action()) == ""
+    jt_assert_points(p2.marks[0].points, [Point { x: 10.0, y: 0.0 }, Point { x: 15.0, y: 0.0 }, Point { x: 20.0, y: 0.0 }, Point { x: 25.0, y: 0.0 }, Point { x: 30.0, y: 0.0 }])
+
+    let p3 = jt_base()
+    p3.marks.push(jt_line(10, [Point { x: 10.0, y: 0.0 }, Point { x: 15.0, y: 0.0 }, Point { x: 20.0, y: 0.0 }]))
+    p3.marks.push(jt_line(11, [Point { x: 10.0, y: 0.0 }, Point { x: 5.0, y: 0.0 }, Point { x: 0.0, y: 0.0 }]))
+    assert join_paths(mut p3, jt_action()) == ""
+    jt_assert_points(p3.marks[0].points, [Point { x: 20.0, y: 0.0 }, Point { x: 15.0, y: 0.0 }, Point { x: 10.0, y: 0.0 }, Point { x: 5.0, y: 0.0 }, Point { x: 0.0, y: 0.0 }])
+
+    let p4 = jt_base()
+    p4.marks.push(jt_line(10, [Point { x: 10.0, y: 0.0 }, Point { x: 15.0, y: 0.0 }, Point { x: 20.0, y: 0.0 }]))
+    p4.marks.push(jt_line(11, [Point { x: 0.0, y: 0.0 }, Point { x: 5.0, y: 0.0 }, Point { x: 10.0, y: 0.0 }]))
+    assert join_paths(mut p4, jt_action()) == ""
+    jt_assert_points(p4.marks[0].points, [Point { x: 20.0, y: 0.0 }, Point { x: 15.0, y: 0.0 }, Point { x: 10.0, y: 0.0 }, Point { x: 5.0, y: 0.0 }, Point { x: 0.0, y: 0.0 }])
+}
+
+test "join paths keeps the first selected id" {
+    let p = jt_pair()
+    let a = Action { op: "join-paths", ids: [11, 10] }
+    assert join_paths(mut p, a) == ""
+    assert p.marks.len() == 1
+    assert p.marks[0].id == 11
+    jt_assert_points(p.marks[0].points, [Point { x: 20.0, y: 0.0 }, Point { x: 10.0, y: 0.0 }, Point { x: 0.0, y: 0.0 }])
+}
+
+test "join paths rejects different scopes and measurement attributes" {
+    let other_sheet = jt_pair()
+    other_sheet.marks[1].sheet = 2
+    assert jt_reject(mut other_sheet, jt_action()).contains("sheet")
+
+    let other_bid = jt_pair()
+    other_bid.marks[1].bid = 4
+    assert jt_reject(mut other_bid, jt_action()).contains("bid")
+
+    let other_condition = jt_pair()
+    other_condition.marks[1].condition = 7
+    assert jt_reject(mut other_condition, jt_action()).contains("attributes")
+
+    let other_area = jt_pair()
+    other_area.marks[1].area = "South"
+    assert jt_reject(mut other_area, jt_action()).contains("attributes")
+
+    let other_text = jt_pair()
+    other_text.marks[1].text = "Other"
+    assert jt_reject(mut other_text, jt_action()).contains("attributes")
+
+    let other_repeat = jt_pair()
+    other_repeat.marks[1].repeat = 2
+    assert jt_reject(mut other_repeat, jt_action()).contains("attributes")
+
+    let other_deduct = jt_pair()
+    other_deduct.marks[1].deduct = true
+    assert jt_reject(mut other_deduct, jt_action()).contains("attributes")
+
+    let other_target = jt_pair()
+    other_target.marks[1].target = 4
+    assert jt_reject(mut other_target, jt_action()).contains("attributes")
+}
+
+test "join paths rejects non-line paths" {
+    let p = jt_pair()
+    p.marks[1].condition = 6
+    p.marks[1].kind = "area"
+    p.marks[1].points = [Point { x: 10.0, y: 0.0 }, Point { x: 20.0, y: 0.0 }, Point { x: 20.0, y: 10.0 }]
+    assert jt_reject(mut p, jt_action()).contains("line")
+}
+
+test "join paths rejects either path having attachments" {
+    let p = jt_pair()
+    p.marks.push(Mark {
+        id: 12,
+        sheet: 1,
+        condition: 5,
+        kind: "attachment",
+        parent: 11,
+        points: [Point { x: 15.0, y: 0.0 }],
+    })
+    assert jt_reject(mut p, jt_action()).contains("attachments")
+}
+
+test "join paths rejects project and condition locks and hidden conditions" {
+    let locked_project = jt_pair()
+    locked_project.locked = true
+    assert jt_reject(mut locked_project, jt_action()).contains("locked")
+
+    let locked_condition = jt_pair()
+    locked_condition.conditions[0].locked = true
+    assert jt_reject(mut locked_condition, jt_action()).contains("locked")
+
+    let hidden = jt_pair()
+    hidden.conditions[0].hidden = true
+    assert jt_reject(mut hidden, jt_action()).contains("hidden")
+}
+
+test "join paths rejects stale duplicate and incomplete selections" {
+    let p = jt_pair()
+    let missing = Action { op: "join-paths", ids: [10, 99] }
+    assert jt_reject(mut p, missing).contains("stale")
+    let duplicate = Action { op: "join-paths", ids: [10, 10] }
+    assert jt_reject(mut p, duplicate).contains("duplicate")
+    let short = Action { op: "join-paths", ids: [10] }
+    assert jt_reject(mut p, short).contains("exactly two")
+    let fallback = Action { op: "join-paths", id: 10 }
+    assert jt_reject(mut p, fallback).contains("exactly two")
+}
+
+test "join paths accepts only tiny endpoint gaps" {
+    let outside = jt_pair()
+    outside.marks[1].points = [Point { x: 10.02, y: 0.0 }, Point { x: 20.0, y: 0.0 }]
+    assert jt_reject(mut outside, jt_action()).contains("gap")
+
+    let inside = jt_pair()
+    inside.marks[1].points = [Point { x: 10.005, y: 0.0 }, Point { x: 20.0, y: 0.0 }]
+    let before = jt_length(inside.marks[0].points) + jt_length(inside.marks[1].points)
+    assert join_paths(mut inside, jt_action()) == ""
+    jt_assert_points(inside.marks[0].points, [Point { x: 0.0, y: 0.0 }, Point { x: 10.0, y: 0.0 }, Point { x: 20.0, y: 0.0 }])
+    let after = jt_length(inside.marks[0].points)
+    assert std.f64.abs(after - before) <= 0.005001
+    assert jt_close(after, 20.0)
+}
+
+test "join paths validates the draft and rolls back invalid geometry" {
+    let p = jt_base()
+    p.marks.push(jt_line(10, [Point { x: 0.0, y: 0.0 }, Point { x: 10.0, y: 0.0 }]))
+    p.marks.push(jt_line(11, [Point { x: 10.005, y: 0.0 }, Point { x: 10.0000005, y: 0.0 }, Point { x: 20.0, y: 0.0 }]))
+    let problem = jt_reject(mut p, jt_action())
+    assert problem.contains("distinct")
+}

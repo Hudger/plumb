@@ -1,5 +1,5 @@
 'use strict'
-const {app}=require('electron')
+const {app,dialog}=require('electron')
 const fs=require('node:fs')
 const path=require('node:path')
 const os=require('node:os')
@@ -8,7 +8,7 @@ const home=fs.mkdtempSync(path.join(os.tmpdir(),'plumb-desktop-'))
 app.setPath('userData',home)
 const out=process.env.PLUMB_SCREENSHOTS||home
 fs.mkdirSync(out,{recursive:true})
-const watchdog=setTimeout(()=>{ console.error('Desktop did not complete'); app.exit(1) },65000)
+const watchdog=setTimeout(()=>{ console.error('Desktop did not complete'); app.exit(1) },120000)
 app.once('browser-window-created',(_event,win)=>{
   const wc=win.webContents
   wc.on('console-message',e=>{ if(e.level==='error') console.error('renderer:',e.message.slice(0,300)) })
@@ -37,14 +37,28 @@ app.once('browser-window-created',(_event,win)=>{
     await settle()
     const image=await wc.capturePage()
     if(name==='takeoff'){
-      const pixels=image.toBitmap()
-      const {width,height}=image.getSize()
-      let ink=0
-      for(let y=130;y<height-65;y++)for(let x=325;x<width;x++){
+      // Isolate the actual plan: neither colored marks nor toolbar labels
+      // should make a blank image pass. Sample the visible paper at any DPI.
+      const rect=await query(`(()=>{
+        const p=document.querySelector('#paper').getBoundingClientRect()
+        const s=document.querySelector('#stage').getBoundingClientRect()
+        document.querySelector('#drawing').style.visibility='hidden'
+        const x=Math.ceil(Math.max(s.x,p.x)),y=Math.ceil(Math.max(s.y,p.y))
+        return {x,y,width:Math.floor(Math.min(p.right,s.right)-x),height:Math.floor(Math.min(p.bottom,s.bottom)-y)}
+      })()`)
+      await settle()
+      const paper=await wc.capturePage(rect)
+      await query("document.querySelector('#drawing').style.visibility=''")
+      const pixels=paper.toBitmap(),{width,height}=paper.getSize()
+      assert.ok(width>=420&&height>=290,'Plan viewport too small')
+      const ink=[0,0,0,0]
+      for(let y=0;y<height;y++)for(let x=0;x<width;x++){
         const i=4*(y*width+x)
-        if(pixels[i]<90&&pixels[i+1]<90&&pixels[i+2]<90)ink++
+        if(pixels[i]<165&&pixels[i+1]<165&&pixels[i+2]<165)ink[2*(y>=height/2)+(x>=width/2)]++
       }
-      assert.ok(ink>5000,'Missing plan artwork: '+ink+' ink pixels')
+      const density=ink.map(n=>n*4/(width*height))
+      console.log('Base plan ink by quadrant',width,height,density)
+      assert.ok(density.every(d=>d>.012&&d<.4),'Missing or obscured drawing: '+density)
     }
     fs.writeFileSync(path.join(out,name+'.png'),image.toPNG())
     console.log(name,image.getSize())
@@ -209,6 +223,82 @@ app.once('browser-window-created',(_event,win)=>{
       await wait("document.querySelectorAll('[data-mark]').length===14 && document.querySelector('#base')?.naturalWidth>0")
       assert.match(await query("document.querySelector('.sum').innerText"),/\$18,670\.59/)
       console.log('Portable project reopened with matching measurements, artwork and price')
+      const current=()=>query('window.plumb.read(localStorage.getItem("last"))')
+      const field=(name,value)=>query(`document.querySelector('dialog [name=${name}]').value=${JSON.stringify(value)}`)
+      const submit=()=>click('dialog form button:not([type=button])')
+      await choose('tool:marquee')
+      await draw(250,180);await draw(542,310)
+      await shown('.inspect [data-action="transform"]')
+      const count=await query("document.querySelectorAll('.picked').length")
+      assert.equal(count,6)
+      await shot('selection')
+      await choose('transform')
+      await field('scale','0.8')
+      await submit()
+      await wait("!document.querySelector('dialog').open")
+      const scaled=await current()
+      assert.equal(scaled.project.marks[0].points[0].x,296.6)
+      await choose('undo')
+      await wait("!document.querySelector('.picked')")
+      assert.equal((await current()).project.marks[0].points[0].x,270)
+      await draw(350,260)
+      await choose('mark-more')
+      await choose('tiles')
+      await submit()
+      await shown('#tile-grid')
+      assert.match(await query("document.querySelector('.inspect').innerText"),/154 whole · 26 cut/)
+      await shot('tiles')
+      await choose('clear')
+      await choose('image')
+      await field('contrast','145')
+      await field('mirrorX','yes')
+      await field('deskew','-3')
+      await submit()
+      await wait("document.querySelector('#base')?.style.filter.includes('145') && document.querySelector('#base').naturalWidth>0")
+      const corrected=await current()
+      assert.equal(corrected.project.sheets[0].mirrorX,true)
+      assert.equal(corrected.project.sheets[0].deskew,-3)
+      assert.deepEqual(corrected.project.marks,scaled.project.marks.map(m=>bundle.project.marks.find(original=>original.id===m.id)))
+      await shot('corrected')
+      await choose('image')
+      await choose('reset-image')
+      await wait("!document.querySelector('dialog').open && document.querySelector('#base')?.naturalWidth>0")
+      await choose('image')
+      await choose('level')
+      await draw(310,200);await draw(610,215)
+      await wait("!document.querySelector('[data-action=\"tool:marquee\"]').classList.contains('active') && document.querySelector('#paper').style.getPropertyValue('--proj-angle').startsWith('-')")
+      const leveled=(await current()).project.sheets[0].deskew
+      assert.ok(leveled < -2 && leveled > -4)
+      console.log('PASS: marquee selection',count,'marks, group resizing, undo, tile layout, image treatment and two-point deskew',leveled)
+      const dir=fs.mkdtempSync(path.join(os.tmpdir(),'plumb-team-'))
+      // Automate only native picker responses; IPC, confirmation policy,
+      // validation, SQLite and snapshot exchange are the production path.
+      dialog.showOpenDialog=async()=>({canceled:false,filePaths:[dir]})
+      let allow=false
+      dialog.showMessageBox=async(_,options)=>{
+        assert.match(options.detail,/full job/)
+        assert.equal(options.defaultId,0)
+        return {response:allow?1:0}
+      }
+      await choose('more');await choose('sharing')
+      await choose('publish')
+      assert.deepEqual(fs.readdirSync(dir),[])
+      allow=true
+      await choose('publish')
+      await wait("!document.querySelector('dialog').open")
+      assert.equal(fs.readdirSync(dir).length,1)
+      const shared=await current()
+      await choose('image');await choose('reset-image')
+      await wait("!document.querySelector('dialog').open")
+      await choose('more');await choose('sharing');await choose('sync')
+      await wait("!document.querySelector('dialog').open")
+      assert.equal(fs.readdirSync(dir).length,2)
+      await choose('more');await choose('sharing');await choose('join')
+      await wait(`localStorage.getItem('last')!==${JSON.stringify(shared.id)} && document.querySelector('#base')?.naturalWidth>0`)
+      const joined=await current()
+      assert.equal(joined.project.sheets[0].deskew,0)
+      assert.deepEqual(joined.project.marks,shared.project.marks)
+      console.log('PASS: cancel publication, publish, push, join and verify independent copy with artwork')
       console.log('PASS: document, PDF, estimate, trace, count, undo/redo, history, overlay, review, reload, layers, arc, repeat, project copy, rate template and blank project',out)
       clearTimeout(watchdog)
       app.quit()

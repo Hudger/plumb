@@ -2,6 +2,7 @@ namespace desk
 
 @derive(std.Json)
 pub struct View {
+    pub selection: Vec<u64> = []
     pub sheet: u64 = 0
     pub condition: u64 = 0
     pub selected: u64 = 0
@@ -25,6 +26,8 @@ pub struct Input {
 
 @derive(std.Json)
 pub struct Output {
+    pub hits: Vec<plan.SearchHit> = []
+    pub layout: Option<plan.TileLayout> = .None
     pub matches: Vec<plan.Point> = []
     pub project: plan.Project
     pub suggestion: Option<plan.Suggestion> = .None
@@ -39,11 +42,30 @@ pub fn run(move req: Input) -> Output {
     let s = req.view
     let a = req.action
     if a.op == "sample" { p = plan.sample() }
+    if a.op == "sync-choice" {
+        let status = plan.sync_choice(a.id != 0, a.sheet != 0)
+        return Output { project:p, body:status }
+    }
+    if a.op == "search" {
+        let text = a.fields.get("query") ?? ""
+        return Output { project:p, hits:plan.search_words(req.rows,text) }
+    }
     if a.op == "find-symbols" && a.points.len() == 2 {
         return Output { project:p, matches:plan.find_symbols(req.rows,a.points[0],a.points[1]) }
     }
     let problem = plan.validate(p)
     if !problem.is_empty() { return Output { project:p, error:problem } }
+    if a.op == "tiles" {
+        let layout = plan.tile_layout(p,a)
+        let error = layout.error.clone()
+        return Output { project:p, error, layout:.Some(move layout) }
+    }
+    if a.op == "exchange" {
+        let subset = plan.exchange_sheets(p,a.ids)
+        if subset.sheets.is_empty() { return Output {project:p,error:"Choose sheets for this package."} }
+        let error = plan.validate(subset)
+        return Output { project:subset, error }
+    }
     if a.op == "validate" || a.op == "sample" { return Output { project:p } }
     if a.op == "rate-template" { return Output { project:plan.rate_template(p) } }
     if a.op == "suggest" {

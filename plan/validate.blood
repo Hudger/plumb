@@ -56,6 +56,9 @@ pub fn validate(p: Project) -> str {
         if !(page.width >= 1.0 && page.height >= 1.0 && page.width <= 50000.0 && page.height <= 50000.0) { return "Invalid sheet dimensions." }
         if !size(page.scale) || page.scale > 100.0 || !size(page.ppi) || (page.verified && page.scale == 0.0) || page.repeat < 1 || page.repeat > 10000 { return "Check scale and sheet repetitions." }
         if page.rotation >= 360 || page.rotation % 90 != 0 || !(page.zoom >= 0.01 && page.zoom <= 100.0 && page.angle.abs() <= 360.0 && page.dx.abs() <= 50000.0 && page.dy.abs() <= 50000.0) { return "Check the sheet alignment." }
+        if !(page.deskew.abs() <= 15.0 && page.brightness >= 25.0 && page.brightness <= 200.0 && page.contrast >= 25.0 && page.contrast <= 300.0) {
+            return "Use a deskew angle within 15°, brightness from 25–200% and contrast from 25–300%."
+        }
         pages.insert(page.id,i)
     }
     for page in p.sheets {
