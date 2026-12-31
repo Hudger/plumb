@@ -62,6 +62,24 @@ app.once('browser-window-created',(_event,win)=>{
     await settle()
   }
   const choose=action=>click(`[data-action="${action}"]`)
+  const exportFile=async(action,ext)=>{
+    const target=path.join(home,'export.'+ext)
+    const saved=new Promise((resolve,reject)=>{
+      wc.session.once('will-download',(_event,item)=>{
+        if(!item.getFilename().endsWith('.'+ext)){
+          item.cancel()
+          reject(Error('Unexpected file type: '+item.getFilename()))
+          return
+        }
+        item.setSavePath(target)
+        item.once('done',(_e,state)=>state==='completed'?resolve():reject(Error('Download '+state)))
+      })
+    })
+    await choose('export')
+    await click('dialog [data-action="'+action+'"]')
+    await saved
+    return fs.readFileSync(target)
+  }
   const pdf=async name=>{
     const data=Buffer.from(await query('window.plumb.pdf().then(data=>Array.from(data))'))
     assert.equal(data.subarray(0,5).toString(),'%PDF-')
@@ -99,6 +117,17 @@ app.once('browser-window-created',(_event,win)=>{
       await shown('.rp')
       await shot('estimate')
       await pdf('estimate')
+      const csv=await exportFile('csv','csv')
+      assert.match(csv.toString(),/White oak/)
+      assert.match(csv.toString(),/\$18,670\.59/)
+      assert.equal((await exportFile('pdf','pdf')).subarray(0,5).toString(),'%PDF-')
+      const portable=await exportFile('save-package','plumb')
+      const bundle=JSON.parse(portable)
+      assert.equal(bundle.format,'plumb/1')
+      assert.equal(bundle.project.marks.length,14)
+      assert.equal(Object.keys(bundle.assets).length,3)
+      assert.deepEqual(Object.keys(bundle).sort(),['assets','format','project'])
+      console.log('Exports saved: CSV, PDF and portable project',portable.length,'bytes')
       await choose('tab:summary')
       await shown('.rp details')
       await click('.rp summary')
@@ -170,6 +199,17 @@ app.once('browser-window-created',(_event,win)=>{
       await choose('new')
       await click('dialog button[type=submit]')
       await wait("!document.querySelector('dialog').open && !document.querySelector('.condition')")
+      await query(`(()=>{
+        const bytes=Uint8Array.from(atob('${portable.toString('base64')}'),c=>c.charCodeAt(0))
+        const transfer=new DataTransfer()
+        transfer.items.add(new File([bytes],'restored.plumb',{type:'application/json'}))
+        const file=document.querySelector('#bundle')
+        file.files=transfer.files
+        file.dispatchEvent(new Event('change',{bubbles:true}))
+      })()`)
+      await wait("document.querySelectorAll('[data-mark]').length===14 && document.querySelector('#base')?.naturalWidth>0")
+      assert.match(await query("document.querySelector('.sum').innerText"),/\$18,670\.59/)
+      console.log('Portable project reopened with matching measurements, artwork and price')
       console.log('PASS: document, PDF, estimate, trace, count, undo/redo, history, overlay, review, reload, layers, arc, repeat, project copy, rate template and blank project',out)
       clearTimeout(watchdog)
       app.quit()
