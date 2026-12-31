@@ -1,5 +1,31 @@
 namespace plan
 
+test "rate templates leave the old job and its private metadata behind" {
+    let p = sample()
+    p.client = "Client"
+    p.locked = true
+    p.conditions[0].hidden = true
+    let template = rate_template(p)
+    assert validate(template) == ""
+    assert template.marks.is_empty() && template.sheets.is_empty() && template.bids.is_empty()
+    assert template.client.is_empty() && template.notes.is_empty() && template.name == "New project"
+    assert template.next == 6 && template.conditions[0].material == 675
+    assert !template.conditions[0].hidden && !template.locked && p.conditions[0].hidden
+}
+
+test "sheet order does not reassign marks or change prices" {
+    let p = sample()
+    let a = Action { op:"sheet",sheet:1 }
+    a.fields.insert("position","3")
+    assert apply(mut p,a) == ""
+    assert p.sheets[0].id == 2 && p.sheets[2].id == 1
+    assert report(p,1,0,"").total == 1867059
+    a.fields.insert("position","0")
+    assert apply(mut p,a) != "" && p.sheets[2].id == 1
+    a.fields.insert("position","1")
+    assert apply(mut p,a) == "" && p.sheets[0].id == 1
+}
+
 test "printed scale uses sheet density and must be verified again" {
     let p = sample()
     let a = Action { op:"scale",sheet:1 }

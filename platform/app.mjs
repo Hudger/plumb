@@ -9,6 +9,7 @@ const modal = $('#modal'), root = $('#root')
 let run, record, output, view, canvas, controller, progress, guide
 let busy = false, ticket = 0, points = [], undo = [], redo = [], search = []
 let assembly=[], candidates=[]
+const maxBundleBytes=225*1024*1024
 const cameras = new Map(), cache = new Map()
 const esc = value => String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;')
 const button = (action,label,icon='',id=0) => `<button type="button" data-action="${action}" data-id="${esc(id)}"><i class="glyph" data-icon="${icon}"></i>${esc(label)}</button>`
@@ -253,7 +254,9 @@ async function importFiles(files){
 async function projects(){
   const entries=await db.list()
   const rows=entries.map(x=>`<div class="row">${button('open',x.name,'file',x.id)}<small>r${x.rev}</small>${button('archive',x.archived?'Restore':'Archive',x.archived?'archive-restore':'archive',x.id)}</div>`)
-  dialog('Projects',`<div class="row">${button('new','New project','plus')}${button('unpack','Open package','folder-open')}</div><div class="list">${rows.join('')}</div>${button('sample','Open a new sample','drafting-compass')}`)
+  dialog('Projects',`<div class="row">${button('new','New project','plus')}${button('unpack','Open package','folder-open')}</div>
+    ${p().conditions.length?button('new-rates','New project with current conditions and rates','copy'):''}
+    <div class="list">${rows.join('')}</div>${button('sample','Open a new sample','drafting-compass')}`)
 }
 async function history(){
   const logs=await db.history(record.id)
@@ -338,10 +341,12 @@ async function action(key,raw=0){
     case 'close':close();break
     case 'projects':return projects()
     case 'open':return openRecord(await db.read(raw))
-    case 'new':{
-      const data=step({op:'form'},{name:'New project'},{panel:'project-edit'})
+    case 'new':case 'new-rates':{
+      const template=key==='new-rates'?step({op:'rate-template'}).project:{name:'New project'}
+      const data=step({op:'form'},template,{panel:'project-edit'})
       show(data.body)
-      modal.querySelector('form').dataset.op='new'
+      modal.querySelector('form').dataset.op=key
+      if(key==='new-rates')modal.querySelector('select[name=unit]').disabled=true
       modal.querySelector('input[name=name]')?.select()
       break
     }
@@ -354,7 +359,11 @@ async function action(key,raw=0){
       return projects()
     }
     case 'duplicate-project':return unpack(await pack(),true)
-    case 'save-package':download(p().name+'.plumb',JSON.stringify(await pack()),'application/json');close();break
+    case 'save-package':{
+      const data=new Blob([JSON.stringify(await pack())],{type:'application/json'})
+      if(data.size>maxBundleBytes)throw Error('Project exceeds the 225 MB portable package limit. Use a local database backup.')
+      download(p().name+'.plumb',data,data.type);close();break
+    }
     case 'unpack':$('#bundle').click();break
     case 'import':$('#files').click();break
     case 'sheet':return chooseSheet(id)
@@ -513,8 +522,8 @@ document.addEventListener('submit',event=>{
   const f=event.target
   const {op,id,sheet}=f.dataset,fields=Object.fromEntries(new FormData(f))
   invoke(async()=>{
-    if(op==='new'){
-      const result=step({op:'project',fields},{})
+    if(op==='new'||op==='new-rates'){
+      const result=step({op:'project',fields},op==='new-rates'?step({op:'rate-template'}).project:{})
       return openRecord(await db.create(result.project,{}))
     }
     if(op==='search')return find(fields.query)
@@ -552,7 +561,7 @@ document.addEventListener('change',event=>{
   el.value=''
   invoke(async()=>{
     if(el.id==='bundle'){
-      if(files[0].size>225*1024*1024)throw Error('Package exceeds 225 MB.')
+      if(files[0].size>maxBundleBytes)throw Error('Package exceeds 225 MB.')
       return unpack(JSON.parse(await files[0].text()))
     }
     await importFiles(files)

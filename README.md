@@ -64,6 +64,8 @@ Select **Plumb → New project** for a blank job. Choose units before adding pla
 
 For curved runs, circular areas, repeated symbols or groups, open the dashed selection tool beside **Markup**. Symbol matching runs locally and looks for copies at the same size and orientation. Click a match to include or exclude it before adding counts.
 
+To price another job with the same rates, choose **Plumb → New project with current conditions and rates**. This carries over units, conditions, markup and tax. Client details, notes, sheets, measurements and bids stay behind.
+
 **Before issuing a bid:** verify each sheet against a known dimension and check the active bid scope. Use the original drawings for dimensional checks. Generated PDFs fit the page, not the original drawing scale. Portable packages include rendered pages and searchable text, not the original source files or revision history. Keep your originals.
 
 ## Automation

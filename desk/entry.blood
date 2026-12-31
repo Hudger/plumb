@@ -45,6 +45,7 @@ pub fn run(move req: Input) -> Output {
     let problem = plan.validate(p)
     if !problem.is_empty() { return Output { project:p, error:problem } }
     if a.op == "validate" || a.op == "sample" { return Output { project:p } }
+    if a.op == "rate-template" { return Output { project:plan.rate_template(p) } }
     if a.op == "suggest" {
         for page in p.sheets {
             if page.id != a.sheet { continue }

@@ -1,5 +1,19 @@
 namespace plan
 
+/// A rate template contains no customer data, sheets, measurements or approvals.
+pub fn rate_template(source: Project) -> Project {
+    let draft = Project { unit:source.unit.clone(), markup:source.markup, tax:source.tax, name:"New project" }
+    for item in source.conditions {
+        let c = item.clone()
+        c.id = draft.next
+        c.hidden = false
+        c.locked = false
+        draft.next += 1
+        draft.conditions.push(move c)
+    }
+    draft
+}
+
 priv fn field(a: Action, key: str, fallback: str = "") -> str {
     (a.fields.get(key) ?? fallback.clone()).trim()
 }
@@ -83,6 +97,27 @@ priv fn condition_settings(mut p: Project, a: Action) -> str {
 }
 
 priv fn sheet_settings(mut p: Project, a: Action) -> str {
+    if a.op == "sheet" && a.fields.contains("position") {
+        let pos = whole(a,"position")
+        if pos < 1 || pos > p.sheets.len() { return "Enter a sheet position within the plan set." }
+        let at = p.sheets.len()
+        for i in 0..p.sheets.len() {
+            if p.sheets[i].id == a.sheet { at = i }
+        }
+        if at == p.sheets.len() { return "Sheet not found." }
+        if at != pos-1 {
+            let page = p.sheets[at].clone()
+            while at > pos-1 {
+                p.sheets[at] = p.sheets[at-1].clone()
+                at -= 1
+            }
+            while at < pos-1 {
+                p.sheets[at] = p.sheets[at+1].clone()
+                at += 1
+            }
+            p.sheets[at] = move page
+        }
+    }
     if a.op == "add-sheet" {
         if p.sheets.len() >= 2000 { return "Start another project for additional pages." }
         p.sheets.push(Sheet {

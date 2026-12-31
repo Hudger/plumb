@@ -215,6 +215,11 @@ priv fn sheet_form(p: plan.Project, s: View) -> str {
     out.push(loom_draft.select("rotation", "Rotation", rotation_options(page.rotation)))
     out.push(loom_draft.input("repeat", "Repeat", repeat_text, "number"))
     out.push(loom_draft.input("folder", "Folder", page.folder))
+    for i in 0..p.sheets.len() {
+        if p.sheets[i].id == id {
+            out.push(loom_draft.input("position", "Sheet position", "${i+1}", "number"))
+        }
+    }
     out.push("</div></fieldset>")
     out.push("<fieldset><legend>Drawing scale</legend>")
     out.push("<p class='fm-hint'>Printed scales require a correctly sized PDF. Verify against a known distance before pricing.</p>")

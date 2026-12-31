@@ -113,7 +113,7 @@ Permitted agent action `op` values (subject to `plan.apply` validation and proje
 - `bid` (create/edit unaccepted options; **not** `accepted`, and cannot edit already accepted options)
 - `condition` (create/edit unlocked conditions; **not** `locked`)
 - `visibility` (toggle condition visibility)
-- `sheet` (metadata and alignment; **not** `asset`)
+- `sheet` (metadata and alignment, including a one-based `fields.position` in the plan set; **not** `asset`)
 - `scale` (calibrate unverified sheets; **not** `verified`, and cannot edit already verified sheets)
 - `draw`, `move`, `vertices`, `duplicate`, `reassign`, `split`, `simplify`, `backout`, `assign` (bounded to `ids.len() <= 100` and `points.len() <= 4096`)
 - `counts`: `sheet`, `condition`, optional `bid`, and 1–500 `points`. Adds one count per point in one revision. Preview before applying.

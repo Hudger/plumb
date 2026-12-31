@@ -93,8 +93,8 @@ the host architecture (or, for `--platform all`, both architectures).
    the layout the app expects for its custom protocol and worker/wasm
    loading. Each output is re-checked for existence immediately before
    its target is packaged, and the returned paths must lie in `dist/`.
-7. Removes the staging directory it created (guarded to a direct
-   `target/package-staging-*` child). On failure, targets already
+7. Leaves the staging directory under `target/package-staging-*`
+   for inspection. On failure, targets already
    finished stay in `dist/` and later targets are not attempted.
 
 Dry run (`--dry-run`) stops after step 4 and prints the resolved
