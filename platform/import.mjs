@@ -15,6 +15,11 @@ export const IMPORT_LIMITS = Object.freeze({
   maxPagePixels: 50_000_000,
   maxTotalPixels: 250_000_000,
   maxOutputChars: 192 * 1024 * 1024,
+  // Per-page encoded-output limits, matching the desktop asset store:
+  // a data URL is capped by string length, text and word JSON by UTF-8 bytes.
+  maxPageDataUrlLength: 32 * 1024 * 1024,
+  maxPageTextBytes: 8 * 1024 * 1024,
+  maxPageWordsJsonBytes: 8 * 1024 * 1024,
   pdfTargetPpi: 150,
 });
 
@@ -891,6 +896,43 @@ function checkPageBudget(width, height, state, limits, label) {
   }
 }
 
+function utf8ByteLength(value) {
+  return new TextEncoder().encode(value).byteLength;
+}
+
+function assertPageOutputWithinLimits(page, limits, label) {
+  const { src, text, words } = page || {};
+  if (src !== undefined) {
+    const size = typeof src === "string" ? src.length : "unknown";
+    if (typeof src !== "string" || src.length > limits.maxPageDataUrlLength) {
+      throw new PlanImportError(
+        "OUTPUT_TOO_LARGE",
+        `${label} encoded image is ${size} characters; the per-page limit is ${limits.maxPageDataUrlLength} characters. Reduce the page size or split the file and try again.`,
+      );
+    }
+  }
+  if (text !== undefined) {
+    const bytes = typeof text === "string" ? utf8ByteLength(text) : "unknown";
+    if (typeof text !== "string" || bytes > limits.maxPageTextBytes) {
+      throw new PlanImportError(
+        "OUTPUT_TOO_LARGE",
+        `${label} searchable text is ${bytes} UTF-8 bytes; the per-page limit is ${limits.maxPageTextBytes} bytes. Split the file into smaller imports and try again.`,
+      );
+    }
+  }
+  if (words !== undefined) {
+    const wordsJson = JSON.stringify(words);
+    const bytes =
+      typeof wordsJson === "string" ? utf8ByteLength(wordsJson) : "unknown";
+    if (typeof wordsJson !== "string" || bytes > limits.maxPageWordsJsonBytes) {
+      throw new PlanImportError(
+        "OUTPUT_TOO_LARGE",
+        `${label} searchable word JSON is ${bytes} UTF-8 bytes; the per-page limit is ${limits.maxPageWordsJsonBytes} bytes. Split the file into smaller imports and try again.`,
+      );
+    }
+  }
+}
+
 function accountOutput(src, state, limits, name) {
   state.totalOutputChars += src.length;
   if (state.totalOutputChars > limits.maxOutputChars) {
@@ -1269,9 +1311,11 @@ async function runPdfTask(task, name, state, signal, onProgress, limits) {
           renderPlan.width,
           renderPlan.height,
         );
+        assertPageOutputWithinLimits({ text, words }, limits, label);
         const src = await canvasToPngDataUrl(canvas);
         releaseCanvas(canvas);
         canvas = null;
+        assertPageOutputWithinLimits({ src }, limits, label);
         accountOutput(src, state, limits, name);
         state.totalPixels += renderPlan.width * renderPlan.height;
         state.totalPages += 1;
@@ -1417,6 +1461,7 @@ async function decodeRasterFile(
     const src = await canvasToPngDataUrl(canvas);
     releaseCanvas(canvas);
     canvas = null;
+    assertPageOutputWithinLimits({ src }, limits, name);
     accountOutput(src, state, limits, name);
     state.totalPixels += width * height;
     state.totalPages += 1;
@@ -1546,6 +1591,7 @@ async function decodeTiffFile(
       const src = await canvasToPngDataUrl(canvas);
       releaseCanvas(canvas);
       canvas = null;
+      assertPageOutputWithinLimits({ src }, limits, label);
       accountOutput(src, state, limits, name);
       state.totalPixels += width * height;
       state.totalPages += 1;
@@ -1750,6 +1796,9 @@ export async function decodePlans(files, options = {}) {
 export const __internal = Object.freeze({
   multiplyTransform,
   buildPageContent,
+  utf8ByteLength,
+  assertPageOutputWithinLimits,
+  accountOutput,
   planPdfRender,
   readRasterInfo,
   readTiffInfo,

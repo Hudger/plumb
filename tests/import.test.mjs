@@ -8,8 +8,15 @@ import {
   __internal,
 } from "../platform/import.mjs";
 
-const { buildPageContent, planPdfRender, readRasterInfo, readTiffInfo } =
-  __internal;
+const {
+  accountOutput,
+  assertPageOutputWithinLimits,
+  buildPageContent,
+  planPdfRender,
+  readRasterInfo,
+  readTiffInfo,
+  utf8ByteLength,
+} = __internal;
 
 function pngBytes(width, height, ppm) {
   const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -435,4 +442,86 @@ test("multipage PDF fixture has valid xref offsets and searchable text", async (
       `object ${objectId} should start at xref offset ${offset}`,
     );
   }
+});
+
+test("per-page encoded output limits match the desktop asset store", () => {
+  assert.equal(IMPORT_LIMITS.maxPageDataUrlLength, 32 * 1024 * 1024);
+  assert.equal(IMPORT_LIMITS.maxPageTextBytes, 8 * 1024 * 1024);
+  assert.equal(IMPORT_LIMITS.maxPageWordsJsonBytes, 8 * 1024 * 1024);
+});
+
+test("utf8ByteLength counts UTF-8 bytes, not characters", () => {
+  const samples = [
+    "",
+    "abc",
+    "\u00e9\u00e9",
+    "\u20ac",
+    "\u{1F600}",
+    "a\u{1F600}b",
+    String.fromCharCode(0xd800),
+    "x" + String.fromCharCode(0xd800) + "y",
+  ];
+  for (const sample of samples) {
+    assert.equal(utf8ByteLength(sample), Buffer.byteLength(sample, "utf8"));
+  }
+});
+
+test("page output at each per-page limit passes, one unit over fails with an actionable error", () => {
+  const limits = {
+    ...IMPORT_LIMITS,
+    maxPageDataUrlLength: 10,
+    maxPageTextBytes: 4,
+    maxPageWordsJsonBytes: 10,
+  };
+  const label = "plan.pdf page 2";
+  assert.doesNotThrow(() =>
+    assertPageOutputWithinLimits(
+      { src: "0123456789", text: "\u00e9\u00e9", words: ["abcdef"] },
+      limits,
+      label,
+    ),
+  );
+  const over = [
+    [
+      { src: "0123456789A" },
+      /encoded image is 11 characters; the per-page limit is 10 characters/,
+    ],
+    [
+      { text: "\u00e9\u00e9x" },
+      /searchable text is 5 UTF-8 bytes; the per-page limit is 4 bytes/,
+    ],
+    [
+      { words: ["abcdefg"] },
+      /searchable word JSON is 11 UTF-8 bytes; the per-page limit is 10 bytes/,
+    ],
+  ];
+  for (const [page, pattern] of over) {
+    assert.throws(
+      () => assertPageOutputWithinLimits(page, limits, label),
+      (error) =>
+        error instanceof PlanImportError &&
+        error.code === "OUTPUT_TOO_LARGE" &&
+        error.message.includes(label) &&
+        pattern.test(error.message),
+    );
+  }
+});
+
+test("aggregate output cap still applies after the per-page check", () => {
+  const limits = {
+    ...IMPORT_LIMITS,
+    maxOutputChars: 5,
+    maxPageDataUrlLength: 100,
+  };
+  const state = { totalOutputChars: 3 };
+  accountOutput("ab", state, limits, "plan.pdf");
+  assert.equal(state.totalOutputChars, 5);
+  assertPageOutputWithinLimits({ src: "a" }, limits, "plan.pdf");
+  assert.throws(
+    () => accountOutput("a", state, limits, "plan.pdf"),
+    (error) =>
+      error instanceof PlanImportError &&
+      error.code === "OUTPUT_TOO_LARGE" &&
+      /aggregate limit of 5 characters/.test(error.message),
+  );
 });
