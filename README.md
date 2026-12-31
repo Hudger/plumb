@@ -66,11 +66,13 @@ For curved runs, circular areas, repeated symbols or groups, open the dashed sel
 
 To price another job with the same rates, choose **Plumb → New project with current conditions and rates**. This carries over units, conditions, markup and tax. Client details, notes, sheets, measurements and bids stay behind.
 
+**Openings:** use **Deduct from host** to subtract the opening once. Its own rate pays for separate work such as door installation. For a simple void in a floor area, select the area and cut out a hole.
+
 **Before issuing a bid:** verify each sheet against a known dimension and check the active bid scope. Use the original drawings for dimensional checks. Generated PDFs fit the page, not the original drawing scale. Portable packages include rendered pages and searchable text, not the original source files or revision history. Keep your originals.
 
 ## Automation
 
-The [local MCP server](docs/agents.md) shares the same calculation and validation code as the editor. Give an agent a one-hour, revocable grant for one project. Start read-only to inspect a job, reconcile quantities or export an estimate. An editing grant supports previews and revision-checked writes. Approvals stay in the desktop app.
+The [local MCP server](docs/agents.md) shares the same calculation and validation code as the editor. Give an agent a one-hour, revocable grant for one project. Start read-only to inspect a job, reconcile quantities or export an estimate. An editing grant supports previews and revision-checked writes. Accepting a bid option in the desktop app makes the project read-only for agents.
 
 [Optional AI helpers](docs/guide.md) can suggest a measurement type or flag a scope question. You see the text and approve each request first. Measurements and prices come from geometry and rates, never from the model.
 

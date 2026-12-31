@@ -423,9 +423,11 @@ function resolveGuideExecutable() {
   return raw;
 }
 
-function buildGuideEnv() {
+function buildGuideEnv(task) {
   const env = Object.create(null);
   for (const name of GUIDE_ENV_ALLOWLIST) {
+    if (task !== 'classify' && name === 'TYPESAFE_API_KEY') continue;
+    if (task !== 'review' && name.startsWith('TINKER_')) continue;
     const value = process.env[name];
     if (typeof value === 'string') {
       env[name] = value;
@@ -552,7 +554,7 @@ function spawnGuide(guidePath, task, payload, state) {
         shell: false,
         windowsHide: true,
         stdio: ['pipe', 'pipe', 'pipe'],
-        env: buildGuideEnv(),
+        env: buildGuideEnv(task),
       });
     } catch {
       finish(guideFailed('guide_unavailable'));

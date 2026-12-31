@@ -7,8 +7,9 @@ bundles. The interface below allows any implementation that follows the same
 contract, including one connected to a local model.
 
 **New condition → Suggest measurement** sends the name only. **Review → Run
-scope review** sends project notes and condition names and types as a JSON
-string. Plumb shows the exact text and executable path for confirmation
+scope review** lets you choose a section of project notes and condition names
+and types, up to 2,000 UTF-8 bytes. Each section requires separate consent.
+Plumb shows the exact text and executable path for confirmation
 before launching the helper. Canceling is the default. A helper can forward
 the text to a provider that charges for use. Do not approve a request
 containing sensitive text.

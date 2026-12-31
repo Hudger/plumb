@@ -443,12 +443,13 @@ priv fn rp_line_block(ix: RpIndex, s: View, r: plan.Report, line: plan.Line, mod
         "<p class='rp-line-foot'>Shown readings total <span class='rp-num'>${plan.number(scoped_qty)} ${rp_text(unit)}</span> · Line quantity <span class='rp-num'>${plan.number(line.qty)} ${rp_text(line.unit)}</span></p>"
     } else { "" }
     let edit = loom_draft.button("condition-edit", "Edit condition", "", "rp-btn rp-btn-quiet", line.condition)
+    let amount = if mode == "condition" { plan.money(line.total) } else { rp_plural(shown,"mark","marks") }
     """
     <details class='rp-line'$open>
         <summary class='rp-line-head'>
             <span class='rp-line-main'>${rp_swatch(ix, line.condition)}<span class='rp-line-text'><span class='rp-line-name'>${rp_text(name)}</span>$meta_html</span></span>
             <span class='rp-line-qty'><strong class='rp-num'>${plan.number(qty_value)}</strong>$qty_unit$order_html</span>
-            <span class='rp-line-money rp-num'>${plan.money(line.total)}</span>
+            <span class='rp-line-money rp-num'>$amount</span>
             <span class='rp-chev' aria-hidden='true'>▾</span>
         </summary>
         <div class='rp-line-body'>

@@ -2,6 +2,7 @@ import {engine} from './engine.mjs'
 import {decodePlans} from './import.mjs'
 import {bindCanvas} from './canvas.mjs'
 import {scanSheet,reviewSymbols} from './symbols.mjs'
+import {scopeSections} from './scope.mjs'
 
 const $ = selector => document.querySelector(selector)
 const db = window.plumb
@@ -284,10 +285,23 @@ async function grants(){
   const info=await db.info()
   dialog('Agent access',`<p>Issue a scoped MCP grant for this project. Expires after one hour. Keep the token in your client’s secret store.</p><div class="list">${list([['issue-read','Allow reading'],['issue-write','Allow editing']])}${rows.map(g=>`<div class="row"><span>${g.write?'Editor':'Reader'} · ${esc(g.id.slice(0,8))}</span>${button('revoke','Revoke','',g.id)}</div>`).join('')}</div>`)
   modal.querySelector('.popup').insertAdjacentHTML('beforeend',`<label>PLUMB_DB<input readonly value="${esc(info.path)}"></label>`)
+  if(p().bids.some(b=>b.accepted)){
+    modal.querySelector('[data-action="issue-write"]').disabled=true
+    modal.querySelector('.popup p').textContent='An accepted bid makes this project read-only for agents, including existing editing grants.'
+  }
 }
-async function assist(task){
-  const field=modal.querySelector('[name=name]')
-  const value=task==='classify'?field.value:JSON.stringify({scope:p().notes,conditions:p().conditions.map(c=>({name:c.name,kind:c.kind}))})
+function reviewSection(index){
+  const sections=scopeSections(p())
+  if(!sections.length)throw Error('Add project notes or conditions before requesting a review.')
+  const row=sections[index]
+  dialog('Review scope',`<p>Part ${index+1} of ${sections.length} · Only this section will be sent after confirmation.</p>
+    <textarea readonly rows="9" aria-label="Selected scope">${esc(row)}</textarea>
+    <div class="row">${index?button('review-part','Previous','chevron-left',index-1):''}${index+1<sections.length?button('review-part','Next','chevron-right',index+1):''}
+    ${button('review-send','Review this section','file-check-2',index)}</div>`)
+}
+async function assist(task,index=0){
+  const field=task==='classify'?modal.querySelector('[name=name]'):modal.querySelector('textarea')
+  const value=field.value
   if(!guide)throw Error('Configure the optional review adapter first.')
   if(!value.trim())throw Error('Enter a description first.')
   const generation=ticket,rev=record.rev
@@ -299,7 +313,7 @@ async function assist(task){
     if(!shapes.includes(result.kind))throw Error('No clear match. Choose the measurement type.')
     modal.querySelector('[name=kind]').value=result.kind
     notify('Suggested type selected. Check it before saving.')
-  }else dialog('Scope review',`<p>${esc(result.review)}</p>`)
+  }else dialog('Scope review',`<p>${esc(result.review)}</p>${button('review-part','Back to sections','file-text',index)}`)
 }
 async function find(text){
   search=[]
@@ -505,7 +519,9 @@ async function action(key,raw=0){
       break
     }
     case 'revoke':await db.revoke(record.id,raw);return grants()
-    case 'review-scope':return assist('review')
+    case 'review-scope':return reviewSection(0)
+    case 'review-part':return reviewSection(id)
+    case 'review-send':return assist('review',id)
     case 'suggest-kind':return assist('classify')
     default:throw Error('Unavailable command.')
   }
