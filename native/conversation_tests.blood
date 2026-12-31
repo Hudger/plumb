@@ -1,0 +1,246 @@
+namespace studio
+
+// Tests for draw_chat: step the real draw function in a headless Scene,
+// assert the dock and controls exist with the right spoken labels, and
+// activate buttons by focus + Space to check the Msg.Act/Edit contract.
+
+priv fn cnv_t_draw(s: State, mut v: ui.View<Msg>) {
+    draw_chat(mut v, s)
+}
+
+priv fn cnv_t_on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Act(op, i) => {
+            s.fields.insert("__act", op.clone())
+            s.fields.insert("__act-id", "${i}")
+        },
+        .Edit(k, t) => {
+            s.fields.insert("__edit", k.clone())
+            s.fields.insert(k.clone(), t.clone())
+        },
+        .Pointer(_, _, _, _, _) => {},
+    }
+    cmds
+}
+
+priv fn cnv_t_press(mut scene: ui.Scene<Msg>, mut s: State, id: ui.Id) {
+    scene.input_with(mut s, .Focus { id }, cnv_t_draw, cnv_t_on)
+    scene.input_with(mut s, .Key { key: ui.KeyIn.Space }, cnv_t_draw, cnv_t_on)
+}
+
+priv fn cnv_t_step(s: State) -> ui.Scene<Msg> {
+    let scene = ui.Scene.open<Msg>(512, 390.0, 800.0)
+    let window = ui.Window.headless(.Light)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, cnv_t_draw)
+    scene
+}
+
+priv fn cnv_t_has(scene: ui.Scene<Msg>, id: ui.Id) -> bool {
+    scene.slab.shown.find(id).is_some()
+}
+
+priv fn cnv_t_base() -> State {
+    State {
+        chat: desk.ChatView {
+            screen: "chat",
+            messages: [
+                desk.ChatMessage { role: "user", text: "Count the <oak> doors" },
+                desk.ChatMessage { role: "assistant", text: "Dining and foyer are counted." },
+                desk.ChatMessage { role: "assistant", text: "   " },
+            ],
+            draft: "keep this draft",
+            contextLabel: "sheet quantities",
+            providerId: "acme",
+            modelId: "acme-1",
+            providers: [
+                desk.ChatProvider {
+                    id: "acme",
+                    name: "Acme",
+                    protocol: "responses",
+                    models: [
+                        desk.ChatModel { id: "acme-1", name: "Acme One", context: "128k context", input: "3.00", output: "15.00", reasoning: "Reasoning" },
+                        desk.ChatModel { id: "acme-2", name: "Acme Two" },
+                    ],
+                },
+            ],
+        },
+    }
+}
+
+test "chat dock is 390 wide with timeline, composer and consent" {
+    let s = cnv_t_base()
+    let scene = cnv_t_step(s)
+    let dock = ui.key("chat-dock")
+    let .Some(ix) = scene.slab.shown.find(dock) else { assert false; return }
+    assert scene.slab.shown.presented[ix].w == 390.0
+    let pad = dock.child("chat-scroll").child("pad")
+    assert cnv_t_has(scene, pad.child("timeline"))
+    assert scene.a11y.speak(pad.child("timeline").index(0).child("bubble").child("body")).contains("Count the <oak> doors")
+    assert scene.a11y.speak(pad.child("timeline").index(1).child("turn").child("body")).contains("Dining and foyer")
+    // blank assistant turn is skipped
+    assert !cnv_t_has(scene, pad.child("timeline").index(2))
+    let card = dock.child("composer").child("composer-card")
+    assert cnv_t_has(scene, card.child("draft"))
+    assert cnv_t_has(scene, card.child("consent"))
+    assert scene.a11y.speak(card.child("consent").child("consent-head").child("consent-label").child("consent-title")).contains("Share project context")
+    assert scene.a11y.speak(card.child("composer-bar").child("send")).contains("Send")
+    assert scene.a11y.speak(card.child("composer-bar").child("open-models")).contains("Acme One")
+    assert scene.a11y.speak(card.child("plan")).contains("Plan a takeoff")
+}
+
+test "sending, consent toggle and plan toggle emit the contract" {
+    let mut_assets = cnv_t_base()
+    let scene = cnv_t_step(mut_assets.clone())
+    let s = mut_assets.clone()
+    let card = ui.key("chat-dock").child("composer").child("composer-card")
+    cnv_t_press(mut scene, mut s, card.child("consent").child("consent-head").child("ctx-toggle"))
+    assert value(s, "__edit") == "includeContext"
+    assert value(s, "includeContext") == "yes"
+    cnv_t_press(mut scene, mut s, card.child("plan"))
+    assert value(s, "__act") == "chat:plan"
+    cnv_t_press(mut scene, mut s, card.child("composer-bar").child("send"))
+    assert value(s, "__act") == "chat:send"
+    cnv_t_press(mut scene, mut s, card.child("composer-bar").child("open-models"))
+    assert value(s, "__act") == "chat:open-models"
+}
+
+test "busy composer shows Stop instead of Send and typing row" {
+    let s = cnv_t_base()
+    s.chat.busy = true
+    let scene = cnv_t_step(s)
+    let card = ui.key("chat-dock").child("composer").child("composer-card")
+    assert cnv_t_has(scene, card.child("composer-bar").child("stop"))
+    assert !cnv_t_has(scene, card.child("composer-bar").child("send"))
+    let pad = ui.key("chat-dock").child("chat-scroll").child("pad")
+    assert scene.a11y.speak(pad.child("timeline").child("typing").child("typing-text")).contains("thinking")
+    assert scene.a11y.speak(ui.key("chat-dock").child("chat-status").child("chat-status-text")).contains("Thinking")
+}
+
+test "empty timeline offers the three suggestions by index" {
+    let s = cnv_t_base()
+    s.chat.messages = []
+    let scene = cnv_t_step(s.clone())
+    let pad = ui.key("chat-dock").child("chat-scroll").child("pad")
+    assert scene.a11y.speak(pad.child("empty-title")).contains("How can I help")
+    let st = s.clone()
+    cnv_t_press(mut scene, mut st, pad.child("suggestion-1"))
+    assert value(st, "__act") == "chat:suggestion"
+    assert value(st, "__act-id") == "1"
+}
+
+test "history rows open and delete by displayed index" {
+    let s = cnv_t_base()
+    s.chat.screen = "history"
+    s.chat.threadId = "t2"
+    s.chat.threads = [
+        desk.ChatThread { id: "t1", title: "Kitchen count" },
+        desk.ChatThread { id: "t2", title: "" },
+    ]
+    let scene = cnv_t_step(s.clone())
+    let pad = ui.key("chat-dock").child("chat-scroll").child("pad")
+    assert cnv_t_has(scene, pad.child("threadQuery"))
+    assert scene.a11y.speak(pad.index(1).child("thread-open-1")).contains("Untitled conversation")
+    let st = s.clone()
+    cnv_t_press(mut scene, mut st, pad.index(0).child("thread-delete-0"))
+    assert value(st, "__act") == "chat:thread-delete"
+    assert value(st, "__act-id") == "0"
+    cnv_t_press(mut scene, mut st, pad.index(1).child("thread-open-1"))
+    assert value(st, "__act") == "chat:thread-open"
+    assert value(st, "__act-id") == "1"
+}
+
+test "empty history explains itself" {
+    let s = cnv_t_base()
+    s.chat.screen = "history"
+    let scene = cnv_t_step(s)
+    let pad = ui.key("chat-dock").child("chat-scroll").child("pad")
+    assert scene.a11y.speak(pad.child("history-empty")).contains("No conversations yet")
+}
+
+test "models screen selects by flattened index and shows meta" {
+    let s = cnv_t_base()
+    s.chat.screen = "models"
+    let scene = cnv_t_step(s.clone())
+    let pad = ui.key("chat-dock").child("chat-scroll").child("pad")
+    assert cnv_t_has(scene, pad.child("modelQuery"))
+    assert scene.a11y.speak(pad.index(0).child("model-select-0")).contains("Acme One")
+    assert scene.a11y.speak(pad.index(0).child("model-meta-0")).contains("128k context")
+    let st = s.clone()
+    cnv_t_press(mut scene, mut st, pad.index(1).child("model-select-1"))
+    assert value(st, "__act") == "chat:model-select"
+    assert value(st, "__act-id") == "1"
+    cnv_t_press(mut scene, mut st, ui.key("chat-dock").child("chat-head").child("back"))
+    assert value(st, "__act") == "chat:back"
+}
+
+test "providers screen lists connections, sign-in and provider models" {
+    let s = cnv_t_base()
+    s.chat.screen = "providers"
+    s.chat.signedIn = false
+    s.chat.profileId = "p1"
+    s.chat.profiles = [
+        desk.ChatProfile { id: "p1", name: "Work", protocol: "chat", model: "m1", hasKey: true },
+        desk.ChatProfile { id: "p2", name: "Home", protocol: "responses", model: "m2", sessionOnly: true },
+    ]
+    let scene = cnv_t_step(s.clone())
+    let pad = ui.key("chat-dock").child("chat-scroll").child("pad")
+    assert scene.a11y.speak(pad.child("signin-card").child("signin-head").child("signin-text").child("signin-title")).contains("ChatGPT subscription")
+    assert scene.a11y.speak(pad.child("signin-card").child("signin-existing")).contains("ChatGPT sign-in")
+    assert scene.a11y.speak(pad.index(0).child("profile-active")).contains("Active")
+    assert scene.a11y.speak(pad.index(1).child("profile-use-1")).contains("Use")
+    let st = s.clone()
+    cnv_t_press(mut scene, mut st, pad.index(1).child("profile-use-1"))
+    assert value(st, "__act") == "chat:profile-use"
+    assert value(st, "__act-id") == "1"
+    cnv_t_press(mut scene, mut st, pad.index(0).child("provider-models-0"))
+    assert value(st, "__act") == "chat:provider-models"
+    assert value(st, "__act-id") == "0"
+}
+
+test "signed-in providers screen offers Disconnect only" {
+    let s = cnv_t_base()
+    s.chat.screen = "providers"
+    s.chat.signedIn = true
+    let scene = cnv_t_step(s)
+    let pad = ui.key("chat-dock").child("chat-scroll").child("pad")
+    assert cnv_t_has(scene, pad.child("signin-card").child("signout"))
+    assert !cnv_t_has(scene, pad.child("signin-card").child("signin-existing"))
+}
+
+test "custom endpoint never prefills a secret and saves by verb" {
+    let s = cnv_t_base()
+    s.chat.screen = "custom"
+    s.chat.presets = desk.ChatProfile { name: "Gateway", protocol: "messages", url: "https://gw.example.com", model: "gw-1", hasKey: true }
+    let scene = cnv_t_step(s.clone())
+    let pad = ui.key("chat-dock").child("chat-scroll").child("pad")
+    assert cnv_t_has(scene, pad.child("api_key"))
+    assert scene.a11y.speak(pad.child("api_key")).contains("API key")
+    assert cnv_protocol_current(s) == "messages"
+    let st = s.clone()
+    cnv_t_press(mut scene, mut st, pad.child("protocol-row").child("protocol-chat"))
+    assert value(st, "__edit") == "protocol"
+    assert value(st, "protocol") == "chat"
+    cnv_t_press(mut scene, mut st, pad.child("custom-actions").child("custom-save"))
+    assert value(st, "__act") == "chat:custom-endpoint"
+}
+
+test "monogram and label helpers fall back sensibly" {
+    assert cnv_monogram_text("acme", "x") == "A"
+    assert cnv_monogram_text("", "codex") == "C"
+    assert cnv_monogram_text("9lives", "") == "9"
+    assert cnv_monogram_text("", "") == "•"
+    assert cnv_monogram_text("•dot", "") == "•"
+    let s = cnv_t_base()
+    assert cnv_model_label(s) == "Acme One"
+    let empty = cnv_t_base()
+    empty.chat.modelId = ""
+    empty.chat.providers = []
+    assert cnv_model_label(empty) == "Choose a model"
+}
+
+test "error is announced in the dock" {
+    let s = cnv_t_base()
+    s.chat.error = "Failed and stopped"
+    let scene = cnv_t_step(s)
+    assert scene.a11y.speak(ui.key("chat-dock").child("chat-alert").child("chat-error")).contains("Failed and stopped")
+}

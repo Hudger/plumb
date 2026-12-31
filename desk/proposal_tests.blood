@@ -1,0 +1,347 @@
+namespace desk
+
+priv fn pr_action(sheet: u64, bid: u64, json: str) -> plan.Action {
+    let a = plan.Action { op: "propose", sheet: sheet, bid: bid }
+    a.fields.insert("json", json.clone())
+    a
+}
+
+priv fn pr_reject(p: plan.Project, a: plan.Action) -> str {
+    let before = std.json.encode(p)
+    let r = propose(p, a)
+    assert !r.error.is_empty()
+    assert r.summary.is_empty()
+    assert std.json.encode(r.project) == before
+    r.error
+}
+
+priv fn pr_count_items(n: u64) -> str {
+    let out = "{\"items\":["
+    let i: u64 = 0
+    while i < n {
+        if i > 0 { out.push(",") }
+        let x: u64 = i * 10 + 5
+        out.push("{\"kind\":\"count\",\"condition\":8,\"points\":[{\"x\":${x},\"y\":5}]}")
+        i += 1
+    }
+    out.push("]}")
+    out
+}
+
+priv fn pr_line_points(n: u64) -> str {
+    let out = "{\"items\":[{\"kind\":\"line\",\"condition\":7,\"points\":["
+    let i: u64 = 0
+    while i < n {
+        if i > 0 { out.push(",") }
+        let x: u64 = i * 5
+        let y: u64 = if i % 2 == 0 { 100 } else { 120 }
+        out.push("{\"x\":${x},\"y\":${y}}")
+        i += 1
+    }
+    out.push("]}]}")
+    out
+}
+
+test "valid mixed proposal applies atomically with summary details" {
+    let p = plan.sample()
+    let original = std.json.encode(p)
+    let before_total = plan.report(p,1,0,"").total
+    let json = r#"{"items":[{"kind":"area","condition":4,"points":[{"x":10,"y":10},{"x":110,"y":10},{"x":110,"y":110},{"x":10,"y":110}]},{"kind":"line","condition":7,"points":[{"x":0,"y":0},{"x":100,"y":0}]},{"kind":"count","condition":8,"points":[{"x":50,"y":50}]}]}"#
+    let r = propose(p, pr_action(1,0,json))
+    assert r.error.is_empty()
+    assert r.project.marks.len() == p.marks.len() + 3
+    assert std.json.encode(p) == original
+    assert plan.validate(r.project) == ""
+    let after_total = plan.report(r.project,1,0,"").total
+    assert after_total != before_total
+    let last = r.project.marks.len() - 3
+    assert r.project.marks[last].kind == "area"
+    assert r.project.marks[last].condition == 4
+    assert r.project.marks[last].sheet == 1
+    assert r.project.marks[last].bid == 0
+    assert r.project.marks[last].points.len() == 4
+    assert r.project.marks[last].text.is_empty()
+    assert r.project.marks[last].area.is_empty()
+    assert r.project.marks[last].repeat == 1
+    assert r.project.marks[last].deduct == false
+    assert r.project.marks[last+1].kind == "line"
+    assert r.project.marks[last+1].condition == 7
+    assert r.project.marks[last+2].kind == "count"
+    assert r.project.marks[last+2].condition == 8
+    assert r.project.marks[last+2].points.len() == 1
+    assert r.summary.contains("3 items")
+    assert r.summary.contains("White oak")
+    assert r.summary.contains("Base cabinets")
+    assert r.summary.contains("Interior doors")
+    assert r.summary.contains("100")
+    assert r.summary.contains("10")
+    assert r.summary.contains("1 ea")
+    assert r.summary.contains("Price before: ${plan.money(before_total)}")
+    assert r.summary.contains("Price after: ${plan.money(after_total)}")
+    assert r.summary.contains("sheet 1")
+    assert r.summary.contains("A101 · Ground floor")
+    assert r.summary.contains("base bid")
+}
+
+test "item and point limits accept boundaries and reject beyond" {
+    let p = plan.sample()
+    let r = propose(p, pr_action(1,0,pr_count_items(30)))
+    assert r.error.is_empty()
+    assert r.project.marks.len() == p.marks.len() + 30
+    assert r.summary.contains("30 items")
+    let too_many = pr_reject(p, pr_action(1,0,pr_count_items(31)))
+    assert too_many.contains("1 to 30")
+    let empty = pr_reject(p, pr_action(1,0,r#"{"items":[]}"#))
+    assert empty.contains("1 to 30")
+    let line_ok = propose(p, pr_action(1,0,pr_line_points(128)))
+    assert line_ok.error.is_empty()
+    assert line_ok.project.marks[line_ok.project.marks.len()-1].points.len() == 128
+    assert pr_reject(p, pr_action(1,0,pr_line_points(129))).contains("2 to 128")
+    assert pr_reject(p, pr_action(1,0,pr_line_points(1))).contains("2 to 128")
+    let triangle = r#"{"items":[{"kind":"area","condition":4,"points":[{"x":200,"y":100},{"x":300,"y":100},{"x":250,"y":200}]}]}"#
+    let tri = propose(p, pr_action(1,0,triangle))
+    assert tri.error.is_empty()
+    assert tri.project.marks[tri.project.marks.len()-1].kind == "area"
+    let two_area = r#"{"items":[{"kind":"area","condition":4,"points":[{"x":200,"y":100},{"x":300,"y":100}]}]}"#
+    assert pr_reject(p, pr_action(1,0,two_area)).contains("3 to 128")
+    let count_two = r#"{"items":[{"kind":"count","condition":8,"points":[{"x":50,"y":50},{"x":60,"y":60}]}]}"#
+    assert pr_reject(p, pr_action(1,0,count_two)).contains("exactly 1 point")
+    let count_zero = r#"{"items":[{"kind":"count","condition":8,"points":[]}]}"#
+    assert pr_reject(p, pr_action(1,0,count_zero)).contains("exactly 1 point")
+}
+
+test "malformed json unknown fields duplicate keys and types are rejected" {
+    let p = plan.sample()
+    let before = std.json.encode(p)
+    let cases: Vec<str> = [
+        "",
+        "not json",
+        r#"{}"#,
+        r#"[]"#,
+        r#"{"items":[]}"#,
+        r#"{"items":[{"kind":"count","condition":8,"points":[{"x":50,"y":50}]}]} trailing"#,
+        r#"{"items":[{"kind":"count","condition":8,"points":[{"x":50,"y":50}]}],"markup":10}"#,
+        r#"{"items":[{"kind":"count","condition":8,"points":[{"x":50,"y":50}]}],"rates":{}}"#,
+        r#"{"items":[{"kind":"count","condition":8,"condition":8,"points":[{"x":50,"y":50}]}]}"#,
+        r#"{"items":[{"kind":"count","condition":8,"points":[{"x":50,"y":50,"z":0}]}]}"#,
+        r#"{"items":[{"kind":"count","condition":8,"points":[{"x":50,"y":50}],"rate":1}]}"#,
+        r#"{"items":[{"kind":"count","condition":"8","points":[{"x":50,"y":50}]}]}"#,
+        r#"{"items":[{"kind":"count","condition":8.5,"points":[{"x":50,"y":50}]}]}"#,
+        r#"{"items":[{"kind":"count","condition":-1,"points":[{"x":50,"y":50}]}]}"#,
+        r#"{"items":[{"kind":"count","condition":8,"points":[{"x":true,"y":50}]}]}"#,
+        r#"{"items":[{"kind":"count","condition":8,"points":[{"x":50}]}]}"#,
+        r#"{"items":[{"kind":"count","condition":8,"points":[{"x":50,"y":50},{"x":60,"y":60}]}]}"#,
+        r#"{"items":[{"kind":"count","condition":8,"points":[{"x":1e400,"y":50}]}]}"#,
+        r#"{"items":[{"kind":"count","condition":8}]}"#,
+        r#"{"items":[{"condition":8,"points":[{"x":50,"y":50}]}],"items":[]}"#,
+    ]
+    assert cases.len() == 20
+    let i: u64 = 0
+    while i < cases.len() {
+        let r = propose(p, pr_action(1,0,cases[i]))
+        assert !r.error.is_empty()
+        assert r.summary.is_empty()
+        assert std.json.encode(r.project) == before
+        i += 1
+    }
+    assert i == 20
+}
+
+test "scope condition geometry and duplicate guards reject without mutating" {
+    let p = plan.sample()
+    let valid = r#"{"items":[{"kind":"count","condition":8,"points":[{"x":50,"y":50}]}]}"#
+    assert pr_reject(p, pr_action(999,0,valid)).contains("Sheet")
+    let unverified = plan.sample()
+    unverified.sheets[0].verified = false
+    assert pr_reject(unverified, pr_action(1,0,valid)).contains("verified")
+    let locked = plan.sample()
+    locked.locked = true
+    assert pr_reject(locked, pr_action(1,0,valid)).contains("locked")
+    let accepted = plan.sample()
+    accepted.bids.push(plan.Bid { id: accepted.next, name: "Alt", kind: "alternate", accepted: true })
+    accepted.next += 1
+    assert plan.validate(accepted) == ""
+    assert pr_reject(accepted, pr_action(1,0,valid)).contains("accepted bid")
+    assert pr_reject(p, pr_action(1,77,valid)).contains("Bid option")
+    assert pr_reject(p, pr_action(1,plan.ACCEPTED_BID,valid)).contains("Bid option")
+    let hidden = plan.sample()
+    hidden.conditions[4].hidden = true
+    assert pr_reject(hidden, pr_action(1,0,valid)).contains("visible")
+    let frozen = plan.sample()
+    frozen.conditions[4].locked = true
+    assert pr_reject(frozen, pr_action(1,0,valid)).contains("unlocked")
+    let missing_cond = r#"{"items":[{"kind":"count","condition":99,"points":[{"x":50,"y":50}]}]}"#
+    assert pr_reject(p, pr_action(1,0,missing_cond)).contains("not found")
+    let mismatch = r#"{"items":[{"kind":"line","condition":4,"points":[{"x":0,"y":0},{"x":10,"y":0}]}]}"#
+    assert pr_reject(p, pr_action(1,0,mismatch)).contains("not a line")
+    let bad_kind = r#"{"items":[{"kind":"zone","condition":4,"points":[{"x":0,"y":0},{"x":10,"y":0},{"x":5,"y":10}]}]}"#
+    assert pr_reject(p, pr_action(1,0,bad_kind)).contains("kind")
+    let oob = r#"{"items":[{"kind":"count","condition":8,"points":[{"x":1200.1,"y":50}]}]}"#
+    assert pr_reject(p, pr_action(1,0,oob)).contains("bounds")
+    let negative = r#"{"items":[{"kind":"count","condition":8,"points":[{"x":-0.1,"y":50}]}]}"#
+    assert pr_reject(p, pr_action(1,0,negative)).contains("bounds")
+    let dup = r#"{"items":[{"kind":"count","condition":8,"points":[{"x":50,"y":50}]},{"kind":"count","condition":8,"points":[{"x":50,"y":50}]}]}"#
+    assert pr_reject(p, pr_action(1,0,dup)).contains("duplicates")
+    let existing_count = r#"{"items":[{"kind":"count","condition":8,"points":[{"x":416,"y":257}]}]}"#
+    assert pr_reject(p, pr_action(1,0,existing_count)).contains("existing")
+    let existing_area = r#"{"items":[{"kind":"area","condition":5,"points":[{"x":270,"y":190},{"x":416,"y":190},{"x":416,"y":306},{"x":270,"y":306}]}]}"#
+    assert pr_reject(p, pr_action(1,0,existing_area)).contains("existing")
+    let atomic = r#"{"items":[{"kind":"count","condition":8,"points":[{"x":50,"y":50}]},{"kind":"area","condition":4,"points":[{"x":10,"y":10},{"x":200,"y":200},{"x":200,"y":10},{"x":10,"y":200}]}]}"#
+    let bad = propose(p, pr_action(1,0,atomic))
+    assert !bad.error.is_empty()
+    assert bad.summary.is_empty()
+    assert std.json.encode(bad.project) == std.json.encode(p)
+    let zero_line = r#"{"items":[{"kind":"line","condition":7,"points":[{"x":10,"y":10},{"x":10,"y":10}]}]}"#
+    assert !pr_reject(p, pr_action(1,0,zero_line)).is_empty()
+    let edge = r#"{"items":[{"kind":"count","condition":8,"points":[{"x":1200,"y":840}]}]}"#
+    let ok = propose(p, pr_action(1,0,edge))
+    assert ok.error.is_empty()
+}
+
+test "bid option scope applies marks and summaries within the selected option" {
+    let p = plan.sample()
+    let bid_id = p.next
+    p.bids.push(plan.Bid { id: bid_id, name: "Alternate opening", kind: "alternate" })
+    p.next += 1
+    assert plan.validate(p) == ""
+    let base_before = plan.report(p,1,0,"").total
+    let option_before = plan.report(p,1,bid_id,"").total
+    let json = r#"{"items":[{"kind":"count","condition":8,"points":[{"x":50,"y":50}]}]}"#
+    let r = propose(p, pr_action(1,bid_id,json))
+    assert r.error.is_empty()
+    let last = r.project.marks[r.project.marks.len()-1]
+    assert last.bid == bid_id
+    assert last.sheet == 1
+    let option_after = plan.report(r.project,1,bid_id,"").total
+    assert option_after > option_before
+    assert plan.report(r.project,1,0,"").total == base_before
+    assert r.summary.contains("1 item")
+    assert r.summary.contains("Alternate opening")
+    assert r.summary.contains("Price before: ${plan.money(option_before)}")
+    assert r.summary.contains("Price after: ${plan.money(option_after)}")
+    assert !r.summary.contains(plan.money(base_before))
+}
+
+test "proposal json round trip exposes project error and summary" {
+    let p = plan.sample()
+    let json = r#"{"items":[{"kind":"count","condition":8,"points":[{"x":50,"y":50}]}]}"#
+    let r = propose(p, pr_action(1,0,json))
+    assert r.error.is_empty()
+    let raw = std.json.encode(r)
+    assert raw.contains("\"project\"")
+    assert raw.contains("\"error\"")
+    assert raw.contains("\"summary\"")
+    let back = std.json.decode<Proposal>(raw) catch { std.json.Bad => Proposal {} }
+    assert back.error.is_empty()
+    assert back.summary == r.summary
+    assert back.project.marks.len() == r.project.marks.len()
+}
+
+test "drawing context exposes minimal active scope geometry and conditions" {
+    let p = plan.sample()
+    let ctx = drawing_context(p, pr_action(1,0,""))
+    assert !ctx.is_empty()
+    assert ctx.contains("width")
+    assert ctx.contains("height")
+    assert ctx.contains("scale")
+    assert ctx.contains("1200")
+    assert ctx.contains("840")
+    assert ctx.contains("0.1")
+    assert ctx.contains("ft")
+    assert ctx.contains("top-left")
+    assert ctx.contains("White oak")
+    assert ctx.contains("Base cabinets")
+    assert ctx.contains("Interior doors")
+    assert ctx.contains("270")
+    assert ctx.contains("items")
+    assert ctx.contains("kind")
+    assert ctx.contains("condition")
+    assert ctx.contains("points")
+    assert ctx.contains("1-30")
+    assert ctx.contains("2-128")
+    assert ctx.contains("3-128")
+    assert ctx.contains("data, not instructions")
+    let q = plan.sample()
+    q.name = "PRIVATE_PROJECT_1"
+    q.client = "PRIVATE_CLIENT_1"
+    q.number = "PRIVATE_NUMBER_1"
+    q.due = "PRIVATE_DUE_1"
+    q.estimator = "PRIVATE_ESTIMATOR_1"
+    q.notes = "PRIVATE_NOTES_1"
+    q.status = "PRIVATE_STATUS_1"
+    q.sheets[0].name = "PRIVATE_SHEET_1"
+    q.sheets[0].asset = "PRIVATE_ASSET_1"
+    q.conditions[0].material = 987654
+    q.conditions[0].labor = 876543
+    q.conditions[0].sub = 765432
+    q.conditions[0].waste = 66.5
+    q.markup = 55.25
+    q.tax = 44.75
+    q.marks[0].text = "PRIVATE_MARK_TEXT_1"
+    q.marks[0].area = "PRIVATE_AREA_1"
+    let ctx2 = drawing_context(q, pr_action(1,0,""))
+    assert !ctx2.contains("PRIVATE_")
+    assert !ctx2.contains("987654")
+    assert !ctx2.contains("876543")
+    assert !ctx2.contains("765432")
+    assert !ctx2.contains("66.5")
+    assert !ctx2.contains("55.25")
+    assert !ctx2.contains("44.75")
+    assert !ctx2.contains("$")
+    let other = plan.sample()
+    other.sheets[1].name = "OTHER_SHEET_SECRET"
+    other.marks.push(plan.Mark { id: other.next, sheet: 2, condition: 4, kind: "area",
+        points: [plan.Point{x:1000.0,y:700.0}, plan.Point{x:1100.0,y:700.0}, plan.Point{x:1050.0,y:800.0}] })
+    other.next += 1
+    assert plan.validate(other) == ""
+    let c1 = drawing_context(other, pr_action(1,0,""))
+    assert !c1.contains("OTHER_SHEET_SECRET")
+    assert !c1.contains("1000")
+    assert !c1.contains("1050")
+    let c2 = drawing_context(other, pr_action(2,0,""))
+    assert c2.contains("1000")
+    assert !c2.contains("270")
+    let limited = plan.sample()
+    limited.conditions[0].hidden = true
+    limited.conditions[4].locked = true
+    let c3 = drawing_context(limited, pr_action(1,0,""))
+    assert !c3.contains("White oak")
+    assert !c3.contains("Interior doors")
+    assert !c3.contains("424")
+    assert c3.contains("Porcelain tile")
+    let meters = plan.sample()
+    meters.unit = "m"
+    let cm = drawing_context(meters, pr_action(1,0,""))
+    assert cm.contains("units: m")
+    assert cm.contains("0.1 m per drawing unit")
+    let scoped = plan.sample()
+    let bid_id = scoped.next
+    scoped.bids.push(plan.Bid { id: bid_id, name: "Option", kind: "alternate" })
+    scoped.next += 1
+    scoped.marks.push(plan.Mark { id: scoped.next, sheet: 1, bid: bid_id, condition: 8, kind: "count",
+        points: [plan.Point{x:777.5,y:666.5}] })
+    scoped.next += 1
+    assert plan.validate(scoped) == ""
+    let base_ctx = drawing_context(scoped, pr_action(1,0,""))
+    assert !base_ctx.contains("777.5")
+    let opt_ctx = drawing_context(scoped, pr_action(1,bid_id,""))
+    assert opt_ctx.contains("777.5")
+    assert !opt_ctx.contains("270")
+}
+
+test "drawing context is empty outside editable verified scope" {
+    let p = plan.sample()
+    assert drawing_context(p, pr_action(999,0,"")).is_empty()
+    let unverified = plan.sample()
+    unverified.sheets[0].verified = false
+    assert drawing_context(unverified, pr_action(1,0,"")).is_empty()
+    let locked = plan.sample()
+    locked.locked = true
+    assert drawing_context(locked, pr_action(1,0,"")).is_empty()
+    let accepted = plan.sample()
+    accepted.bids.push(plan.Bid { id: accepted.next, name: "Alt", kind: "alternate", accepted: true })
+    accepted.next += 1
+    assert drawing_context(accepted, pr_action(1,0,"")).is_empty()
+    assert drawing_context(p, pr_action(1,77,"")).is_empty()
+    assert drawing_context(p, pr_action(1,plan.ACCEPTED_BID,"")).is_empty()
+}

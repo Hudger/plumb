@@ -1,0 +1,177 @@
+namespace studio
+
+priv fn gesture_state() -> State {
+    State {project:plan.sample(),sheet:1}
+}
+
+priv fn tap_paper(mut s: State, x: f64, y: f64, shift: bool = false) {
+    gesture(mut s,"down",x,y,1.0,shift)
+    gesture(mut s,"up",x,y,1.0,shift)
+}
+
+priv fn apply_gesture(mut s: State) {
+    assert s.command == "apply"
+    assert !s.fields.contains("gesture") && !s.fields.contains("gesture-index")
+    assert !s.action.fields.contains("gesture")
+    assert plan.apply(mut s.project,s.action) == ""
+    s.command = ""
+}
+
+test "selection honors visible geometry, toggles and moves a group once" {
+    let s = gesture_state()
+    tap_paper(mut s,310.0,216.0)
+    assert s.selected == [16]
+    tap_paper(mut s,330.0,260.0,true)
+    assert s.selected == [16,9]
+    tap_paper(mut s,330.0,260.0,true)
+    assert s.selected == [16]
+    tap_paper(mut s,330.0,260.0,true)
+    gesture(mut s,"down",330.0,260.0,1.0,false)
+    gesture(mut s,"move",340.0,270.0,0.0,false)
+    assert s.command.is_empty() && s.project.marks[0].points[0].x == 270.0
+    gesture(mut s,"up",350.0,270.0,0.0,false)
+    apply_gesture(mut s)
+    assert s.project.marks[0].points[0].x == 290.0
+    assert s.project.marks[7].points[0].y == 226.0
+    s.project.conditions[3].hidden = true
+    tap_paper(mut s,330.0,226.0,true)
+    assert s.selected == [16]
+}
+
+test "drag marquee and vertex commit, cancellation leaves the project untouched" {
+    let s = gesture_state()
+    gesture(mut s,"down",260.0,180.0,1.0,false)
+    gesture(mut s,"up",420.0,310.0,0.0,false)
+    assert s.selected == [9,16,20]
+    tap_paper(mut s,100.0,100.0)
+    tap_paper(mut s,330.0,260.0)
+    gesture(mut s,"down",270.0,190.0,1.0,false)
+    gesture(mut s,"move",250.0,190.0,0.0,false)
+    gesture(mut s,"cancel",0.0,0.0,0.0,false)
+    gesture(mut s,"up",250.0,190.0,0.0,false)
+    assert s.command.is_empty() && s.points.is_empty()
+    gesture(mut s,"down",270.0,190.0,1.0,false)
+    gesture(mut s,"up",250.0,190.0,0.0,false)
+    apply_gesture(mut s)
+    assert s.project.marks[0].points[0].x == 250.0
+}
+
+test "pan uses already unprojected coordinates and zoom holds the pointer" {
+    let s = gesture_state()
+    choose_tool(mut s,"pan")
+    gesture(mut s,"down",300.0,200.0,1.0,false)
+    gesture(mut s,"move",310.0,204.0,0.0,false)
+    gesture(mut s,"up",305.0,202.0,0.0,false)
+    assert s.pan_x == 15.0 && s.pan_y == 6.0
+    gesture(mut s,"wheel",700.0,520.0,-1.0,false)
+    assert s.zoom > 1.0
+    assert ((100.0+s.pan_x)*s.zoom-115.0).abs() < 0.00001
+    assert ((100.0+s.pan_y)*s.zoom-106.0).abs() < 0.00001
+    choose_tool(mut s,"zoom-region")
+    tap_paper(mut s,50.0,60.0)
+    tap_paper(mut s,350.0,260.0)
+    assert s.pan_x == 400.0 && s.pan_y == 260.0 && s.zoom > 3.7
+}
+
+test "scale preserves raw coordinates and annotations hand off the draft" {
+    let s = gesture_state()
+    choose_tool(mut s,"scale")
+    tap_paper(mut s,10.25,20.75)
+    tap_paper(mut s,13.25,24.75)
+    assert s.panel == "scale" && plan.distance(s.points[0],s.points[1]) == 5.0
+    s.panel = ""
+    choose_tool(mut s,"callout")
+    tap_paper(mut s,130.0,100.0)
+    tap_paper(mut s,180.0,180.0)
+    assert s.panel == "annotation" && s.tool == "callout" && s.points.len() == 2
+}
+
+test "shift constrains a line and double click omits the duplicate endpoint" {
+    let s = gesture_state()
+    choose_tool(mut s,"line")
+    tap_paper(mut s,100.0,100.0)
+    tap_paper(mut s,140.0,130.0,true)
+    gesture(mut s,"down",140.0,130.0,2.0,false)
+    assert s.action.points.len() == 2
+    assert (s.action.points[1].x-s.action.points[1].y).abs() < 0.00001
+    apply_gesture(mut s)
+    assert s.project.marks[s.project.marks.len()-1].condition == 7
+}
+
+test "circle, arc, count and freehand queue geometry accepted by plan" {
+    let s = gesture_state()
+    let first = s.project.marks.len()
+    choose_tool(mut s,"circle")
+    tap_paper(mut s,200.0,200.0)
+    tap_paper(mut s,210.0,200.0)
+    apply_gesture(mut s)
+    assert s.project.marks[first].kind == "area" && s.project.marks[first].points.len() > 100
+    choose_tool(mut s,"arc")
+    tap_paper(mut s,100.0,150.0)
+    tap_paper(mut s,150.0,100.0)
+    tap_paper(mut s,200.0,150.0)
+    apply_gesture(mut s)
+    assert s.project.marks[first+1].kind == "line"
+    choose_tool(mut s,"count")
+    tap_paper(mut s,220.0,150.0)
+    apply_gesture(mut s)
+    assert s.project.marks[first+2].condition == 8
+    choose_tool(mut s,"ink")
+    gesture(mut s,"down",30.0,60.0,1.0,false)
+    gesture(mut s,"move",35.0,70.0,0.0,false)
+    gesture(mut s,"up",38.0,80.0,0.0,false)
+    apply_gesture(mut s)
+    assert s.project.marks[first+3].points.len() == 3
+}
+
+test "deskew correction follows reflection and reversed endpoints" {
+    let s = gesture_state()
+    s.project.sheets[0].mirrorY = true
+    choose_tool(mut s,"deskew")
+    tap_paper(mut s,200.0,110.0)
+    tap_paper(mut s,100.0,100.0)
+    apply_gesture(mut s)
+    assert (s.project.sheets[0].deskew-5.710593).abs() < 0.00001
+}
+
+test "split accepts a single line pick and a backout excludes the hole from selection" {
+    let s = gesture_state()
+    tap_paper(mut s,340.0,216.0)
+    choose_tool(mut s,"split")
+    tap_paper(mut s,340.0,216.0)
+    apply_gesture(mut s)
+    assert s.project.marks[7].points[1].x == 340.0
+    tap_paper(mut s,340.0,260.0)
+    choose_tool(mut s,"backout")
+    tap_paper(mut s,320.0,240.0)
+    tap_paper(mut s,380.0,240.0)
+    tap_paper(mut s,380.0,280.0)
+    tap_paper(mut s,320.0,280.0)
+    finish_shape(mut s)
+    apply_gesture(mut s)
+    assert s.project.marks[0].holes.len() == 1
+    tap_paper(mut s,340.0,260.0)
+    assert s.selected.is_empty()
+}
+
+test "attachments respect the selected host over overlapping geometry" {
+    let s = gesture_state()
+    s.project.conditions.push(plan.Condition {id:s.project.next,kind:"attachment",color:"#123456",name:"Opening"})
+    s.project.next += 1
+    tap_paper(mut s,330.0,260.0)
+    choose_tool(mut s,"attachment")
+    tap_paper(mut s,330.0,216.0)
+    apply_gesture(mut s)
+    assert s.project.marks[s.project.marks.len()-1].parent == 9
+}
+
+test "symbol and group review keep the source box without applying a change" {
+    let s = gesture_state()
+    for tool in ["symbols","group"] {
+        choose_tool(mut s,tool)
+        tap_paper(mut s,250.0,150.0)
+        tap_paper(mut s,420.0,320.0)
+        assert s.command == tool && s.points.len() == 2
+        assert s.action.op.is_empty() && s.points[0].x == 250.0
+    }
+}

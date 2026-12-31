@@ -1,0 +1,75 @@
+namespace studio
+
+enum Msg {
+    Act(str,u64)
+    Edit(str,str)
+    Pointer(str,f64,f64,f64,bool)
+}
+
+struct State {
+    project: plan.Project = plan.Project {}
+    id: str = ""
+    rev: u64 = 0
+    sheet: u64 = 0
+    condition: u64 = 0
+    bid: u64 = 0
+    tab: str = "takeoff"
+    tool: str = "select"
+    panel: str = ""
+    editing: u64 = 0
+    selected: Vec<u64> = []
+    points: Vec<plan.Point> = []
+    fields: Map<str,str> = Map.new()
+    status: str = ""
+    error: str = ""
+    dark: bool = false
+    report: plan.Report = plan.Report {}
+    chat: desk.ChatView = desk.ChatView {}
+    chat_open: bool = false
+    command: str = ""
+    argument: str = ""
+    action: plan.Action = plan.Action {op:""}
+    image: ui.ImageId = ui.ImageId.none()
+    zoom: f64 = 1.0
+    pan_x: f64 = 0.0
+    pan_y: f64 = 0.0
+    legend: bool = false
+    items: Vec<Item> = []
+    index: u64 = 0
+    preview: plan.Project = plan.Project {}
+    summary: str = ""
+    preview_rev: u64 = 0
+    mode: str = "both"
+    refresh: bool = false
+    window: u64 = 0
+    show_rail: bool = true
+    saved_path: str = ""
+    hits: Vec<Hit> = []
+    tile_cells: Vec<plan.TileCell> = []
+    db_path: str = ""
+    grant: str = ""
+    icons: Map<str,ui.ImageId> = Map.new()
+    badges: Vec<Sprite> = []
+    qa_port: str = ""
+}
+
+fn value(s: State,key: str, fallback: str = "") -> str {
+    s.fields.get(key) ?? fallback.clone()
+}
+
+fn edit(mut s: State, key: str, text: str) {
+    s.fields.insert(key.clone(),text.clone())
+}
+
+fn queue(mut s: State, a: plan.Action) {
+    s.action = a.clone()
+    s.command = "apply"
+}
+
+fn panel(mut s: State, name: str, id: u64 = 0) {
+    s.grant = ""
+    s.fields = Map.new()
+    s.panel = name.clone()
+    s.editing = id
+    s.error = ""
+}

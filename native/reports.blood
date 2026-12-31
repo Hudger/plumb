@@ -1,0 +1,741 @@
+namespace studio
+
+// Quantity summary, cost estimate and bid review for the native Blood UI.
+// Port of desk/reports.blood panes, drawn with the native kit. The host
+// owns the shell, tab bar and bid/area/group controls, recomputes
+// s.report (plan.Report) for the selected scope, and rerenders after a
+// control change. This file only draws.
+//
+// Action contract: presses send Msg.Act(op, id) with
+// "trace" (id = mark id), "condition" (id = condition id, edit rates),
+// "bid" (id = bid id, edit selected bid), and
+// "review-scope" (id 0, run the scope review). s.tab selects the pane:
+// "summary" (default), "estimate", or "review".
+
+priv fn rpt_condition(s: State, id: u64) -> plan.Condition {
+    for i in 0..s.project.conditions.len() {
+        let c = s.project.conditions.get_cloned(i) ?? plan.Condition { id: 0, name: "", kind: "", color: "" }
+        if c.id == id { return c }
+    }
+    plan.Condition { id: 0, name: "", kind: "", color: "" }
+}
+
+priv fn rpt_mark(s: State, id: u64) -> plan.Mark {
+    for i in 0..s.project.marks.len() {
+        let m = s.project.marks.get_cloned(i) ?? plan.Mark { id: 0, sheet: 0, kind: "", points: [] }
+        if m.id == id { return m }
+    }
+    plan.Mark { id: 0, sheet: 0, kind: "", points: [] }
+}
+
+priv fn rpt_sheet(s: State, id: u64) -> plan.Sheet {
+    for i in 0..s.project.sheets.len() {
+        let sh = s.project.sheets.get_cloned(i) ?? plan.Sheet { id: 0, name: "", asset: "", width: 0.0, height: 0.0 }
+        if sh.id == id { return sh }
+    }
+    plan.Sheet { id: 0, name: "", asset: "", width: 0.0, height: 0.0 }
+}
+
+priv fn rpt_bid_obj(s: State, id: u64) -> plan.Bid {
+    for i in 0..s.project.bids.len() {
+        let b = s.project.bids.get_cloned(i) ?? plan.Bid { id: 0, name: "", kind: "" }
+        if b.id == id { return b }
+    }
+    plan.Bid { id: 0, name: "", kind: "" }
+}
+
+priv fn rpt_cond_label(s: State, id: u64) -> str {
+    let c = rpt_condition(s, id)
+    if c.id == id && !c.name.is_empty() { return c.name.clone() }
+    if id == 0 { return "No condition" }
+    "Condition #${id}"
+}
+
+priv fn rpt_sheet_label(s: State, id: u64) -> str {
+    let sh = rpt_sheet(s, id)
+    if sh.id == id && !sh.name.is_empty() { return sh.name.clone() }
+    if id == 0 { return "No sheet" }
+    "Sheet #${id}"
+}
+
+priv fn rpt_scope_label(s: State) -> str {
+    if s.bid == 999999999u64 { return "Accepted & base" }
+    if s.bid == 0 { return "Base bid" }
+    let b = rpt_bid_obj(s, s.bid)
+    if b.id == s.bid && !b.name.is_empty() { return b.name.clone() }
+    "Bid #${s.bid}"
+}
+
+priv fn rpt_plural(n: u64, one: str, many: str) -> str {
+    if n == 1 { return "1 ${one}" }
+    "${n} ${many}"
+}
+
+priv fn rpt_join(parts: Vec<str>) -> str {
+    let out: str = ""
+    for i in 0..parts.len() {
+        let part = parts.get_cloned(i) ?? ""
+        if part.is_empty() { continue }
+        if !out.is_empty() { out.push(" · ") }
+        out.push(part)
+    }
+    out
+}
+
+priv fn rpt_heading(mut v: ui.View<Msg>, s: State, key: str, label: str, size: f32 = 15.0) {
+    let style = v.style(ui.Style { color: .Some(color(s, "ink")), font: ui.Font.sized(size, ui.FACE_SEMIBOLD) })
+    v.text_box(key, label, .Fill, .Hug, style)
+}
+
+priv fn rpt_small(mut v: ui.View<Msg>, s: State, key: str, label: str, role: str = "muted") {
+    let style = v.style(ui.Style { color: .Some(color(s, role)), font: ui.Font.sized(12.0, ui.FACE_USER) })
+    v.text_box(key, label, .Fill, .Hug, style)
+}
+
+priv fn rpt_amount(mut v: ui.View<Msg>, s: State, key: str, label: str, strong: bool = false, size: f32 = 13.0) {
+    let face = if strong { ui.FACE_SEMIBOLD } else { ui.FACE_USER }
+    let font = ui.Font { tabular_digits: true, ..ui.Font.aligned(size, face, ui.TextAlign.Right) }
+    let style = v.style(ui.Style { color: .Some(color(s, "ink")), font })
+    v.text_box(key, label, .Fill, .Hug, style)
+}
+
+priv fn rpt_hexval(b: u8) -> u32 {
+    if b >= 48u8 && b <= 57u8 { return (b - 48u8).to_u32() }
+    if b >= 65u8 && b <= 70u8 { return (b - 55u8).to_u32() }
+    if b >= 97u8 && b <= 102u8 { return (b - 87u8).to_u32() }
+    255u32
+}
+
+priv fn rpt_swatch_color(s: State, raw: str) -> ui.Color {
+    if raw.starts_with("#") {
+        if raw.len() == 7 {
+            let r = rpt_hexval(raw.byte(1)) * 16u32 + rpt_hexval(raw.byte(2))
+            let g = rpt_hexval(raw.byte(3)) * 16u32 + rpt_hexval(raw.byte(4))
+            let b = rpt_hexval(raw.byte(5)) * 16u32 + rpt_hexval(raw.byte(6))
+            if r < 256u32 && g < 256u32 && b < 256u32 {
+                return ui.Color.from_rgb(r * 65536u32 + g * 256u32 + b, 1.0)
+            }
+        } else if raw.len() == 4 {
+            let r = rpt_hexval(raw.byte(1))
+            let g = rpt_hexval(raw.byte(2))
+            let b = rpt_hexval(raw.byte(3))
+            if r < 16u32 && g < 16u32 && b < 16u32 {
+                return ui.Color.from_rgb((r * 17u32) * 65536u32 + (g * 17u32) * 256u32 + b * 17u32, 1.0)
+            }
+        }
+        return color(s, "soft")
+    }
+    match raw {
+        "violet" | "purple" => color(s, "accent"),
+        "red" => color(s, "red"),
+        "green" => color(s, "green"),
+        "amber" | "orange" => color(s, "amber"),
+        "blue" => color(s, "blue"),
+        "rose" => color(s, "rose"),
+        _ => color(s, "soft"),
+    }
+}
+
+fn rpt_swatch(mut v: ui.View<Msg>, s: State, key: str, cond_id: u64) {
+    let c = rpt_condition(s, cond_id)
+    let style = v.style(ui.Style { bg: .Some(rpt_swatch_color(s, c.color)), radius: 3.0 })
+    v.rect(key, ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 10.0 }, style })
+}
+
+priv fn rpt_first_unit(r: plan.Report, cond: u64) -> str {
+    for i in 0..r.readings.len() {
+        let rd = r.readings.get_cloned(i) ?? plan.Reading { mark: 0, condition: 0 }
+        if rd.condition == cond && !rd.unit.is_empty() { return rd.unit.clone() }
+    }
+    ""
+}
+
+priv fn rpt_qty_text(line: plan.Line, r: plan.Report) -> str {
+    let unit = if !line.unit.is_empty() { line.unit.clone() } else { rpt_first_unit(r, line.condition) }
+    if unit.is_empty() { return plan.number(line.qty) }
+    "${plan.number(line.qty)} ${unit}"
+}
+
+priv fn rpt_no_rate(s: State, line: plan.Line) -> bool {
+    let c = rpt_condition(s, line.condition)
+    c.id == line.condition && c.material == 0 && c.labor == 0 && c.sub == 0 && (!line.marks.is_empty() || line.qty != 0.0)
+}
+
+priv fn rpt_total_row(mut v: ui.View<Msg>, s: State, key: str, label: str, amount: str, strong: bool = false, big: bool = false) {
+    v.row(key, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        let size = if big { 20.0 } else { 13.0 }
+        let st = v.style(ui.Style {
+            color: .Some(color(s, if big { "ink" } else { "muted" }))
+            font: ui.Font.sized(size, if strong || big { ui.FACE_SEMIBOLD } else { ui.FACE_USER })
+        })
+        v.text_box("$key-label", label, .Fill, .Hug, st)
+        v.col("amt", ui.Box { w: .Fixed { pt: 180.0 }, gap: 0.0 }) { mut v =>
+            rpt_amount(mut v, s, "$key-amt", amount, strong, size)
+        }
+    }
+}
+
+priv fn rpt_totals(mut v: ui.View<Msg>, s: State) {
+    let r = s.report.clone()
+    v.col("totals", ui.Box { gap: 6.0 }) { mut v =>
+        divider(mut v, s, "totals-rule")
+        rpt_total_row(mut v, s, "subtotal", "Subtotal", plan.money(r.subtotal))
+        rpt_total_row(mut v, s, "markup", "Markup (${plan.number(s.project.markup)}%)", plan.money(r.markup))
+        rpt_total_row(mut v, s, "tax", "Tax (${plan.number(s.project.tax)}%)", plan.money(r.tax))
+        rpt_total_row(mut v, s, "total", "Total", plan.money(r.total), true, true)
+    }
+}
+
+priv fn rpt_header(mut v: ui.View<Msg>, s: State) {
+    let tab = if s.tab == "estimate" { "estimate" } else if s.tab == "review" { "review" } else { "summary" }
+    let eyebrow = if tab == "estimate" {
+        "COST ESTIMATE"
+    } else if tab == "review" {
+        "BID REVIEW"
+    } else {
+        "QUANTITY SUMMARY"
+    }
+    let title = if s.project.name.is_empty() { "Untitled project" } else { s.project.name.clone() }
+    v.col("report-head", ui.Box { gap: 6.0 }) { mut v =>
+        let st = v.style(ui.Style { color: .Some(color(s, "accentText")), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD) })
+        v.text_box("eyebrow", eyebrow, .Fill, .Hug, st)
+        v.row("title-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.col("title-cell", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+                rpt_heading(mut v, s, "title", title.clone(), 22.0)
+            }
+            if s.project.locked {
+                let lst = v.style(ui.Style { color: .Some(color(s, "red")), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
+                v.text_box("locked", "Locked", .Hug, .Hug, lst)
+            }
+        }
+        let parts: Vec<str> = []
+        if !s.project.client.is_empty() { parts.push(s.project.client.clone()) }
+        if !s.project.number.is_empty() { parts.push("Job ${s.project.number}") }
+        if !s.project.due.is_empty() { parts.push("Due ${s.project.due}") }
+        if !s.project.estimator.is_empty() { parts.push(s.project.estimator.clone()) }
+        if !s.project.status.is_empty() { parts.push(s.project.status.clone()) }
+        let meta = rpt_join(parts)
+        if !meta.is_empty() {
+            rpt_small(mut v, s, "project-meta", meta, "muted")
+        }
+        let scope = "${rpt_scope_label(s)} · ${rpt_plural(s.report.lines.len(), "priced line", "priced lines")} · ${rpt_plural(s.report.readings.len(), "reading", "readings")}"
+        v.row("scope-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.col("scope-cell", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+                rpt_small(mut v, s, "scope-text", scope.clone(), "muted")
+            }
+            if s.bid != 0 && s.bid != 999999999u64 && rpt_bid_obj(s, s.bid).id == s.bid {
+                button(mut v, s, "bid-edit", "Edit bid", "bid", s.bid)
+            }
+        }
+    }
+}
+
+priv fn rpt_reading_row(mut v: ui.View<Msg>, s: State, j: u64, rd: plan.Reading) {
+    let m = rpt_mark(s, rd.mark)
+    let found = m.id == rd.mark
+    let meta_parts: Vec<str> = []
+    if found {
+        meta_parts.push(rpt_sheet_label(s, m.sheet))
+        if m.area.is_empty() { meta_parts.push("No area") } else { meta_parts.push(m.area.clone()) }
+        if !m.kind.is_empty() { meta_parts.push(m.kind.clone()) }
+    } else {
+        meta_parts.push("Reading has no mark in this project")
+    }
+    let unit = if !rd.unit.is_empty() { rd.unit.clone() } else { "" }
+    let qty = if unit.is_empty() { plan.number(rd.qty) } else { "${plan.number(rd.qty)} ${unit}" }
+    v.row("reading-${j}", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.spacer("indent", .Fixed { pt: 18.0 }, .Hug)
+        v.col("reading-main", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+            let st = v.style(ui.Style { color: .Some(color(s, "ink")), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
+            v.text_box("reading-title", "Mark #${rd.mark}", .Fill, .Hug, st)
+            rpt_small(mut v, s, "reading-meta", rpt_join(meta_parts.clone()), "muted")
+            if !rd.warning.is_empty() {
+                rpt_small(mut v, s, "reading-warning", rd.warning.clone(), "red")
+            }
+        }
+        v.col("reading-qty", ui.Box { w: .Fixed { pt: 130.0 }, gap: 0.0 }) { mut v =>
+            rpt_amount(mut v, s, "reading-qty-amt", qty.clone())
+        }
+        button(mut v, s, "trace-${j}", "Trace", "trace", rd.mark)
+    }
+}
+
+priv fn rpt_line_block(mut v: ui.View<Msg>, s: State, i: u64, line: plan.Line) {
+    let r = s.report.clone()
+    let c = rpt_condition(s, line.condition)
+    let found = c.id == line.condition
+    let name = rpt_cond_label(s, line.condition)
+    let meta_parts: Vec<str> = []
+    if found && !c.code.is_empty() { meta_parts.push(c.code.clone()) }
+    if found && !c.kind.is_empty() { meta_parts.push(c.kind.clone()) }
+    if found && !c.layer.is_empty() { meta_parts.push(c.layer.clone()) }
+    if found && !c.basis.is_empty() && c.basis != "primary" { meta_parts.push("Basis ${c.basis}") }
+    if line.order > 0.0 && line.order != line.qty { meta_parts.push("Order ${plan.number(line.order)}") }
+    let matched: u64 = 0
+    v.col_ix(i, ui.Box { gap: 6.0 }) { mut v =>
+        v.row("line-head-${i}", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            rpt_swatch(mut v, s, "swatch", line.condition)
+            v.col("line-main", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                let st = v.style(ui.Style { color: .Some(color(s, "ink")), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) })
+                v.text_box("line-name", name.clone(), .Fill, .Hug, st)
+                let meta = rpt_join(meta_parts.clone())
+                if !meta.is_empty() {
+                    rpt_small(mut v, s, "line-meta", meta, "muted")
+                }
+                if !line.marks.is_empty() {
+                    rpt_small(mut v, s, "line-marks", rpt_plural(line.marks.len(), "mark", "marks"), "muted")
+                }
+            }
+            v.col("line-qty", ui.Box { w: .Fixed { pt: 160.0 }, gap: 0.0 }) { mut v =>
+                rpt_amount(mut v, s, "line-qty-amt", rpt_qty_text(line.clone(), r.clone()), true, 14.0)
+            }
+        }
+        if rpt_no_rate(s, line) {
+            rpt_small(mut v, s, "line-flag-${i}", "No rate set for this condition.", "red")
+        }
+        for j in 0..r.readings.len() {
+            let rd = r.readings.get_cloned(j) ?? plan.Reading { mark: 0, condition: 0 }
+            if rd.condition != line.condition { continue }
+            matched += 1
+            rpt_reading_row(mut v, s, j, rd)
+        }
+        if matched == 0 && !line.marks.is_empty() {
+            let ids: Vec<str> = []
+            for k in 0..line.marks.len() {
+                ids.push("${line.marks.get_cloned(k) ?? 0u64}")
+            }
+            let joined: str = ""
+            for k in 0..ids.len() {
+                if k > 0 { joined.push(" · ") }
+                joined.push(ids.get_cloned(k) ?? "")
+            }
+            rpt_small(mut v, s, "line-orphan-marks-${i}", "Marks ${joined} have no reading in this report.", "muted")
+        }
+        divider(mut v, s, "line-rule-${i}")
+    }
+}
+
+priv fn rpt_orphan_readings(s: State) -> u64 {
+    let r = s.report.clone()
+    let n: u64 = 0
+    for i in 0..r.readings.len() {
+        let rd = r.readings.get_cloned(i) ?? plan.Reading { mark: 0, condition: 0 }
+        let lined: u64 = 0
+        for j in 0..r.lines.len() {
+            let line = r.lines.get_cloned(j) ?? plan.Line { condition: 0 }
+            if line.condition == rd.condition { lined += 1 }
+        }
+        if lined == 0 { n += 1 }
+    }
+    n
+}
+
+priv fn rpt_summary(mut v: ui.View<Msg>, s: State) {
+    let r = s.report.clone()
+    v.col("summary", ui.Box { gap: 12.0 }) { mut v =>
+        if r.lines.is_empty() {
+            rpt_heading(mut v, s, "summary-empty-title", "No takeoff lines yet", 16.0)
+            rpt_small(mut v, s, "summary-empty-body", "Lines appear after marks are traced on a sheet and priced by condition.", "muted")
+            if !r.readings.is_empty() {
+                rpt_small(mut v, s, "summary-empty-note", "${rpt_plural(r.readings.len(), "reading", "readings")} exist without a priced line. See Review.", "muted")
+            }
+        } else {
+            for i in 0..r.lines.len() {
+                let line = r.lines.get_cloned(i) ?? plan.Line { condition: 0 }
+                rpt_line_block(mut v, s, i, line)
+            }
+            let orphans = rpt_orphan_readings(s)
+            if orphans > 0 {
+                rpt_small(mut v, s, "summary-orphans", "${rpt_plural(orphans, "reading", "readings")} in this scope have no priced line.", "amber")
+            }
+            rpt_totals(mut v, s)
+        }
+    }
+}
+
+priv fn rpt_est_tracks() -> Vec<ui.GridTrack> {
+    let tracks: Vec<ui.GridTrack> = []
+    tracks.push(ui.GridTrack.fr(1.0))
+    tracks.push(ui.GridTrack.fixed(104.0))
+    tracks.push(ui.GridTrack.fixed(64.0))
+    tracks.push(ui.GridTrack.fixed(104.0))
+    tracks.push(ui.GridTrack.fixed(104.0))
+    tracks.push(ui.GridTrack.fixed(104.0))
+    tracks.push(ui.GridTrack.fixed(116.0))
+    tracks.push(ui.GridTrack.fixed(80.0))
+    tracks
+}
+
+priv fn rpt_est_head(mut v: ui.View<Msg>, s: State) {
+    v.grid("est-head", ui.Box { gap: 8.0 }, rpt_est_tracks()) { mut v =>
+        let st = v.style(ui.Style { color: .Some(color(s, "muted")), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD) })
+        v.text_box("h-condition", "Condition", .Fill, .Hug, st)
+        let num = v.style(ui.Style {
+            color: .Some(color(s, "muted")), font: ui.Font.aligned(11.0, ui.FACE_SEMIBOLD, ui.TextAlign.Right)
+        })
+        v.text_box("h-qty", "Qty", .Fill, .Hug, num)
+        v.text_box("h-waste", "Waste", .Fill, .Hug, num)
+        v.text_box("h-material", "Material", .Fill, .Hug, num)
+        v.text_box("h-labor", "Labor", .Fill, .Hug, num)
+        v.text_box("h-sub", "Sub", .Fill, .Hug, num)
+        v.text_box("h-total", "Total", .Fill, .Hug, num)
+        v.text_box("h-action", "", .Fill, .Hug, num)
+    }
+}
+
+priv fn rpt_estimate(mut v: ui.View<Msg>, s: State) {
+    let r = s.report.clone()
+    v.col("estimate", ui.Box { gap: 12.0 }) { mut v =>
+        if r.lines.is_empty() {
+            rpt_heading(mut v, s, "estimate-empty-title", "Nothing to price yet", 16.0)
+            rpt_small(mut v, s, "estimate-empty-body", "Add traced marks and condition rates, then the priced lines will appear here.", "muted")
+        } else {
+            let mat_sum: i64 = 0
+            let lab_sum: i64 = 0
+            let sub_sum: i64 = 0
+            let tot_sum: i64 = 0
+            for i in 0..r.lines.len() {
+                let line = r.lines.get_cloned(i) ?? plan.Line { condition: 0 }
+                mat_sum += line.material
+                lab_sum += line.labor
+                sub_sum += line.sub
+                tot_sum += line.total
+            }
+            v.scroll("estimate-scroll", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                v.col("estimate-table", ui.Box { gap: 8.0 }) { mut v =>
+                    rpt_est_head(mut v, s)
+                    divider(mut v, s, "est-head-rule")
+                    for i in 0..r.lines.len() {
+                        let line = r.lines.get_cloned(i) ?? plan.Line { condition: 0 }
+                        let c = rpt_condition(s, line.condition)
+                        let found = c.id == line.condition
+                        let name = rpt_cond_label(s, line.condition)
+                        let meta_parts: Vec<str> = []
+                        if found && !c.code.is_empty() { meta_parts.push(c.code.clone()) }
+                        if found && !c.kind.is_empty() { meta_parts.push(c.kind.clone()) }
+                        if found && !c.layer.is_empty() { meta_parts.push(c.layer.clone()) }
+                        if found && !c.basis.is_empty() && c.basis != "primary" { meta_parts.push("Basis ${c.basis}") }
+                        let waste = if found { "${plan.number(c.waste)}%" } else { "—" }
+                        let unit = if !line.unit.is_empty() { line.unit.clone() } else { rpt_first_unit(r, line.condition) }
+                        let qty = if unit.is_empty() { plan.number(line.qty) } else { "${plan.number(line.qty)} ${unit}" }
+                        v.grid("est-row-${i}", ui.Box { gap: 8.0, align: .Center }, rpt_est_tracks()) { mut v =>
+                            v.col("cell-condition", ui.Box { gap: 1.0 }) { mut v =>
+                                let st = v.style(ui.Style { color: .Some(color(s, "ink")), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
+                                v.text_box("name", name.clone(), .Fill, .Hug, st)
+                                let meta = rpt_join(meta_parts.clone())
+                                if !meta.is_empty() {
+                                    rpt_small(mut v, s, "meta", meta, "muted")
+                                }
+                                if rpt_no_rate(s, line) {
+                                    rpt_small(mut v, s, "no-rate", "No rate", "red")
+                                }
+                            }
+                            v.col("cell-qty", ui.Box { gap: 1.0 }) { mut v =>
+                                rpt_amount(mut v, s, "qty", qty.clone())
+                                if line.order > 0.0 && line.order != line.qty {
+                                    rpt_small(mut v, s, "order", "Order ${plan.number(line.order)}", "muted")
+                                }
+                            }
+                            rpt_amount(mut v, s, "waste", waste.clone())
+                            rpt_amount(mut v, s, "material", plan.money(line.material))
+                            rpt_amount(mut v, s, "labor", plan.money(line.labor))
+                            rpt_amount(mut v, s, "sub", plan.money(line.sub))
+                            rpt_amount(mut v, s, "total", plan.money(line.total), true)
+                            button(mut v, s, "condition-${line.condition}", "Rates", "condition", line.condition)
+                        }
+                    }
+                    divider(mut v, s, "est-foot-rule")
+                    v.grid("est-foot", ui.Box { gap: 8.0, align: .Center }, rpt_est_tracks()) { mut v =>
+                        let st = v.style(ui.Style { color: .Some(color(s, "muted")), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
+                        v.text_box("foot-label", "Lines subtotal", .Fill, .Hug, st)
+                        rpt_amount(mut v, s, "foot-qty", "")
+                        rpt_amount(mut v, s, "foot-waste", "")
+                        rpt_amount(mut v, s, "foot-material", plan.money(mat_sum), true)
+                        rpt_amount(mut v, s, "foot-labor", plan.money(lab_sum), true)
+                        rpt_amount(mut v, s, "foot-sub", plan.money(sub_sum), true)
+                        rpt_amount(mut v, s, "foot-total", plan.money(tot_sum), true)
+                        v.spacer("foot-sp", .Fill, .Hug)
+                    }
+                }
+            }
+            if mat_sum + lab_sum + sub_sum != r.subtotal {
+                rpt_small(mut v, s, "estimate-mismatch", "Line columns total ${plan.money(mat_sum + lab_sum + sub_sum)}; the report subtotal is ${plan.money(r.subtotal)}. Re-run the report for this scope.", "red")
+            }
+            rpt_totals(mut v, s)
+        }
+    }
+}
+
+priv fn rpt_missing_count(s: State) -> u64 {
+    let r = s.report.clone()
+    let n: u64 = 0
+    for i in 0..r.lines.len() {
+        let line = r.lines.get_cloned(i) ?? plan.Line { condition: 0 }
+        if rpt_no_rate(s, line) { n += 1 }
+    }
+    n
+}
+
+priv fn rpt_unverified_count(s: State) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.project.sheets.len() {
+        let sh = s.project.sheets.get_cloned(i) ?? plan.Sheet { id: 0, name: "", asset: "", width: 0.0, height: 0.0 }
+        if !sh.verified || sh.scale <= 0.0 { n += 1 }
+    }
+    n
+}
+
+priv fn rpt_mark_unmatched(s: State, m: plan.Mark) -> bool {
+    let cond_ok = m.condition != 0 && rpt_condition(s, m.condition).id == m.condition
+    let sheet_ok = m.sheet != 0 && rpt_sheet(s, m.sheet).id == m.sheet
+    !(cond_ok && sheet_ok)
+}
+
+priv fn rpt_unmatched_count(s: State) -> u64 {
+    let r = s.report.clone()
+    let n: u64 = 0
+    for i in 0..s.project.marks.len() {
+        let m = s.project.marks.get_cloned(i) ?? plan.Mark { id: 0, sheet: 0, kind: "", points: [] }
+        if rpt_mark_unmatched(s, m) { n += 1 }
+    }
+    for i in 0..r.readings.len() {
+        let rd = r.readings.get_cloned(i) ?? plan.Reading { mark: 0, condition: 0 }
+        if rpt_mark(s, rd.mark).id != rd.mark { n += 1 }
+    }
+    for i in 0..r.lines.len() {
+        let line = r.lines.get_cloned(i) ?? plan.Line { condition: 0 }
+        let c = rpt_condition(s, line.condition)
+        if c.id == line.condition && c.hidden { n += 1 }
+    }
+    n
+}
+
+priv fn rpt_section_head(mut v: ui.View<Msg>, s: State, key: str, title: str, count_text: str) {
+    v.row("head-$key", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.col("cell", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+            rpt_heading(mut v, s, "title", title, 14.0)
+        }
+        let st = v.style(ui.Style { color: .Some(color(s, "muted")), font: ui.Font.sized(12.0, ui.FACE_USER) })
+        v.text_box("count", count_text, .Hug, .Hug, st)
+    }
+}
+
+priv fn rpt_review_row(mut v: ui.View<Msg>, s: State, key: str, title: str, meta: str, move action: Msg, action_label: str) {
+    v.row("row-$key", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.col("main", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+            let st = v.style(ui.Style { color: .Some(color(s, "ink")), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
+            v.text_box("title", title, .Fill, .Hug, st)
+            if !meta.is_empty() {
+                rpt_small(mut v, s, "meta", meta, "muted")
+            }
+        }
+        if !action_label.is_empty() {
+            let ast = v.style(ui.Style {
+                color: .Some(color(s, "ink")), radius: 7.0, focus_for: v.scope_id().child("act")
+                font: ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, ui.TextAlign.Center), pad: ui.Insets.xy(10.0, 5.0)
+            })
+            v.button_box("act", action_label, .Hug, .Fixed { pt: 32.0 }, ast, move action)
+        }
+    }
+}
+
+priv fn rpt_review(mut v: ui.View<Msg>, s: State) {
+    let r = s.report.clone()
+    let missing = rpt_missing_count(s)
+    let unverified = rpt_unverified_count(s)
+    let unmatched = rpt_unmatched_count(s)
+    let issue_count = r.issues.len()
+    let total_items = issue_count + missing + unverified + unmatched
+    v.col("review", ui.Box { gap: 14.0 }) { mut v =>
+        let banner = v.style(ui.Style {
+            bg: .Some(color(s, "soft")), radius: 12.0, border_w: 1.0, border: .Some(color(s, "line"))
+            pad: ui.Insets.all(12.0)
+        })
+        v.col("review-status", ui.Box { gap: 4.0, style: banner }) { mut v =>
+            if total_items == 0 && !r.lines.is_empty() {
+                let st = v.style(ui.Style { color: .Some(color(s, "green")), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) })
+                v.text_box("status-title", "Ready to price", .Fill, .Hug, st)
+                rpt_small(mut v, s, "status-body", "No preflight items in this scope.", "muted")
+            } else if total_items == 0 {
+                rpt_heading(mut v, s, "status-title", "Nothing to check yet", 14.0)
+                rpt_small(mut v, s, "status-body", "There are no priced lines in this scope.", "muted")
+            } else {
+                let st = v.style(ui.Style { color: .Some(color(s, "amber")), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) })
+                v.text_box("status-title", "Needs attention before pricing", .Fill, .Hug, st)
+                rpt_small(mut v, s, "status-body", "${rpt_plural(issue_count, "issue", "issues")} · ${rpt_plural(missing, "missing rate", "missing rates")} · ${rpt_plural(unverified, "unverified sheet", "unverified sheets")} · ${rpt_plural(unmatched, "unmatched item", "unmatched items")}", "muted")
+            }
+        }
+        v.col("sec-issues", ui.Box { gap: 6.0 }) { mut v =>
+            rpt_section_head(mut v, s, "issues", "Report issues", rpt_plural(issue_count, "issue", "issues"))
+            if issue_count == 0 {
+                rpt_small(mut v, s, "issues-clear", "Clear — nothing flagged.", "muted")
+            } else {
+                let shown: u64 = 0
+                for i in 0..issue_count {
+                    if shown >= 50 { break }
+                    let issue = r.issues.get_cloned(i) ?? ""
+                    rpt_small(mut v, s, "issue-${i}", issue, "ink")
+                    shown += 1
+                }
+                if issue_count > shown {
+                    rpt_small(mut v, s, "issues-more", "And ${issue_count - shown} more.", "muted")
+                }
+            }
+        }
+        divider(mut v, s, "rev-rule-1")
+        v.col("sec-missing", ui.Box { gap: 6.0 }) { mut v =>
+            rpt_section_head(mut v, s, "missing", "Missing rates", rpt_plural(missing, "line", "lines"))
+            if missing == 0 {
+                rpt_small(mut v, s, "missing-clear", "Clear — every priced line has a rate.", "muted")
+            } else {
+                for i in 0..r.lines.len() {
+                    let line = r.lines.get_cloned(i) ?? plan.Line { condition: 0 }
+                    if !rpt_no_rate(s, line) { continue }
+                    let c = rpt_condition(s, line.condition)
+                    let parts: Vec<str> = []
+                    if c.material == 0 { parts.push("material rate") }
+                    if c.labor == 0 { parts.push("labor rate") }
+                    if c.sub == 0 { parts.push("subcontractor rate") }
+                    let name = rpt_cond_label(s, line.condition)
+                    let unit = if !line.unit.is_empty() { line.unit.clone() } else { rpt_first_unit(r, line.condition) }
+                    let qty = if unit.is_empty() { "${name} · ${plan.number(line.qty)}" } else { "${name} · ${plan.number(line.qty)} ${unit}" }
+                    rpt_review_row(mut v, s, "missing-${line.condition}", qty, "${rpt_join(parts)} not set", .Act("condition", line.condition), "Set rates")
+                }
+            }
+        }
+        divider(mut v, s, "rev-rule-2")
+        v.col("sec-unverified", ui.Box { gap: 6.0 }) { mut v =>
+            rpt_section_head(mut v, s, "unverified", "Unverified scale", rpt_plural(unverified, "sheet", "sheets"))
+            if unverified == 0 {
+                rpt_small(mut v, s, "unverified-clear", "Clear — every sheet scale is verified.", "muted")
+            } else {
+                for i in 0..s.project.sheets.len() {
+                    let sh = s.project.sheets.get_cloned(i) ?? plan.Sheet { id: 0, name: "", asset: "", width: 0.0, height: 0.0 }
+                    if sh.verified && sh.scale > 0.0 { continue }
+                    let parts: Vec<str> = []
+                    if !sh.verified { parts.push("Scale not verified") }
+                    if sh.scale <= 0.0 { parts.push("No scale set") } else { parts.push("Scale ${plan.number(sh.scale)}") }
+                    if sh.ppi <= 0.0 { parts.push("Resolution unknown") } else { parts.push("Resolution ${plan.number(sh.ppi)} ppi") }
+                    let dims = "${plan.number(sh.width)} × ${plan.number(sh.height)} ${s.project.unit}"
+                    rpt_review_row(mut v, s, "sheet-${sh.id}", rpt_sheet_label(s, sh.id), "${dims} · ${rpt_join(parts)}", .Act("", 0u64), "")
+                }
+            }
+        }
+        divider(mut v, s, "rev-rule-3")
+        v.col("sec-unmatched", ui.Box { gap: 6.0 }) { mut v =>
+            rpt_section_head(mut v, s, "unmatched", "Unmatched scope", rpt_plural(unmatched, "item", "items"))
+            if unmatched == 0 {
+                rpt_small(mut v, s, "unmatched-clear", "Clear — every mark matches a condition and a sheet.", "muted")
+            } else {
+                let shown: u64 = 0
+                for i in 0..s.project.marks.len() {
+                    if shown >= 50 { break }
+                    let m = s.project.marks.get_cloned(i) ?? plan.Mark { id: 0, sheet: 0, kind: "", points: [] }
+                    if !rpt_mark_unmatched(s, m) { continue }
+                    let parts: Vec<str> = []
+                    let cond_ok = m.condition != 0 && rpt_condition(s, m.condition).id == m.condition
+                    let sheet_ok = m.sheet != 0 && rpt_sheet(s, m.sheet).id == m.sheet
+                    if !cond_ok {
+                        if m.condition == 0 { parts.push("No condition assigned") } else { parts.push("Condition not found") }
+                    }
+                    if !sheet_ok {
+                        if m.sheet == 0 { parts.push("No sheet assigned") } else { parts.push("Sheet not found") }
+                    }
+                    let area_text = if m.area.is_empty() { "No area" } else { m.area.clone() }
+                    let kind_text = if m.kind.is_empty() { "" } else { " · ${m.kind}" }
+                    let title = "Mark #${m.id} · ${rpt_sheet_label(s, m.sheet)} · ${area_text}${kind_text}"
+                    rpt_review_row(mut v, s, "unmatched-${m.id}", title, rpt_join(parts), .Act("trace", m.id), "Trace")
+                    shown += 1
+                }
+                for i in 0..r.readings.len() {
+                    if shown >= 50 { break }
+                    let rd = r.readings.get_cloned(i) ?? plan.Reading { mark: 0, condition: 0 }
+                    if rpt_mark(s, rd.mark).id == rd.mark { continue }
+                    rpt_review_row(mut v, s, "orphan-${rd.mark}", "Mark #${rd.mark}", "${rpt_cond_label(s, rd.condition)} · Reading has no mark in this project", .Act("trace", rd.mark), "Trace")
+                    shown += 1
+                }
+                for i in 0..r.lines.len() {
+                    if shown >= 50 { break }
+                    let line = r.lines.get_cloned(i) ?? plan.Line { condition: 0 }
+                    let c = rpt_condition(s, line.condition)
+                    if c.id == line.condition && c.hidden {
+                        rpt_review_row(mut v, s, "hidden-${line.condition}", rpt_cond_label(s, line.condition), "Hidden condition is still priced in this report", .Act("condition", line.condition), "Rates")
+                        shown += 1
+                    }
+                }
+                if unmatched > shown {
+                    rpt_small(mut v, s, "unmatched-more", "And ${unmatched - shown} more. Fix the first items, then rerun.", "muted")
+                }
+            }
+        }
+        divider(mut v, s, "rev-rule-4")
+        v.col("sec-scope", ui.Box { gap: 6.0 }) { mut v =>
+            let no_area: u64 = 0
+            let alt_unaccepted: u64 = 0
+            for i in 0..s.project.marks.len() {
+                let m = s.project.marks.get_cloned(i) ?? plan.Mark { id: 0, sheet: 0, kind: "", points: [] }
+                if m.area.is_empty() { no_area += 1 }
+                if m.bid != 0 {
+                    let b = rpt_bid_obj(s, m.bid)
+                    if !(b.id == m.bid && b.accepted) { alt_unaccepted += 1 }
+                }
+            }
+            let cand_total = no_area + alt_unaccepted
+            rpt_section_head(mut v, s, "scope", "Scope review", rpt_plural(cand_total, "candidate", "candidates"))
+            rpt_small(mut v, s, "scope-lead", "Check alternate-bid and unassigned marks against the current bid scope before pricing. A suggestion is never approval to change scope.", "muted")
+            v.row("scope-run", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.col("scope-counts", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+                    rpt_small(mut v, s, "scope-counts-text", "${rpt_plural(no_area, "mark has", "marks have")} no area · ${rpt_plural(alt_unaccepted, "mark is", "marks are")} on a bid that is not accepted", "muted")
+                }
+                button(mut v, s, "review-scope", "Run scope review", "review-scope", 0, "primary")
+            }
+            if cand_total == 0 {
+                rpt_small(mut v, s, "scope-clear", "Clear — no candidates in this project.", "muted")
+            } else {
+                let shown_no_area: u64 = 0
+                for i in 0..s.project.marks.len() {
+                    if shown_no_area >= 5 { break }
+                    let m = s.project.marks.get_cloned(i) ?? plan.Mark { id: 0, sheet: 0, kind: "", points: [] }
+                    if !m.area.is_empty() { continue }
+                    rpt_review_row(mut v, s, "noarea-${m.id}", "Mark #${m.id}", "${rpt_sheet_label(s, m.sheet)} · ${rpt_cond_label(s, m.condition)} · No area assigned", .Act("trace", m.id), "Trace")
+                    shown_no_area += 1
+                }
+                let shown_alt: u64 = 0
+                for i in 0..s.project.marks.len() {
+                    if shown_alt >= 5 { break }
+                    let m = s.project.marks.get_cloned(i) ?? plan.Mark { id: 0, sheet: 0, kind: "", points: [] }
+                    if m.bid == 0 { continue }
+                    let b = rpt_bid_obj(s, m.bid)
+                    if b.id == m.bid && b.accepted { continue }
+                    let area_text = if m.area.is_empty() { "No area" } else { m.area.clone() }
+                    let bid_text = if b.id == m.bid && !b.name.is_empty() { b.name.clone() } else { "Bid #${m.bid}" }
+                    rpt_review_row(mut v, s, "altbid-${m.id}", "Mark #${m.id}", "${bid_text} · ${area_text} · Bid is not accepted", .Act("trace", m.id), "Trace")
+                    shown_alt += 1
+                }
+            }
+        }
+    }
+}
+
+/// Draw the report pane for s.tab (summary, estimate, review) filling the
+/// center. s.report must be precomputed for the selected bid scope.
+pub fn draw_report(mut v: ui.View<Msg>, s: State) {
+    let root = v.style(ui.Style { bg: .Some(color(s, "surface")) })
+    v.col("report", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
+        v.scroll("report-scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("report-center", ui.Box { justify: .Center }) { mut v =>
+                v.col("report-sheet", ui.Box { w: .Fill, max_w: 980.0, gap: 14.0, pad: ui.Insets.xy(24.0, 20.0) }) { mut v =>
+                    rpt_header(mut v, s)
+                    divider(mut v, s, "report-rule")
+                    if s.tab == "estimate" {
+                        rpt_estimate(mut v, s)
+                    } else if s.tab == "review" {
+                        rpt_review(mut v, s)
+                    } else {
+                        rpt_summary(mut v, s)
+                    }
+                }
+            }
+        }
+    }
+}

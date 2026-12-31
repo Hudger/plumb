@@ -1751,7 +1751,7 @@ function createShare(options) {
     });
   }
 
-  function sync(id, rev) {
+  function sync(id, rev, confirmedDirectory) {
     return withLock(async () => {
       assertNonEmptyString(id, 'project id', MAX_KEY_LENGTH);
       assertRevision(rev);
@@ -1761,6 +1761,9 @@ function createShare(options) {
         throw new Error('Project is not shared');
       }
       const binding = bindings[id];
+      if (confirmedDirectory !== undefined && binding.directory !== confirmedDirectory) {
+        throw new Error('Shared directory changed');
+      }
       const localRecord = store.read(id);
       if (localRecord.rev !== rev) {
         throw new Error('Stale revision');

@@ -1,0 +1,1043 @@
+namespace studio
+
+// Native Blood UI forms for the desktop panels. The host owns the 360px
+// scrollable panel chrome (title and close); draw_form draws content only.
+// Every button routes through form_action first: 'form:' ops are handled
+// here, access ops (tool:deskew, replace-sheet, share-scale,
+// suggest-sheet, suggest-condition, image) return false for the host.
+// Field keys and values match the plan actions exactly (number text,
+// yes/no, plain dollar amounts), seeded from the current project in
+// open_form and edited through Msg.Edit. Pickers are segmented button
+// rows ('form:pick-<field>' with the option index as id, 'form:yes-<field>'
+// with id 1/0) that store the chosen string back into s.fields.
+// A successful save calls queue() (or sets s.command='new'/'tiles' as
+// briefed), clears s.error and s.panel. Validation failures set s.error,
+// queue nothing and keep the panel open. Nothing is auto-approved:
+// verified/accepted only save as 'yes' when the user picks Yes.
+
+priv fn form_num(value: f64) -> str {
+    if !value.is_finite() { return "" }
+    if value == 0.0 { return "0" }
+    let shown = std.text.show(value)
+    if shown.ends_with(".0") { shown[0..shown.len() - 2].clone() } else { shown }
+}
+
+priv fn dollars_plain(cents: u64) -> str {
+    form_num(cents.to_f64() / 100.0)
+}
+
+priv fn yes_text(value: bool) -> str {
+    if value { "yes" } else { "no" }
+}
+
+priv fn form_unit_label(base: str, unit: str) -> str {
+    "$base ($unit)"
+}
+
+priv fn is_measure_kind(kind: str) -> bool {
+    kind == "area" || kind == "line" || kind == "count" || kind == "attachment"
+}
+
+priv fn condition_by(p: plan.Project, id: u64) -> plan.Condition {
+    for c in p.conditions {
+        if c.id == id { return c.clone() }
+    }
+    plan.Condition { id: 0, name: "", kind: "line", color: "#7342f4" }
+}
+
+priv fn sheet_by(p: plan.Project, id: u64) -> plan.Sheet {
+    for page in p.sheets {
+        if page.id == id { return page.clone() }
+    }
+    plan.Sheet { id: 0, name: "", asset: "", width: 0.0, height: 0.0 }
+}
+
+priv fn bid_by(p: plan.Project, id: u64) -> plan.Bid {
+    for b in p.bids {
+        if b.id == id { return b.clone() }
+    }
+    plan.Bid { id: 0, name: "", kind: "alternate" }
+}
+
+priv fn mark_by(p: plan.Project, id: u64) -> plan.Mark {
+    for m in p.marks {
+        if m.id == id { return m.clone() }
+    }
+    plan.Mark { id: 0, sheet: 0, kind: "", points: [], repeat: 1 }
+}
+
+priv fn sheet_index(p: plan.Project, id: u64) -> u64 {
+    for i in 0..p.sheets.len() {
+        if p.sheets[i].id == id { return i }
+    }
+    p.sheets.len()
+}
+
+priv fn parse_num(text: str) -> Option<f64> {
+    let trimmed = text.trim()
+    if trimmed.is_empty() { return .None }
+    let n = std.num.parse_f64(trimmed) catch { std.Malformed => return .None }
+    if !n.is_finite() { return .None }
+    .Some(n)
+}
+
+priv fn parse_count(text: str) -> Option<u64> {
+    let trimmed = text.trim()
+    if trimmed.is_empty() { return .None }
+    let n = std.num.parse_u64(trimmed) catch { std.Malformed => return .None, std.Overflow => return .None }
+    .Some(n)
+}
+
+priv fn is_color(value: str) -> bool {
+    if value.len() != 7 || !value.starts_with("#") { return false }
+    for i in 1..7u64 {
+        let ch = value.byte(i)
+        if !(ch >= 48 && ch <= 57 || ch >= 65 && ch <= 70 || ch >= 97 && ch <= 102) { return false }
+    }
+    true
+}
+
+priv fn trimmed_field(s: State, key: str) -> str {
+    value(s, key).trim().clone()
+}
+
+priv fn form_fail(mut s: State, message: str) -> bool {
+    s.error = message.clone()
+    true
+}
+
+priv fn str_vec(items: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items {
+        out.push(item.clone())
+    }
+    out
+}
+
+priv fn preset_values() -> Vec<str> {
+    str_vec(["", "8", "12", "16", "24", "32", "48", "64", "96", "128", "192", "240", "480", "600", "1200", "10", "20", "25", "50", "75", "100", "200", "250", "500", "1000"])
+}
+
+priv fn preset_labels() -> Vec<str> {
+    str_vec(["Keep current scale", "1:8", "1:12", "1:16", "1/2 in = 1 ft", "1:32", "1/4 in = 1 ft", "3/16 in = 1 ft", "1/8 in = 1 ft", "3/32 in = 1 ft", "1/16 in = 1 ft", "1 in = 20 ft", "1 in = 40 ft", "1 in = 50 ft", "1 in = 100 ft", "1:10", "1:20", "1:25", "1:50", "1:75", "1:100", "1:200", "1:250", "1:500", "1:1000"])
+}
+
+priv fn overlay_values(s: State) -> Vec<str> {
+    let out: Vec<str> = ["0"]
+    for page in s.project.sheets {
+        if page.id == s.sheet { continue }
+        out.push("${page.id}")
+    }
+    out
+}
+
+priv fn sheet_values(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for page in s.project.sheets {
+        out.push("${page.id}")
+    }
+    out
+}
+
+priv fn pick_value(key: str, id: u64, s: State) -> Option<str> {
+    let values: Vec<str> = match key {
+        "unit" => str_vec(["ft", "m"]),
+        "kind" => str_vec(["area", "line", "count", "attachment"]),
+        "basis" => str_vec(["primary", "area", "length", "volume", "count"]),
+        "rotation" => str_vec(["0", "90", "180", "270"]),
+        "flip" => str_vec(["", "horizontal", "vertical"]),
+        "bidkind" => str_vec(["alternate", "change"]),
+        "preset" => preset_values(),
+        "overlay" => overlay_values(s),
+        "target" => sheet_values(s),
+        _ => return .None,
+    }
+    if id >= values.len() { return .None }
+    .Some(values[id].clone())
+}
+
+priv fn section_head(mut v: ui.View<Msg>, s: State, key: str, label: str) {
+    text(mut v, s, key, label, 13.0, "ink")
+}
+
+priv fn picker(mut v: ui.View<Msg>, s: State, key: str, label: str, op_key: str, values: [str], labels: [str]) {
+    text(mut v, s, "label-$key-$op_key", label, 12.0, "muted")
+    let current = value(s, key)
+    let g = v.open_row("pick-$op_key", ui.Box { gap: 6.0 })
+    for i in 0..values.len() {
+        let selected = values[i] == current
+        button(mut v, s, "pick-$op_key-$i", labels[i], "form:pick-$op_key", i, if selected { "active" } else { "" })
+        v.describe_radio(selected)
+    }
+    v.end(move g)
+}
+
+priv fn yes_no_picker(mut v: ui.View<Msg>, s: State, key: str, label: str) {
+    text(mut v, s, "label-yes-$key", label, 12.0, "muted")
+    let current = value(s, key, "no")
+    let g = v.open_row("yes-$key", ui.Box { gap: 6.0 })
+    button(mut v, s, "yes-$key-1", "Yes", "form:yes-$key", 1, if current == "yes" { "active" } else { "" })
+    v.describe_radio(current == "yes")
+    button(mut v, s, "yes-$key-0", "No", "form:yes-$key", 0, if current == "no" { "active" } else { "" })
+    v.describe_radio(current == "no")
+    v.end(move g)
+}
+
+priv fn save_row(mut v: ui.View<Msg>, s: State, label: str) {
+    divider(mut v, s, "form-rule")
+    button(mut v, s, "form-save", label, "form:save", s.editing, "primary", true)
+}
+
+priv fn fields_of(s: State, keys: [str]) -> Map<str, str> {
+    let fields: Map<str, str> = Map.new()
+    for key in keys {
+        fields.insert(key.clone(), value(s, key))
+    }
+    fields
+}
+
+priv fn assign_mark(s: State) -> u64 {
+    if s.editing != 0 { return s.editing }
+    if s.selected.len() == 1 { return s.selected[0] }
+    0
+}
+
+priv fn annotation_kind(tool: str) -> bool {
+    match tool {
+        "note" | "callout" | "link" | "zone" | "dimension" | "arrow" | "highlight" | "cloud" | "rectangle" | "oval" | "ink" => true,
+        _ => false,
+    }
+}
+
+priv fn annotation_points_ok(tool: str, count: u64) -> bool {
+    match tool {
+        "note" | "link" => count == 1,
+        "zone" => count >= 3,
+        "ink" => count >= 2,
+        _ => count == 2,
+    }
+}
+
+// --- Seeding -----------------------------------------------------------
+
+priv fn seed_project(mut s: State, is_new: bool) {
+    let p = s.project.clone()
+    if is_new {
+        let fresh = plan.Project {}
+        edit(mut s, "name", "New project")
+        edit(mut s, "client", "")
+        edit(mut s, "number", "")
+        edit(mut s, "due", "")
+        edit(mut s, "estimator", "")
+        edit(mut s, "status", fresh.status)
+        edit(mut s, "unit", fresh.unit)
+        edit(mut s, "markup", form_num(fresh.markup))
+        edit(mut s, "tax", form_num(fresh.tax))
+        edit(mut s, "notes", "")
+        return
+    }
+    edit(mut s, "name", p.name)
+    edit(mut s, "client", p.client)
+    edit(mut s, "number", p.number)
+    edit(mut s, "due", p.due)
+    edit(mut s, "estimator", p.estimator)
+    edit(mut s, "status", p.status)
+    edit(mut s, "unit", p.unit)
+    edit(mut s, "markup", form_num(p.markup))
+    edit(mut s, "tax", form_num(p.tax))
+    edit(mut s, "notes", p.notes)
+}
+
+priv fn seed_sheet(mut s: State) {
+    let page = sheet_by(s.project, s.sheet)
+    edit(mut s, "name", page.name)
+    edit(mut s, "rotation", "${page.rotation}")
+    edit(mut s, "repeat", "${page.repeat}")
+    edit(mut s, "folder", page.folder)
+    let at = sheet_index(s.project, s.sheet)
+    edit(mut s, "position", if at < s.project.sheets.len() { "${at + 1}" } else { "" })
+    edit(mut s, "preset", "")
+}
+
+priv fn seed_image(mut s: State) {
+    let page = sheet_by(s.project, s.sheet)
+    edit(mut s, "brightness", form_num(page.brightness))
+    edit(mut s, "contrast", form_num(page.contrast))
+    edit(mut s, "invert", yes_text(page.invert))
+    edit(mut s, "bitonal", yes_text(page.bitonal))
+    edit(mut s, "mirrorX", yes_text(page.mirrorX))
+    edit(mut s, "mirrorY", yes_text(page.mirrorY))
+    edit(mut s, "deskew", form_num(page.deskew))
+}
+
+priv fn seed_scale(mut s: State) {
+    let page = sheet_by(s.project, s.sheet)
+    edit(mut s, "distance", "")
+    edit(mut s, "verified", yes_text(page.verified && page.scale > 0.0))
+}
+
+priv fn seed_alignment(mut s: State) {
+    let page = sheet_by(s.project, s.sheet)
+    edit(mut s, "overlay", "${page.overlay}")
+    edit(mut s, "dx", form_num(page.dx))
+    edit(mut s, "dy", form_num(page.dy))
+    edit(mut s, "angle", form_num(page.angle))
+    edit(mut s, "zoom", form_num(page.zoom))
+}
+
+priv fn seed_condition(mut s: State, is_new: bool) {
+    if is_new {
+        let kind = if is_measure_kind(s.tool) { s.tool.clone() } else { "line" }
+        edit(mut s, "name", "")
+        edit(mut s, "kind", kind)
+        edit(mut s, "layer", "General")
+        edit(mut s, "code", "")
+        edit(mut s, "color", "#7342f4")
+        edit(mut s, "basis", "primary")
+        edit(mut s, "height", "0")
+        edit(mut s, "width", "0")
+        edit(mut s, "depth", "0")
+        edit(mut s, "slope", "0")
+        edit(mut s, "waste", "0")
+        edit(mut s, "material", "0")
+        edit(mut s, "labor", "0")
+        edit(mut s, "sub", "0")
+        return
+    }
+    let c = condition_by(s.project, s.editing)
+    edit(mut s, "name", c.name)
+    edit(mut s, "kind", c.kind)
+    edit(mut s, "layer", c.layer)
+    edit(mut s, "code", c.code)
+    edit(mut s, "color", c.color)
+    edit(mut s, "basis", c.basis)
+    edit(mut s, "height", form_num(c.height))
+    edit(mut s, "width", form_num(c.width))
+    edit(mut s, "depth", form_num(c.depth))
+    edit(mut s, "slope", form_num(c.slope))
+    edit(mut s, "waste", form_num(c.waste))
+    edit(mut s, "material", dollars_plain(c.material))
+    edit(mut s, "labor", dollars_plain(c.labor))
+    edit(mut s, "sub", dollars_plain(c.sub))
+}
+
+priv fn seed_bid(mut s: State, is_new: bool) {
+    if is_new {
+        edit(mut s, "name", "")
+        edit(mut s, "kind", "alternate")
+        edit(mut s, "accepted", "no")
+        return
+    }
+    let b = bid_by(s.project, s.editing)
+    edit(mut s, "name", b.name)
+    edit(mut s, "kind", b.kind)
+    edit(mut s, "accepted", yes_text(b.accepted))
+}
+
+priv fn seed_assign(mut s: State) {
+    let mark_id = assign_mark(s)
+    if mark_id != 0 { s.editing = mark_id }
+    let m = mark_by(s.project, mark_id)
+    edit(mut s, "area", m.area)
+    edit(mut s, "repeat", "${m.repeat}")
+    edit(mut s, "deduct", yes_text(m.deduct))
+    edit(mut s, "text", m.text)
+}
+
+priv fn seed_annotation(mut s: State) {
+    edit(mut s, "text", "")
+    let target = if sheet_index(s.project, s.sheet) < s.project.sheets.len() { "${s.sheet}" } else if !s.project.sheets.is_empty() { "${s.project.sheets[0].id}" } else { "0" }
+    edit(mut s, "target", target)
+}
+
+priv fn seed_transform(mut s: State) {
+    edit(mut s, "angle", "0")
+    edit(mut s, "scale", "1")
+    edit(mut s, "flip", "")
+}
+
+priv fn seed_tiles(mut s: State) {
+    let mark_id = assign_mark(s)
+    if mark_id != 0 { s.editing = mark_id }
+    let length = if s.project.unit == "m" { "0.3" } else { "1" }
+    edit(mut s, "width", length)
+    edit(mut s, "height", length)
+    edit(mut s, "offsetX", "0")
+    edit(mut s, "offsetY", "0")
+}
+
+/// Open a named form panel, seeding its fields from the current project.
+/// s.tool and s.points are preserved so scale and annotation keep the
+/// points already marked on the sheet. Panels: project, new, sheet,
+/// image, condition, bid, scale, transform, assign, annotation,
+/// alignment, tiles. The id is the record being edited (sheet, condition,
+/// bid or mark); condition/bid id 0 means new.
+fn open_form(mut s: State, name: str, id: u64 = 0) {
+    panel(mut s, name, id)
+    match name {
+        "project" => seed_project(mut s, false),
+        "new" => seed_project(mut s, true),
+        "sheet" => {
+            if id != 0 { s.sheet = id }
+            seed_sheet(mut s)
+        },
+        "image" => {
+            if id != 0 { s.sheet = id }
+            seed_image(mut s)
+        },
+        "scale" => {
+            if id != 0 { s.sheet = id }
+            seed_scale(mut s)
+        },
+        "alignment" => {
+            if id != 0 { s.sheet = id }
+            seed_alignment(mut s)
+        },
+        "condition" => {
+            if id != 0 { s.condition = id }
+            seed_condition(mut s, id == 0)
+        },
+        "bid" => {
+            if id != 0 { s.bid = id }
+            seed_bid(mut s, id == 0)
+        },
+        "assign" => seed_assign(mut s),
+        "annotation" => seed_annotation(mut s),
+        "transform" => seed_transform(mut s),
+        "tiles" => seed_tiles(mut s),
+        _ => {},
+    }
+}
+
+// --- Drawing -----------------------------------------------------------
+
+priv fn draw_project_fields(mut v: ui.View<Msg>, s: State) {
+    section_head(mut v, s, "head-details", "Details")
+    field(mut v, s, "name", "Name")
+    field(mut v, s, "client", "Client")
+    field(mut v, s, "number", "Project number")
+    field(mut v, s, "due", "Due date")
+    field(mut v, s, "estimator", "Estimator")
+    field(mut v, s, "status", "Status")
+    section_head(mut v, s, "head-estimate", "Estimate")
+    picker(mut v, s, "unit", "Units", "unit", ["ft", "m"], ["Feet", "Meters"])
+    field(mut v, s, "markup", "Markup (%)")
+    field(mut v, s, "tax", "Tax (%)")
+    field(mut v, s, "notes", "Notes")
+}
+
+priv fn draw_sheet_picker_target(mut v: ui.View<Msg>, s: State, key: str, label: str) {
+    text(mut v, s, "label-$key", label, 12.0, "muted")
+    let current = value(s, key, "0")
+    let g = v.open_row("pick-$key-row", ui.Box { gap: 6.0 })
+    button(mut v, s, "pick-$key-0", "None", "form:pick-$key", 0, if current == "0" { "active" } else { "" })
+    v.describe_radio(current == "0")
+    for i in 0..s.project.sheets.len() {
+        let page = s.project.sheets[i]
+        if page.id == s.sheet { continue }
+        let page_label = if page.name.is_empty() { "Sheet ${page.id}" } else { page.name.clone() }
+        let selected = current == "${page.id}"
+        button(mut v, s, "pick-$key-${i + 1}", page_label, "form:pick-$key", overlay_pick_index(s, page.id), if selected { "active" } else { "" })
+        v.describe_radio(selected)
+    }
+    v.end(move g)
+}
+
+priv fn overlay_pick_index(s: State, sheet_id: u64) -> u64 {
+    let index: u64 = 0
+    for page in s.project.sheets {
+        if page.id == s.sheet { continue }
+        index += 1
+        if page.id == sheet_id { return index }
+    }
+    0
+}
+
+priv fn draw_target_picker(mut v: ui.View<Msg>, s: State) {
+    text(mut v, s, "label-target", "Jump to", 12.0, "muted")
+    let current = value(s, "target", "0")
+    let g = v.open_row("pick-target-row", ui.Box { gap: 6.0 })
+    for i in 0..s.project.sheets.len() {
+        let page = s.project.sheets[i]
+        let label = if page.name.is_empty() { "Sheet ${page.id}" } else { page.name.clone() }
+        let selected = current == "${page.id}"
+        button(mut v, s, "pick-target-$i", label, "form:pick-target", i, if selected { "active" } else { "" })
+        v.describe_radio(selected)
+    }
+    v.end(move g)
+}
+
+priv fn draw_preset_picker(mut v: ui.View<Msg>, s: State) {
+    text(mut v, s, "label-preset", "Printed scale", 12.0, "muted")
+    let values = preset_values()
+    let labels = preset_labels()
+    let current = value(s, "preset", "")
+    let chunk: u64 = 0
+    while chunk < values.len() {
+        let stop = if chunk + 4 > values.len() { values.len() } else { chunk + 4 }
+        let g = v.open_row("preset-row-$chunk", ui.Box { gap: 6.0 })
+        for i in chunk..stop {
+            let selected = values[i] == current
+            button(mut v, s, "pick-preset-$i", labels[i].clone(), "form:pick-preset", i, if selected { "active" } else { "" })
+            v.describe_radio(selected)
+        }
+        v.end(move g)
+        chunk += 4
+    }
+}
+
+priv fn draw_sheet(mut v: ui.View<Msg>, s: State) {
+    let page = sheet_by(s.project, s.sheet)
+    if !page.name.is_empty() { paragraph(mut v, s, "sheet-name", page.name) }
+    let top = v.open_row("sheet-access", ui.Box { gap: 6.0 })
+    button(mut v, s, "go-image", "Adjust image", "image", s.sheet)
+    button(mut v, s, "replace-sheet", "Replace plan", "replace-sheet", s.sheet)
+    if page.scale > 0.0 && page.ppi > 0.0 {
+        button(mut v, s, "share-scale", "Apply scale to sheets", "share-scale", s.sheet)
+    }
+    v.end(move top)
+    section_head(mut v, s, "head-sheet", "Sheet")
+    field(mut v, s, "name", "Name")
+    picker(mut v, s, "rotation", "Rotation", "rotation", ["0", "90", "180", "270"], ["0°", "90°", "180°", "270°"])
+    field(mut v, s, "repeat", "Repeat")
+    field(mut v, s, "folder", "Folder")
+    field(mut v, s, "position", "Sheet position")
+    section_head(mut v, s, "head-drawing-scale", "Drawing scale")
+    paragraph(mut v, s, "scale-hint", "Printed scales require a correctly sized PDF. Verify against a known distance before pricing.")
+    if page.ppi > 0.0 { draw_preset_picker(mut v, s) }
+    button(mut v, s, "suggest-sheet", "Read title and scale from PDF", "suggest-sheet", s.sheet)
+    let pdf_scale = value(s, "pdfScale")
+    if !pdf_scale.is_empty() {
+        let pdf_label = value(s, "pdfLabel", pdf_scale)
+        paragraph(mut v, s, "pdf-scale-hint", "Detected scale ${pdf_label}. Applying sets an unverified scale; verify against a known distance before pricing.")
+        button(mut v, s, "apply-pdf-scale", "Apply detected scale ${pdf_label}", "form:pdf-scale", s.sheet, "primary", true)
+    }
+    if page.ppi > 0.0 && !value(s, "preset").is_empty() {
+        paragraph(mut v, s, "preset-hint", "Applying a printed scale recalculates measurements on this sheet and clears its scale verification.")
+        button(mut v, s, "apply-preset", "Apply printed scale", "form:preset", s.sheet, "primary", true)
+    }
+}
+
+priv fn draw_image(mut v: ui.View<Msg>, s: State) {
+    paragraph(mut v, s, "image-hint", "The original is preserved. The drawing and marks stay aligned.")
+    section_head(mut v, s, "head-exposure", "Exposure")
+    field(mut v, s, "brightness", "Brightness (%)")
+    field(mut v, s, "contrast", "Contrast (%)")
+    yes_no_picker(mut v, s, "invert", "Invert")
+    yes_no_picker(mut v, s, "bitonal", "Black and white")
+    section_head(mut v, s, "head-orientation", "Orientation")
+    yes_no_picker(mut v, s, "mirrorX", "Flip horizontally")
+    yes_no_picker(mut v, s, "mirrorY", "Flip vertically")
+    field(mut v, s, "deskew", "Deskew (±15°)")
+    button(mut v, s, "tool-deskew", "Pick level edge", "tool:deskew", s.sheet)
+    button(mut v, s, "reset-image", "Reset image", "form:reset-image", s.sheet)
+}
+
+priv fn draw_condition(mut v: ui.View<Msg>, s: State) {
+    let is_new = s.editing == 0
+    if !is_new {
+        let c = condition_by(s.project, s.editing)
+        if c.locked { paragraph(mut v, s, "condition-warn", "This condition is locked. Unlock it before editing.", "red") }
+        button(mut v, s, "condition-freeze", if c.locked { "Unlock condition" } else { "Lock condition" }, "form:freeze", s.editing)
+    }
+    paragraph(mut v, s, "condition-hint", if is_new { "Name the work, then choose how it is measured from the plans." } else { "" })
+    section_head(mut v, s, "head-details", "Details")
+    field(mut v, s, "name", "Name")
+    picker(mut v, s, "kind", "Measurement type", "kind", ["area", "line", "count", "attachment"], ["Area", "Line", "Count", "Attachment"])
+    if is_new {
+        button(mut v, s, "suggest-condition", "Suggest measurement", "suggest-condition", 0)
+        paragraph(mut v, s, "suggest-hint", "Based on the name you entered. You can change it afterwards.")
+    }
+    section_head(mut v, s, "head-placement", "Placement")
+    field(mut v, s, "layer", "Layer")
+    field(mut v, s, "code", "Code")
+    field(mut v, s, "color", "Color")
+    picker(mut v, s, "basis", "Quantity basis", "basis", ["primary", "area", "length", "volume", "count"], ["Primary", "Area", "Length", "Volume", "Count"])
+    section_head(mut v, s, "head-dimensions", "Dimensions")
+    field(mut v, s, "height", form_unit_label("Height", s.project.unit))
+    field(mut v, s, "width", form_unit_label("Width", s.project.unit))
+    field(mut v, s, "depth", form_unit_label("Depth", s.project.unit))
+    field(mut v, s, "slope", "Slope (rise / run)")
+    field(mut v, s, "waste", "Waste (%)")
+    section_head(mut v, s, "head-rates", "Rates")
+    field(mut v, s, "material", "Material")
+    field(mut v, s, "labor", "Labor")
+    field(mut v, s, "sub", "Subcontractor")
+}
+
+priv fn draw_bid(mut v: ui.View<Msg>, s: State) {
+    section_head(mut v, s, "head-option", "Option")
+    field(mut v, s, "name", "Name")
+    picker(mut v, s, "kind", "Type", "bidkind", ["alternate", "change"], ["Alternate", "Change order"])
+    yes_no_picker(mut v, s, "accepted", "Accepted")
+    if value(s, "accepted", "no") == "yes" {
+        paragraph(mut v, s, "accepted-hint", "An accepted bid makes this project read-only for agents.")
+    }
+}
+
+priv fn draw_assign(mut v: ui.View<Msg>, s: State) {
+    if s.selected.len() > 1 {
+        paragraph(mut v, s, "assign-many", "Assign this location to ${s.selected.len()} marks.")
+        field(mut v, s, "area", "Area / location")
+        return
+    }
+    let m = mark_by(s.project, assign_mark(s))
+    let context = m.kind.clone()
+    for c in s.project.conditions {
+        if c.id == m.condition && !c.name.is_empty() { context = c.name.clone() }
+    }
+    if !context.is_empty() { paragraph(mut v, s, "assign-context", context) }
+    section_head(mut v, s, "head-mark", "Mark")
+    field(mut v, s, "area", "Area / location")
+    field(mut v, s, "repeat", "Repeat")
+    let deduct_label = if m.kind == "attachment" { "Deduct from host" } else { "Deduct" }
+    yes_no_picker(mut v, s, "deduct", deduct_label)
+    if m.kind == "attachment" {
+        paragraph(mut v, s, "assign-hint", "Opening dimensions reduce the host. The opening itself is priced separately. Set its rates to zero for a cutout only.")
+    }
+    field(mut v, s, "text", "Note")
+}
+
+priv fn draw_annotation(mut v: ui.View<Msg>, s: State) {
+    let tool = s.tool.clone()
+    if !annotation_kind(tool) {
+        paragraph(mut v, s, "annotation-warn", "Choose a markup tool, mark the points on the sheet, then reopen this panel.", "red")
+        return
+    }
+    if s.tool == "link" { draw_target_picker(mut v, s) }
+    field(mut v, s, "text", "Label")
+    if tool == "note" || tool == "callout" || tool == "link" || tool == "zone" {
+        paragraph(mut v, s, "annotation-hint", "${s.points.len()} point(s) marked. A label is required.")
+    } else {
+        paragraph(mut v, s, "annotation-hint", "${s.points.len()} point(s) marked.")
+    }
+}
+
+priv fn draw_scale(mut v: ui.View<Msg>, s: State) {
+    let page = sheet_by(s.project, s.sheet)
+    paragraph(mut v, s, "scale-hint", "Mark two points on the sheet with the measure tool, then enter the distance between them.")
+    if page.scale > 0.0 {
+        let state_text = if page.verified { "verified" } else { "not verified" }
+        paragraph(mut v, s, "scale-current", "Current scale ${form_num(page.scale)} ${s.project.unit}, $state_text")
+    }
+    section_head(mut v, s, "head-measurement", "Measurement")
+    field(mut v, s, "distance", form_unit_label("Distance between points", s.project.unit))
+    yes_no_picker(mut v, s, "verified", "Verified")
+    paragraph(mut v, s, "scale-points", "${s.points.len()} of 2 points marked.")
+}
+
+priv fn draw_alignment(mut v: ui.View<Msg>, s: State) {
+    paragraph(mut v, s, "alignment-hint", "Overlay another revision on this sheet, then nudge it into position.")
+    section_head(mut v, s, "head-overlay", "Overlay")
+    draw_sheet_picker_target(mut v, s, "overlay", "Overlay sheet")
+    section_head(mut v, s, "head-position", "Position")
+    field(mut v, s, "dx", "X offset")
+    field(mut v, s, "dy", "Y offset")
+    field(mut v, s, "angle", "Angle (°)")
+    field(mut v, s, "zoom", "Zoom")
+}
+
+/// Draw the content of the open form panel. The host owns the panel
+/// chrome (title, close, scrolling); this draws fields and actions only.
+fn draw_form(mut v: ui.View<Msg>, s: State) {
+    if s.panel.is_empty() { return }
+    let g = v.open_col("form-content", ui.Box { gap: 12.0 })
+    if !s.error.is_empty() {
+        paragraph(mut v, s, "form-error", s.error, "red")
+        v.describe_live_polite()
+    }
+    match s.panel {
+        "project" => {
+            if s.project.locked { paragraph(mut v, s, "project-warn", "This project is locked. Unlock it to make changes.", "red") }
+            draw_project_fields(mut v, s)
+            save_row(mut v, s, "Save")
+        },
+        "new" => {
+            draw_project_fields(mut v, s)
+            save_row(mut v, s, "Create project")
+        },
+        "sheet" => {
+            draw_sheet(mut v, s)
+            save_row(mut v, s, "Save")
+        },
+        "image" => {
+            draw_image(mut v, s)
+            save_row(mut v, s, "Save")
+        },
+        "condition" => {
+            draw_condition(mut v, s)
+            save_row(mut v, s, "Save")
+        },
+        "bid" => {
+            draw_bid(mut v, s)
+            save_row(mut v, s, "Save")
+        },
+        "scale" => {
+            draw_scale(mut v, s)
+            save_row(mut v, s, "Save")
+        },
+        "transform" => {
+            section_head(mut v, s, "head-transform", "Transform")
+            field(mut v, s, "angle", "Rotation in degrees")
+            field(mut v, s, "scale", "Size multiplier")
+            picker(mut v, s, "flip", "Mirror", "flip", ["", "horizontal", "vertical"], ["None", "Left to right", "Top to bottom"])
+            paragraph(mut v, s, "transform-hint", "Changes measured quantities when resized. Attached openings follow the selection.")
+            save_row(mut v, s, "Apply transform")
+        },
+        "assign" => {
+            draw_assign(mut v, s)
+            save_row(mut v, s, if s.selected.len() > 1 { "Assign" } else { "Save" })
+        },
+        "annotation" => {
+            draw_annotation(mut v, s)
+            save_row(mut v, s, "Add to sheet")
+        },
+        "alignment" => {
+            draw_alignment(mut v, s)
+            save_row(mut v, s, "Save")
+        },
+        "tiles" => {
+            paragraph(mut v, s, "tiles-hint", "One flat area, excluding holes. Cuts count as individual pieces before reuse, waste or repeats.")
+            field(mut v, s, "width", form_unit_label("Width", s.project.unit))
+            field(mut v, s, "height", form_unit_label("Length", s.project.unit))
+            field(mut v, s, "offsetX", "Horizontal shift")
+            field(mut v, s, "offsetY", "Vertical shift")
+            save_row(mut v, s, "Preview layout")
+        },
+        _ => {},
+    }
+    v.end(move g)
+}
+
+// --- Saving ------------------------------------------------------------
+
+priv fn finish(mut s: State) {
+    s.error = ""
+    s.panel = ""
+}
+
+priv fn save_project(mut s: State, is_new: bool) -> bool {
+    if trimmed_field(s, "name").is_empty() { return form_fail(mut s, "Enter a project name.") }
+    let markup = parse_num(value(s, "markup"))
+    let .Some(markup_pct) = markup else { return form_fail(mut s, "Markup must be a number.") }
+    if markup_pct < 0.0 { return form_fail(mut s, "Markup must be zero or more.") }
+    let tax = parse_num(value(s, "tax"))
+    let .Some(tax_pct) = tax else { return form_fail(mut s, "Tax must be a number.") }
+    if tax_pct < 0.0 || tax_pct > 100.0 { return form_fail(mut s, "Tax must be between 0 and 100 (%)") }
+    let unit = value(s, "unit", "ft")
+    if unit != "ft" && unit != "m" { return form_fail(mut s, "Choose feet or meters.") }
+    if value(s, "notes").len() > 32000u64 { return form_fail(mut s, "Notes are too long.") }
+    let fields = fields_of(s, ["name", "client", "number", "due", "estimator", "status", "unit", "markup", "tax", "notes"])
+    let action = plan.Action { op: "project", fields }
+    if is_new {
+        s.command = "new"
+        s.action = action
+    } else {
+        queue(mut s, action)
+    }
+    finish(mut s)
+    true
+}
+
+priv fn num_field(s: State, key: str, label: str, allow_empty: bool) -> Option<f64> {
+    let text = trimmed_field(s, key)
+    if text.is_empty() {
+        if allow_empty { return .Some(0.0) }
+        return .None
+    }
+    parse_num(text)
+}
+
+priv fn save_condition(mut s: State) -> bool {
+    if s.editing != 0 {
+        let existing = condition_by(s.project, s.editing)
+        if existing.id != 0 && existing.locked { return form_fail(mut s, "Unlock the condition first.") }
+    }
+    if trimmed_field(s, "name").is_empty() { return form_fail(mut s, "Enter a condition name.") }
+    let kind = value(s, "kind", "line")
+    if !is_measure_kind(kind) { return form_fail(mut s, "Choose a measurement type.") }
+    if !is_color(value(s, "color")) { return form_fail(mut s, "Color must look like #7342f4.") }
+    for key in ["height", "width", "depth", "slope", "waste"] {
+        let n = num_field(s, key, key, true)
+        let .Some(v) = n else { return form_fail(mut s, "Check the dimension and rate numbers.") }
+        if v < 0.0 { return form_fail(mut s, "Dimensions cannot be negative.") }
+    }
+    let slope = num_field(s, "slope", "slope", true) ?? 0.0
+    if slope > 100.0 { return form_fail(mut s, "Slope must be 100 or less.") }
+    let waste = num_field(s, "waste", "waste", true) ?? 0.0
+    if waste > 1000.0 { return form_fail(mut s, "Waste must be 1000 (%) or less.") }
+    for key in ["material", "labor", "sub"] {
+        let n = num_field(s, key, key, true)
+        let .Some(v) = n else { return form_fail(mut s, "Rates must be numbers (dollars).") }
+        if v < 0.0 || v > 1000000.0 { return form_fail(mut s, "Rates must be between 0 and 1,000,000.") }
+    }
+    let fields = fields_of(s, ["name", "kind", "layer", "code", "color", "basis", "height", "width", "depth", "slope", "waste", "material", "labor", "sub"])
+    queue(mut s, plan.Action { op: "condition", id: s.editing, fields })
+    finish(mut s)
+    true
+}
+
+priv fn save_bid(mut s: State) -> bool {
+    if trimmed_field(s, "name").is_empty() { return form_fail(mut s, "Enter a bid option name.") }
+    let kind = value(s, "kind", "alternate")
+    if kind != "alternate" && kind != "change" { return form_fail(mut s, "Choose Alternate or Change order.") }
+    let fields = fields_of(s, ["name", "kind", "accepted"])
+    queue(mut s, plan.Action { op: "bid", id: s.editing, fields })
+    finish(mut s)
+    true
+}
+
+priv fn save_sheet(mut s: State) -> bool {
+    if trimmed_field(s, "name").is_empty() { return form_fail(mut s, "Enter a sheet name.") }
+    let repeat = parse_count(trimmed_field(s, "repeat"))
+    let .Some(repeat_n) = repeat else { return form_fail(mut s, "Repeat must be a whole number.") }
+    if repeat_n < 1 || repeat_n > 10000u64 { return form_fail(mut s, "Repeat must be between 1 and 10,000.") }
+    let position = parse_count(trimmed_field(s, "position"))
+    let .Some(pos) = position else { return form_fail(mut s, "Sheet position must be a whole number.") }
+    if pos < 1 || pos > s.project.sheets.len() { return form_fail(mut s, "Enter a sheet position within the plan set.") }
+    let fields = fields_of(s, ["name", "folder", "repeat", "rotation", "position"])
+    queue(mut s, plan.Action { op: "sheet", sheet: s.sheet, fields })
+    finish(mut s)
+    true
+}
+
+priv fn save_preset(mut s: State) -> bool {
+    let page = sheet_by(s.project, s.sheet)
+    if page.ppi <= 0.0 { return form_fail(mut s, "Use a known distance on this sheet.") }
+    let preset = trimmed_field(s, "preset")
+    if preset.is_empty() { return form_fail(mut s, "Choose a printed scale first.") }
+    let fields: Map<str, str> = Map.new()
+    fields.insert("preset", preset.clone())
+    queue(mut s, plan.Action { op: "scale", sheet: s.sheet, fields })
+    finish(mut s)
+    true
+}
+
+priv fn save_pdf_scale(mut s: State) -> bool {
+    let page = sheet_by(s.project, s.sheet)
+    if page.ppi <= 0.0 { return form_fail(mut s, "Use a known distance on this sheet.") }
+    let raw = trimmed_field(s, "pdfScale")
+    if raw.is_empty() { return form_fail(mut s, "No detected scale to apply.") }
+    let .Some(ratio) = parse_num(raw) else { return form_fail(mut s, "Detected scale is not a number.") }
+    if ratio <= 0.0 || ratio > 100.0 { return form_fail(mut s, "Enter a positive scale in project units.") }
+    let fields: Map<str, str> = Map.new()
+    fields.insert("scale", raw.clone())
+    fields.insert("verified", "no")
+    queue(mut s, plan.Action { op: "scale", sheet: s.sheet, fields })
+    finish(mut s)
+    true
+}
+
+priv fn save_freeze(mut s: State) -> bool {
+    if s.editing == 0 { return form_fail(mut s, "Save the condition first.") }
+    if condition_by(s.project, s.editing).id == 0 { return form_fail(mut s, "Condition not found.") }
+    queue(mut s, plan.Action { op: "freeze", id: s.editing })
+    finish(mut s)
+    true
+}
+
+priv fn save_image(mut s: State) -> bool {
+    let brightness = num_field(s, "brightness", "brightness", false)
+    let .Some(b) = brightness else { return form_fail(mut s, "Brightness must be a number.") }
+    if b < 25.0 || b > 200.0 { return form_fail(mut s, "Brightness must be from 25 to 200 (%).") }
+    let contrast = num_field(s, "contrast", "contrast", false)
+    let .Some(c) = contrast else { return form_fail(mut s, "Contrast must be a number.") }
+    if c < 25.0 || c > 300.0 { return form_fail(mut s, "Contrast must be from 25 to 300 (%).") }
+    let deskew = num_field(s, "deskew", "deskew", false)
+    let .Some(d) = deskew else { return form_fail(mut s, "Deskew must be a number.") }
+    if d < -15.0 || d > 15.0 { return form_fail(mut s, "Deskew must be within ±15°.") }
+    let fields = fields_of(s, ["brightness", "contrast", "invert", "bitonal", "mirrorX", "mirrorY", "deskew"])
+    queue(mut s, plan.Action { op: "sheet", sheet: s.sheet, fields })
+    finish(mut s)
+    true
+}
+
+priv fn save_scale(mut s: State) -> bool {
+    if s.points.len() != 2 { return form_fail(mut s, "Mark two points on the sheet with the measure tool first.") }
+    let dx = s.points[1].x - s.points[0].x
+    let dy = s.points[1].y - s.points[0].y
+    if dx * dx + dy * dy <= 0.0001 { return form_fail(mut s, "Choose two distinct points.") }
+    let distance = num_field(s, "distance", "distance", false)
+    let .Some(dist) = distance else { return form_fail(mut s, "Enter the distance between the points.") }
+    if dist <= 0.0 { return form_fail(mut s, "Enter a positive distance.") }
+    let fields = fields_of(s, ["distance", "verified"])
+    let points = s.points.clone()
+    queue(mut s, plan.Action { op: "scale", sheet: s.sheet, points, fields })
+    s.points = []
+    finish(mut s)
+    true
+}
+
+priv fn save_alignment(mut s: State) -> bool {
+    let overlay = trimmed_field(s, "overlay")
+    if overlay == "${s.sheet}" { return form_fail(mut s, "Select a different revision.") }
+    for key in ["dx", "dy", "angle", "zoom"] {
+        let n = num_field(s, key, key, false)
+        let .Some(_) = n else { return form_fail(mut s, "Offsets, angle and zoom must be numbers.") }
+    }
+    let zoom = num_field(s, "zoom", "zoom", false) ?? 0.0
+    if zoom < 0.01 || zoom > 100.0 { return form_fail(mut s, "Zoom must be between 0.01 and 100.") }
+    let fields = fields_of(s, ["overlay", "dx", "dy", "angle", "zoom"])
+    queue(mut s, plan.Action { op: "sheet", sheet: s.sheet, fields })
+    finish(mut s)
+    true
+}
+
+priv fn save_transform(mut s: State) -> bool {
+    let ids: Vec<u64> = s.selected.clone()
+    if ids.is_empty() && s.editing != 0 { ids.push(s.editing) }
+    if ids.is_empty() { return form_fail(mut s, "Select marks to transform.") }
+    let fields: Map<str, str> = Map.new()
+    let effective = false
+    let angle_text = trimmed_field(s, "angle")
+    if !angle_text.is_empty() {
+        let .Some(angle) = parse_num(angle_text) else { return form_fail(mut s, "Rotation must be a number of degrees.") }
+        fields.insert("angle", angle_text.clone())
+        if angle != 0.0 { effective = true }
+    }
+    let scale_text = trimmed_field(s, "scale")
+    if !scale_text.is_empty() {
+        let .Some(factor) = parse_num(scale_text) else { return form_fail(mut s, "Size multiplier must be a positive number.") }
+        if factor <= 0.0 { return form_fail(mut s, "Size multiplier must be a positive number.") }
+        fields.insert("scale", scale_text.clone())
+        if factor != 1.0 { effective = true }
+    }
+    let flip = value(s, "flip", "")
+    if !flip.is_empty() {
+        fields.insert("flip", flip.clone())
+        effective = true
+    }
+    if !effective { return form_fail(mut s, "Change the rotation, size or mirror setting.") }
+    queue(mut s, plan.Action { op: "transform", ids, fields })
+    finish(mut s)
+    true
+}
+
+priv fn save_assign(mut s: State) -> bool {
+    if s.selected.len() > 1 {
+        if value(s, "area").len() > 240u64 { return form_fail(mut s, "Location is too long.") }
+        let fields: Map<str, str> = Map.new()
+        fields.insert("area", value(s, "area"))
+        queue(mut s, plan.Action { op: "assign", ids: s.selected.clone(), fields })
+        finish(mut s)
+        return true
+    }
+    let mark_id = assign_mark(s)
+    if mark_id == 0 { return form_fail(mut s, "Select a mark to edit.") }
+    let repeat = parse_count(trimmed_field(s, "repeat"))
+    let .Some(repeat_n) = repeat else { return form_fail(mut s, "Repeat must be a whole number.") }
+    if repeat_n < 1 || repeat_n > 10000u64 { return form_fail(mut s, "Repeat must be between 1 and 10,000.") }
+    if value(s, "area").len() > 240u64 { return form_fail(mut s, "Area / location is too long.") }
+    if value(s, "text").len() > 4096u64 { return form_fail(mut s, "Note is too long.") }
+    let fields = fields_of(s, ["area", "repeat", "deduct", "text"])
+    queue(mut s, plan.Action { op: "assign", id: mark_id, fields })
+    finish(mut s)
+    true
+}
+
+priv fn save_annotation(mut s: State) -> bool {
+    let tool = s.tool.clone()
+    if !annotation_kind(tool) { return form_fail(mut s, "Choose a markup tool first.") }
+    if !annotation_points_ok(tool, s.points.len()) { return form_fail(mut s, "Mark the points for this ${tool} on the sheet first.") }
+    let text = value(s, "text")
+    if (tool == "note" || tool == "callout" || tool == "link" || tool == "zone") && text.trim().is_empty() {
+        return form_fail(mut s, "Enter a label.")
+    }
+    let fields: Map<str, str> = Map.new()
+    fields.insert("kind", tool.clone())
+    fields.insert("text", text.clone())
+    if tool == "link" {
+        let target = trimmed_field(s, "target")
+        let target_id = parse_count(target) ?? 0
+        if target_id == 0 || sheet_index(s.project, target_id) >= s.project.sheets.len() {
+            return form_fail(mut s, "Select a link destination.")
+        }
+        fields.insert("target", target.clone())
+    }
+    let points = s.points.clone()
+    queue(mut s, plan.Action { op: "draw", sheet: s.sheet, bid: s.bid, points, fields })
+    s.points = []
+    finish(mut s)
+    true
+}
+
+priv fn save_tiles(mut s: State) -> bool {
+    let mark_id = assign_mark(s)
+    if mark_id == 0 { return form_fail(mut s, "Select an area mark first.") }
+    let m = mark_by(s.project, mark_id)
+    if m.id == 0 { return form_fail(mut s, "Area mark not found.") }
+    if m.kind != "area" { return form_fail(mut s, "Tile layout needs an area mark.") }
+    let width = num_field(s, "width", "width", false)
+    let .Some(w) = width else { return form_fail(mut s, "Enter a tile width.") }
+    let height = num_field(s, "height", "height", false)
+    let .Some(h) = height else { return form_fail(mut s, "Enter a tile length.") }
+    if w <= 0.0 || h <= 0.0 { return form_fail(mut s, "Enter a positive tile size.") }
+    for key in ["offsetX", "offsetY"] {
+        let text = trimmed_field(s, key)
+        if !text.is_empty() {
+            let .Some(_) = parse_num(text) else { return form_fail(mut s, "Tile shifts must be numbers.") }
+        }
+    }
+    let fields = fields_of(s, ["width", "height", "offsetX", "offsetY"])
+    s.command = "tiles"
+    s.action = plan.Action { op: "tiles", id: mark_id, fields }
+    finish(mut s)
+    true
+}
+
+priv fn save_form(mut s: State) -> bool {
+    match s.panel {
+        "project" => save_project(mut s, false),
+        "new" => save_project(mut s, true),
+        "sheet" => save_sheet(mut s),
+        "image" => save_image(mut s),
+        "condition" => save_condition(mut s),
+        "bid" => save_bid(mut s),
+        "scale" => save_scale(mut s),
+        "alignment" => save_alignment(mut s),
+        "transform" => save_transform(mut s),
+        "assign" => save_assign(mut s),
+        "annotation" => save_annotation(mut s),
+        "tiles" => save_tiles(mut s),
+        _ => form_fail(mut s, "Open a form first."),
+    }
+}
+
+/// Handle a button press from a form panel. Returns true when the op was
+/// handled here (save, picker choice, preset apply, detected PDF scale apply,
+/// condition freeze toggle, image reset);
+/// returns false for access ops the host dispatches (tool:deskew,
+/// replace-sheet, share-scale, suggest-sheet, suggest-condition, image)
+/// and for unknown ops. The host calls this on every Act first.
+fn form_action(mut s: State, op: str, id: u64) -> bool {
+    if op == "form:save" { return save_form(mut s) }
+    if op == "form:preset" { return save_preset(mut s) }
+    if op == "form:pdf-scale" { return save_pdf_scale(mut s) }
+    if op == "form:freeze" { return save_freeze(mut s) }
+    if op == "form:reset-image" {
+        let fields: Map<str, str> = Map.new()
+        fields.insert("deskew", "0")
+        fields.insert("mirrorX", "no")
+        fields.insert("mirrorY", "no")
+        fields.insert("invert", "no")
+        fields.insert("bitonal", "no")
+        fields.insert("brightness", "100")
+        fields.insert("contrast", "100")
+        queue(mut s, plan.Action { op: "sheet", sheet: s.sheet, fields })
+        finish(mut s)
+        return true
+    }
+    if op.starts_with("form:yes-") {
+        let key = op[9..].clone()
+        edit(mut s, key, if id == 1 { "yes" } else { "no" })
+        return true
+    }
+    if op.starts_with("form:pick-") {
+        let key = op[10..].clone()
+        let .Some(chosen) = pick_value(key, id, s) else { return true }
+        let field_key = if key == "bidkind" { "kind" } else { key }
+        edit(mut s, field_key, chosen)
+        return true
+    }
+    false
+}

@@ -1,4 +1,4 @@
-import test from "node:test";
+import { test } from "bun:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import {
@@ -358,14 +358,14 @@ test("PDF word boxes share raster coordinates and text keeps lines", () => {
   });
 });
 
-test("PDF fixture extracts through pdfjs-dist when installed", async (t) => {
-  let pdfjs;
-  try {
-    pdfjs = await import("pdfjs-dist");
-  } catch {
-    t.skip("pdfjs-dist is not installed");
-    return;
-  }
+let pdfjs = null;
+try {
+  pdfjs = await import("pdfjs-dist");
+} catch {
+  pdfjs = null;
+}
+
+(pdfjs ? test : test.skip)("PDF fixture extracts through pdfjs-dist when installed", async () => {
   const bytes = new Uint8Array(
     await readFile(new URL("./fixtures/pages.pdf", import.meta.url)),
   );

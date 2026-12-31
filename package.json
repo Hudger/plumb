@@ -6,20 +6,19 @@
   "description": "Construction plan takeoff and estimating",
   "license": "MIT",
   "type": "module",
-  "main": "desktop/main.cjs",
+  "packageManager": "bun@1.4.2",
   "scripts": {
-    "build": "node scripts/build.mjs",
-    "start": "electron .",
-    "test": "node --test tests/*.test.mjs",
-    "test:desktop": "electron tests/desktop.cjs && electron tests/import-desktop.cjs",
-    "package": "node scripts/package.mjs"
+    "build": "bun scripts/build.mjs",
+    "start": "bun scripts/launch.mjs",
+    "test": "bun test tests",
+    "test:desktop": "bun scripts/launch.mjs --qa",
+    "package": "bun scripts/package.mjs"
   },
   "devDependencies": {
-    "@electron/packager": "20.3.1",
     "@fontsource-variable/manrope": "6.0.0",
+    "@fontsource/manrope": "6.0.0",
+    "@napi-rs/canvas": "1.2.1",
     "@resvg/resvg-js": "2.6.2",
-    "electron": "45.8.3",
-    "esbuild": "0.28.2",
     "lucide": "1.98.0",
     "pdfjs-dist": "6.5.438",
     "utif": "3.1.0"

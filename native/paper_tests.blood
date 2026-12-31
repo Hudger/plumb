@@ -1,0 +1,240 @@
+namespace studio
+
+priv fn paper_state() -> State {
+    State { project: plan.sample(), sheet: 1 }
+}
+
+priv fn paper_tap(mut s: State, x: f64, y: f64) {
+    gesture(mut s, "down", x, y, 1.0, false)
+    gesture(mut s, "up", x, y, 1.0, false)
+}
+
+priv fn paper_assert_pt(got: plan.Point, want_x: f64, want_y: f64, tol: f64) {
+    assert (got.x - want_x).abs() <= tol
+    assert (got.y - want_y).abs() <= tol
+}
+
+test "paper_position fits the sheet inside 24px margins at zoom 1" {
+    // Sample sheet is 1200x840. In 800x600 the fit is 752/1200, so the
+    // left edge lands on the 24px margin and vertically it is centred.
+    let s = paper_state()
+    paper_assert_pt(paper_position(s, 800.0, 600.0, plan.Point { x: 0.0, y: 0.0 }), 24.0, 36.8, 0.0001)
+    paper_assert_pt(paper_position(s, 800.0, 600.0, plan.Point { x: 1200.0, y: 840.0 }), 776.0, 563.2, 0.0001)
+    paper_assert_pt(paper_position(s, 800.0, 600.0, plan.Point { x: 600.0, y: 420.0 }), 400.0, 300.0, 0.0001)
+    // In 1248x888 the fit is exactly 1 on both axes.
+    paper_assert_pt(paper_position(s, 1248.0, 888.0, plan.Point { x: 0.0, y: 0.0 }), 24.0, 24.0, 0.0001)
+    paper_assert_pt(paper_position(s, 1248.0, 888.0, plan.Point { x: 1200.0, y: 840.0 }), 1224.0, 864.0, 0.0001)
+}
+
+test "paper_position mirrors then rotates about the sheet centre" {
+    let s = paper_state()
+    s.project.sheets[0].mirrorX = true
+    // Raw x=100 is 500 left of centre; mirrored it sits 500 right of centre.
+    paper_assert_pt(paper_position(s, 1248.0, 888.0, plan.Point { x: 100.0, y: 420.0 }), 1124.0, 444.0, 0.0001)
+    let s = paper_state()
+    s.project.sheets[0].mirrorY = true
+    paper_assert_pt(paper_position(s, 1248.0, 888.0, plan.Point { x: 600.0, y: 100.0 }), 624.0, 764.0, 0.0001)
+    let s = paper_state()
+    s.project.sheets[0].rotation = 90
+    // Expanded bounds become 840x1200, so the fit is 840/1200 = 0.7 in
+    // 1248x888. The east midpoint rotates clockwise to the south midpoint.
+    paper_assert_pt(paper_position(s, 1248.0, 888.0, plan.Point { x: 1200.0, y: 420.0 }), 624.0, 864.0, 0.0001)
+    paper_assert_pt(paper_position(s, 1248.0, 888.0, plan.Point { x: 0.0, y: 0.0 }), 918.0, 24.0, 0.0001)
+    let s = paper_state()
+    s.project.sheets[0].rotation = 180
+    paper_assert_pt(paper_position(s, 1248.0, 888.0, plan.Point { x: 0.0, y: 0.0 }), 1224.0, 864.0, 0.0001)
+}
+
+test "paper_position applies pan in raw space before mirror and rotation" {
+    let s = paper_state()
+    s.project.sheets[0].rotation = 90
+    s.pan_x = 100.0
+    // A raw east pan rotates clockwise to a southward screen offset:
+    // 444 + 0.7*100 = 514, with no horizontal shift.
+    paper_assert_pt(paper_position(s, 1248.0, 888.0, plan.Point { x: 600.0, y: 420.0 }), 624.0, 514.0, 0.0001)
+    let s = paper_state()
+    s.project.sheets[0].rotation = 90
+    s.project.sheets[0].mirrorX = true
+    s.pan_x = 100.0
+    // Mirror flips the raw pan west before rotation, so it ends up north.
+    paper_assert_pt(paper_position(s, 1248.0, 888.0, plan.Point { x: 600.0, y: 420.0 }), 624.0, 374.0, 0.0001)
+    let s = paper_state()
+    s.zoom = 2.0
+    paper_assert_pt(paper_position(s, 1248.0, 888.0, plan.Point { x: 1200.0, y: 840.0 }), 1824.0, 1284.0, 0.0001)
+}
+
+test "paper_position deskews clockwise after mirroring" {
+    // Deskew 10 degrees grows the bounds to about 1327.63x1035.62, so the
+    // fit in 1248x888 is 840/1035.62 = 0.81111. Expected values were
+    // computed from the corner offsets rotated by 10 degrees clockwise.
+    let s = paper_state()
+    s.project.sheets[0].deskew = 10.0
+    paper_assert_pt(paper_position(s, 1248.0, 888.0, plan.Point { x: 1200.0, y: 0.0 }), 1162.4293, 193.0176, 0.001)
+    paper_assert_pt(paper_position(s, 1248.0, 888.0, plan.Point { x: 0.0, y: 840.0 }), 85.5707, 694.9824, 0.001)
+    let s = paper_state()
+    s.project.sheets[0].deskew = 10.0
+    s.project.sheets[0].mirrorX = true
+    paper_assert_pt(paper_position(s, 1248.0, 888.0, plan.Point { x: 1200.0, y: 0.0 }), 203.883, 24.0, 0.001)
+    let s = paper_state()
+    s.project.sheets[0].rotation = 90
+    s.project.sheets[0].deskew = 10.0
+    s.project.sheets[0].mirrorX = true
+    paper_assert_pt(paper_position(s, 1248.0, 888.0, plan.Point { x: 1200.0, y: 840.0 }), 428.222, 24.0, 0.001)
+}
+
+test "paper_position matches the zoom-region frame from gestures" {
+    let s = paper_state()
+    choose_tool(mut s, "zoom-region")
+    paper_tap(mut s, 50.0, 60.0)
+    paper_tap(mut s, 350.0, 260.0)
+    assert s.pan_x == 400.0 && s.pan_y == 260.0
+    assert (s.zoom - 3.8).abs() < 0.0001
+    // The framed rectangle is centred: its centre hits the viewport centre
+    // and its corner is 570x380 left of centre at fit 1.
+    paper_assert_pt(paper_position(s, 1248.0, 888.0, plan.Point { x: 200.0, y: 160.0 }), 624.0, 444.0, 0.0001)
+    paper_assert_pt(paper_position(s, 1248.0, 888.0, plan.Point { x: 50.0, y: 60.0 }), 54.0, 64.0, 0.0001)
+    paper_assert_pt(paper_position(s, 1248.0, 888.0, plan.Point { x: 350.0, y: 260.0 }), 1194.0, 824.0, 0.0001)
+}
+
+test "wheel zoom through the inverse projection holds the pointer point" {
+    let s = paper_state()
+    s.pan_x = 15.0
+    s.pan_y = 6.0
+    let before = paper_position(s, 1248.0, 888.0, plan.Point { x: 700.0, y: 520.0 })
+    paper_assert_pt(before, 739.0, 550.0, 0.0001)
+    // The pointer handler unprojects the viewport point, then gesture
+    // wheels with dy < 0 (zoom in). The same raw point must stay put.
+    let raw = paper_unproject(s, 1248.0, 888.0, before)
+    paper_assert_pt(raw, 700.0, 520.0, 0.0001)
+    gesture(mut s, "wheel", raw.x, raw.y, -1.0, false)
+    assert (s.zoom - 1.2).abs() < 0.0001
+    paper_assert_pt(paper_position(s, 1248.0, 888.0, plan.Point { x: 700.0, y: 520.0 }), 739.0, 550.0, 0.0001)
+    // Wheel out (dy > 0) returns to the original zoom and camera.
+    let raw = paper_unproject(s, 1248.0, 888.0, plan.Point { x: 739.0, y: 550.0 })
+    gesture(mut s, "wheel", raw.x, raw.y, 1.0, false)
+    assert (s.zoom - 1.0).abs() < 0.0001
+    paper_assert_pt(paper_position(s, 1248.0, 888.0, plan.Point { x: 700.0, y: 520.0 }), 739.0, 550.0, 0.0001)
+}
+
+test "paper_unproject inverts paper_position across transforms" {
+    let pts = [
+        plan.Point { x: 0.0, y: 0.0 },
+        plan.Point { x: 1200.0, y: 840.0 },
+        plan.Point { x: 123.4, y: 567.8 },
+        plan.Point { x: 600.0, y: 420.0 },
+        plan.Point { x: 42.0, y: 799.0 }
+    ]
+    let s = paper_state()
+    for pt in pts {
+        let back = paper_unproject(s, 1248.0, 888.0, paper_position(s, 1248.0, 888.0, pt))
+        paper_assert_pt(back, pt.x, pt.y, 0.000001)
+    }
+    let s = paper_state()
+    s.project.sheets[0].rotation = 90
+    s.project.sheets[0].deskew = 10.0
+    s.project.sheets[0].mirrorX = true
+    s.zoom = 3.8
+    s.pan_x = 400.0
+    s.pan_y = 260.0
+    for pt in pts {
+        let back = paper_unproject(s, 1000.0, 700.0, paper_position(s, 1000.0, 700.0, pt))
+        paper_assert_pt(back, pt.x, pt.y, 0.000001)
+    }
+    let s = paper_state()
+    s.project.sheets[0].rotation = 270
+    s.project.sheets[0].deskew = -15.0
+    s.project.sheets[0].mirrorY = true
+    s.zoom = 0.25
+    s.pan_x = -50.0
+    s.pan_y = 900.0
+    for pt in pts {
+        let back = paper_unproject(s, 640.0, 480.0, paper_position(s, 640.0, 480.0, pt))
+        paper_assert_pt(back, pt.x, pt.y, 0.000001)
+    }
+    let s = paper_state()
+    s.project.sheets[0].rotation = 180
+    s.project.sheets[0].mirrorX = true
+    s.project.sheets[0].mirrorY = true
+    for pt in pts {
+        let back = paper_unproject(s, 800.0, 600.0, paper_position(s, 800.0, 600.0, pt))
+        paper_assert_pt(back, pt.x, pt.y, 0.000001)
+    }
+}
+
+test "paper_position is identity without a sheet and finite at odd sizes" {
+    let s = State {}
+    paper_assert_pt(paper_position(s, 800.0, 600.0, plan.Point { x: 10.0, y: 20.0 }), 10.0, 20.0, 0.0001)
+    paper_assert_pt(paper_unproject(s, 800.0, 600.0, plan.Point { x: 10.0, y: 20.0 }), 10.0, 20.0, 0.0001)
+    let s = paper_state()
+    let centre = paper_position(s, 32.0, 24.0, plan.Point { x: 600.0, y: 420.0 })
+    assert centre.x.is_finite() && centre.y.is_finite()
+    paper_assert_pt(centre, 16.0, 12.0, 0.0001)
+    // A non-positive zoom sanitizes to the fit factor instead of flipping.
+    let s = paper_state()
+    s.zoom = 0.0
+    paper_assert_pt(paper_position(s, 1248.0, 888.0, plan.Point { x: 600.0, y: 420.0 }), 624.0, 444.0, 0.0001)
+}
+
+priv fn paper_smoke_state() -> State {
+    State {
+        project: plan.sample(), sheet: 1, tool: "line",
+        points: [plan.Point { x: 100.0, y: 100.0 }, plan.Point { x: 400.0, y: 300.0 }]
+    }
+}
+
+priv fn paper_smoke_draw(s: State, mut v: ui.View<Msg>) {
+    draw_paper(mut v, s, 800.0, 600.0)
+}
+
+priv fn paper_smoke_on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Pointer(kind, x, y, d, shift) => { gesture(mut s, kind, x, y, d, shift) }
+        _ => ()
+    }
+    cmds
+}
+
+test "smoke draw_paper presents the fitted sheet and routes pointer input" {
+    let app_state = paper_smoke_state()
+    let w = ui.Scene.open<Msg>(256u64, 800.0, 600.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Light)
+    let _ = w.step_with(app_state, mut sh, ui.OutlineText {}, paper_smoke_draw)
+    assert w.slab.v.decl.canvases.len() == 1u64
+    let img_id = ui.key("paper").child("paper-camera").child("sheet")
+    let .Some(img_ix) = w.slab.shown.find(img_id) else { assert false; return }
+    let rect = w.slab.shown.presented[img_ix]
+    // Fit in 800x600 is 752x526.4 centred: x=24, y=(600-526.4)/2=36.8.
+    assert (rect.x - 24.0).abs() < 0.05
+    assert (rect.y - 36.8).abs() < 0.05
+    assert (rect.w - 752.0).abs() < 0.05
+    assert (rect.h - 526.4).abs() < 0.05
+    // Down at the projection of raw (300,200) must land a draft point there.
+    let vp = paper_position(app_state, 800.0, 600.0, plan.Point { x: 300.0, y: 200.0 })
+    let before_points = app_state.points.len()
+    w.input_with(mut app_state, .Down { x: vp.x.to_f32(), y: vp.y.to_f32() }, paper_smoke_draw, paper_smoke_on)
+    let _ = w.step_with(app_state, mut sh, ui.OutlineText {}, paper_smoke_draw)
+    assert app_state.points.len() == before_points + 1u64
+    let added = app_state.points[app_state.points.len() - 1u64]
+    assert (added.x - 300.0).abs() < 0.01 && (added.y - 200.0).abs() < 0.01
+    // Wheel with dy > 0 zooms out through the same handler.
+    let zoom_before = app_state.zoom
+    w.input_with(mut app_state, .Wheel { x: vp.x.to_f32(), y: vp.y.to_f32(), dy: 40.0 }, paper_smoke_draw, paper_smoke_on)
+    let _ = w.step_with(app_state, mut sh, ui.OutlineText {}, paper_smoke_draw)
+    assert app_state.zoom < zoom_before
+    // Rotating the sheet 90 degrees swaps the expanded bounds to
+    // 840x1200; the fit in 800x600 is 552/1200 = 0.46, so the presented
+    // image is 386.4x552 centred at x=206.8, y=24.
+    let rot_state = paper_smoke_state()
+    rot_state.project.sheets[0].rotation = 90
+    rot_state.points = []
+    let w2 = ui.Scene.open<Msg>(256u64, 800.0, 600.0)
+    w2.prefer(.Instant)
+    let _ = w2.step_with(rot_state, mut sh, ui.OutlineText {}, paper_smoke_draw)
+    let .Some(img_ix2) = w2.slab.shown.find(img_id) else { assert false; return }
+    let rect2 = w2.slab.shown.presented[img_ix2]
+    assert (rect2.x - 206.8).abs() < 0.05
+    assert (rect2.y - 24.0).abs() < 0.05
+    assert (rect2.w - 386.4).abs() < 0.05
+    assert (rect2.h - 552.0).abs() < 0.05
+}

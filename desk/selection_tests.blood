@@ -1,0 +1,155 @@
+namespace desk
+
+// Regression coverage for multi-mark selection highlighting in overlay:
+// every mark in View.selection highlights, only the primary
+// View.selected mark is elevated last with vertex handles, and no mark
+// is emitted twice.
+
+priv fn sel_rect(id: u64, sheet: u64, condition: u64, bid: u64, x: f64, y: f64) -> plan.Mark {
+    plan.Mark { id: id, sheet: sheet, condition: condition, kind: "area", bid: bid,
+        points: [plan.Point { x: x, y: y }, plan.Point { x: x + 100.0, y: y }, plan.Point { x: x + 100.0, y: y + 100.0 }, plan.Point { x: x, y: y + 100.0 }] }
+}
+
+priv fn sel_project() -> plan.Project {
+    plan.Project {
+        next: 20,
+        sheets: [
+            plan.Sheet { id: 1, name: "A101", asset: "sheet-a", width: 1200.0, height: 840.0, scale: 0.1, verified: true },
+            plan.Sheet { id: 2, name: "A102", asset: "sheet-b", width: 1200.0, height: 840.0, scale: 0.1, verified: true }
+        ],
+        conditions: [
+            plan.Condition { id: 4, name: "White oak", kind: "area", color: "#168e77" },
+            plan.Condition { id: 7, name: "Base cabinets", kind: "line", color: "#db730d" },
+            plan.Condition { id: 8, name: "Interior doors", kind: "count", color: "#c84462" },
+            plan.Condition { id: 6, name: "Wool carpet", kind: "area", color: "#337ee4", hidden: true }
+        ],
+        marks: [
+            sel_rect(9, 1, 4, 0, 10.0, 10.0),
+            sel_rect(10, 1, 4, 0, 210.0, 10.0),
+            plan.Mark { id: 11, sheet: 1, condition: 7, kind: "line",
+                points: [plan.Point { x: 10.0, y: 200.0 }, plan.Point { x: 110.0, y: 200.0 }] },
+            plan.Mark { id: 12, sheet: 1, condition: 8, kind: "count",
+                points: [plan.Point { x: 50.0, y: 300.0 }] },
+            sel_rect(13, 1, 6, 0, 410.0, 10.0),
+            sel_rect(14, 2, 4, 0, 10.0, 10.0),
+            sel_rect(15, 1, 4, 77, 610.0, 10.0)
+        ]
+    }
+}
+
+priv fn sel_view(selected: u64, selection: Vec<u64>, legend: bool) -> View {
+    View { sheet: 1, selected: selected, selection: selection.clone(), legend: legend }
+}
+
+priv fn sel_render(p: plan.Project, s: View) -> str {
+    overlay(p, s, plan.Report {})
+}
+
+priv fn sel_occurrences(body: str, needle: str) -> u64 {
+    if needle.is_empty() { return 0u64 }
+    body.split(needle).len() - 1u64
+}
+
+priv fn sel_at(body: str, needle: str) -> u64 {
+    std.text.find_from(body, needle, 0) catch { NotFound => body.len() }
+}
+
+/// Markup of one mark group, from its opening tag to its close.
+priv fn sel_segment(body: str, id: u64) -> str {
+    let at = std.text.find_from(body, "data-mark='${id}'", 0) catch { NotFound => return "" }
+    let start = std.text.rfind(body[0..at], "<g class='plumb-ov-mark") catch { NotFound => at }
+    let close = std.text.find_from(body, "</g>", at) catch { NotFound => return body[start..].clone() }
+    body[start..close]
+}
+
+test "selection highlights every selected mark once without extra handles" {
+    let p = sel_project()
+    let body = sel_render(p, sel_view(9, [9, 10, 12], false))
+    for id in [9u64, 10, 11, 12] {
+        assert sel_occurrences(body, "data-mark='${id}'") == 1
+    }
+    assert sel_occurrences(body, "data-mark='") == 4
+    assert sel_occurrences(body, "data-selected='true'") == 3
+    assert sel_occurrences(body, "is-selected") == 3
+    for id in [9u64, 10, 12] {
+        let seg = sel_segment(body, id)
+        assert seg.contains("is-selected")
+        assert seg.contains("data-selected='true'")
+    }
+    let other = sel_segment(body, 11)
+    assert !other.contains("is-selected")
+    assert !other.contains("data-selected")
+    let primary = sel_segment(body, 9)
+    assert primary.contains("class='po-handle'")
+    assert primary.contains("data-vertex")
+    for id in [10u64, 12] {
+        let seg = sel_segment(body, id)
+        assert !seg.contains("po-handle")
+        assert !seg.contains("data-vertex")
+        assert !seg.contains("po-hit")
+    }
+    assert sel_occurrences(body, "class='po-handle'") == 4
+    assert sel_occurrences(body, "data-vertex") == 4
+}
+
+test "primary mark stays elevated last while selection keeps layer order" {
+    let p = sel_project()
+    let body = sel_render(p, sel_view(9, [9, 10, 12], true))
+    let area = sel_at(body, "data-mark='10'")
+    let line = sel_at(body, "data-mark='11'")
+    let count = sel_at(body, "data-mark='12'")
+    let primary = sel_at(body, "data-mark='9'")
+    let legend = sel_at(body, "class='po-legend'")
+    assert area < line
+    assert line < count
+    assert count < primary
+    assert primary < legend
+}
+
+test "selection without a primary highlights in place with no handles or duplicates" {
+    let p = sel_project()
+    let body = sel_render(p, sel_view(0, [10, 11, 0, 999, 10], false))
+    assert sel_occurrences(body, "data-selected='true'") == 2
+    assert sel_occurrences(body, "data-mark='10'") == 1
+    assert sel_occurrences(body, "data-mark='11'") == 1
+    assert sel_occurrences(body, "class='po-handle'") == 0
+    assert sel_occurrences(body, "data-vertex") == 0
+    assert sel_segment(body, 10).contains("is-selected")
+    assert sel_segment(body, 11).contains("is-selected")
+    assert !sel_segment(body, 9).contains("is-selected")
+}
+
+test "primary outside the selection vector still elevates with handles once" {
+    let p = sel_project()
+    let body = sel_render(p, sel_view(9, [10], false))
+    assert sel_occurrences(body, "data-mark='9'") == 1
+    assert sel_occurrences(body, "data-mark='10'") == 1
+    assert sel_occurrences(body, "data-selected='true'") == 2
+    assert sel_segment(body, 9).contains("class='po-handle'")
+    assert !sel_segment(body, 10).contains("po-handle")
+    assert sel_at(body, "data-mark='12'") < sel_at(body, "data-mark='9'")
+}
+
+test "invisible selected marks render no markup or handles" {
+    let p = sel_project()
+    let body = sel_render(p, sel_view(13, [13, 14, 15], false))
+    assert sel_occurrences(body, "data-mark='13'") == 0
+    assert sel_occurrences(body, "data-mark='14'") == 0
+    assert sel_occurrences(body, "data-mark='15'") == 0
+    assert sel_occurrences(body, "data-selected='true'") == 0
+    assert sel_occurrences(body, "class='po-handle'") == 0
+    assert sel_occurrences(body, "data-mark='") == 4
+    assert !sel_segment(body, 9).contains("is-selected")
+}
+
+test "legend follows visible conditions and the legend flag not the selection" {
+    let p = sel_project()
+    let on = sel_render(p, sel_view(9, [9, 13], true))
+    assert sel_occurrences(on, "<g class='po-legend'") == 1
+    assert sel_occurrences(on, "class='po-legend-text'") == 3
+    assert on.contains("White oak")
+    assert !on.contains("Wool carpet")
+    let off = sel_render(p, sel_view(9, [9, 13], false))
+    assert sel_occurrences(off, "po-legend") == 0
+    assert sel_occurrences(off, "data-selected='true'") == 1
+}

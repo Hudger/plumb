@@ -1,0 +1,208 @@
+namespace studio
+
+// Tests for draw_report: step the real draw function in a headless Scene
+// with a report computed by plan.report, assert amounts and sections are
+// spoken, and activate buttons to check the Act contract.
+
+priv fn rpt_t_draw(s: State, mut v: ui.View<Msg>) {
+    draw_report(mut v, s)
+}
+
+priv fn rpt_t_on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Act(op, i) => {
+            s.fields.insert("__act", op.clone())
+            s.fields.insert("__act-id", "${i}")
+        },
+        .Edit(k, t) => {
+            s.fields.insert("__edit", k.clone())
+            s.fields.insert(k.clone(), t.clone())
+        },
+        .Pointer(_, _, _, _, _) => {},
+    }
+    cmds
+}
+
+priv fn rpt_t_press(mut scene: ui.Scene<Msg>, mut s: State, id: ui.Id) {
+    scene.input_with(mut s, .Focus { id }, rpt_t_draw, rpt_t_on)
+    scene.input_with(mut s, .Key { key: ui.KeyIn.Space }, rpt_t_draw, rpt_t_on)
+}
+
+priv fn rpt_t_step(s: State) -> ui.Scene<Msg> {
+    let scene = ui.Scene.open<Msg>(512, 1200.0, 800.0)
+    let window = ui.Window.headless(.Light)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, rpt_t_draw)
+    scene
+}
+
+priv fn rpt_t_has(scene: ui.Scene<Msg>, id: ui.Id) -> bool {
+    scene.slab.shown.find(id).is_some()
+}
+
+priv fn rpt_t_sheet() -> ui.Id {
+    ui.key("report").child("report-scroll").child("report-center").child("report-sheet")
+}
+
+priv fn rpt_t_project() -> plan.Project {
+    plan.Project {
+        name: "Juniper House",
+        client: "Acme Builders",
+        number: "26-114",
+        unit: "ft",
+        markup: 10.0,
+        tax: 8.25,
+        sheets: [
+            plan.Sheet { id: 1, name: "A101", asset: "a101.png", width: 100.0, height: 80.0, ppi: 150.0, scale: 1.0, verified: true },
+            plan.Sheet { id: 2, name: "A102", asset: "a102.png", width: 100.0, height: 80.0, ppi: 150.0, scale: 0.0, verified: false },
+        ],
+        conditions: [
+            plan.Condition { id: 10, name: "White oak", kind: "area", color: "#8a5a2b", code: "OAK", layer: "Flooring", waste: 10.0, material: 650, labor: 225, sub: 0 },
+            plan.Condition { id: 11, name: "Cabinetry", kind: "line", color: "red", code: "CAB", waste: 0.0, material: 0, labor: 0, sub: 0 },
+            plan.Condition { id: 12, name: "Doors", kind: "count", color: "#2545F4", material: 30000, labor: 5000, sub: 0 },
+        ],
+        marks: [
+            plan.Mark { id: 101, sheet: 1, condition: 10, kind: "area", points: [plan.Point { x: 0.0, y: 0.0 }, plan.Point { x: 10.0, y: 0.0 }, plan.Point { x: 10.0, y: 10.0 }, plan.Point { x: 0.0, y: 10.0 }], area: "Dining" },
+            plan.Mark { id: 102, sheet: 1, condition: 10, kind: "area", points: [plan.Point { x: 20.0, y: 0.0 }, plan.Point { x: 30.0, y: 0.0 }, plan.Point { x: 30.0, y: 5.0 }, plan.Point { x: 20.0, y: 5.0 }], area: "Living" },
+            plan.Mark { id: 103, sheet: 1, condition: 11, kind: "line", points: [plan.Point { x: 0.0, y: 20.0 }, plan.Point { x: 12.0, y: 20.0 }], area: "Kitchen" },
+            plan.Mark { id: 104, sheet: 99, condition: 0, kind: "count", points: [plan.Point { x: 5.0, y: 5.0 }] },
+            plan.Mark { id: 105, sheet: 1, condition: 12, kind: "count", points: [plan.Point { x: 7.0, y: 7.0 }], area: "Foyer", bid: 20 },
+        ],
+        bids: [
+            plan.Bid { id: 20, name: "Alternate 1", kind: "alternate", accepted: false },
+        ],
+    }
+}
+
+priv fn rpt_t_state(tab: str, bid: u64) -> State {
+    let p = rpt_t_project()
+    let r = plan.report(p.clone(), 0, bid, "")
+    State { project: p, tab: tab.clone(), bid: bid, report: r }
+}
+
+test "summary shows condition quantities, trace buttons and precomputed total" {
+    let s = rpt_t_state("summary", 0)
+    assert !s.report.lines.is_empty()
+    assert !s.report.readings.is_empty()
+    let scene = rpt_t_step(s.clone())
+    let sheet = rpt_t_sheet()
+    assert scene.a11y.speak(sheet.child("report-head").child("title-row").child("title-cell").child("title")).contains("Juniper House")
+    let line0 = sheet.child("summary").index(0)
+    assert scene.a11y.speak(line0.child("line-head-0").child("line-main").child("line-name")).contains("White oak")
+    let first = s.report.readings.get_cloned(0) ?? plan.Reading { mark: 0, condition: 0 }
+    assert first.mark == 101u64
+    let st = s.clone()
+    let trace_btn = line0.child("reading-0").child("trace-0")
+    assert rpt_t_has(scene, trace_btn)
+    rpt_t_press(mut scene, mut st, trace_btn)
+    assert value(st, "__act") == "trace"
+    assert value(st, "__act-id") == "101"
+    let total_amt = sheet.child("summary").child("totals").child("total").child("amt").child("total-amt")
+    assert scene.a11y.speak(total_amt).contains(plan.money(s.report.total))
+}
+
+test "estimate shows money columns and Rates emits condition id" {
+    let s = rpt_t_state("estimate", 0)
+    let scene = rpt_t_step(s.clone())
+    let sheet = rpt_t_sheet()
+    let line0 = s.report.lines.get_cloned(0) ?? plan.Line { condition: 0 }
+    assert line0.condition == 10u64
+    let row0 = sheet.child("estimate").child("estimate-scroll").child("estimate-table").child("est-row-0")
+    assert scene.a11y.speak(row0.child("cell-condition").child("name")).contains("White oak")
+    assert scene.a11y.speak(row0.child("total")).contains(plan.money(line0.total))
+    assert scene.a11y.speak(row0.child("material")).contains(plan.money(line0.material))
+    let grand = sheet.child("estimate").child("totals").child("total").child("amt").child("total-amt")
+    assert scene.a11y.speak(grand).contains(plan.money(s.report.total))
+    let st = s.clone()
+    rpt_t_press(mut scene, mut st, row0.child("condition-10"))
+    assert value(st, "__act") == "condition"
+    assert value(st, "__act-id") == "10"
+    // Cabinetry (line 1) has no rates: flag plus Rates button for its id.
+    let row1 = sheet.child("estimate").child("estimate-scroll").child("estimate-table").child("est-row-1")
+    assert scene.a11y.speak(row1.child("cell-condition").child("no-rate")).contains("No rate")
+    rpt_t_press(mut scene, mut st, row1.child("condition-11"))
+    assert value(st, "__act") == "condition"
+    assert value(st, "__act-id") == "11"
+}
+
+test "selected bid scope offers Edit bid with the bid id" {
+    let s = rpt_t_state("summary", 20)
+    let scene = rpt_t_step(s.clone())
+    let sheet = rpt_t_sheet()
+    let edit = sheet.child("report-head").child("scope-row").child("bid-edit")
+    assert rpt_t_has(scene, edit)
+    assert scene.a11y.speak(sheet.child("report-head").child("scope-row").child("scope-cell").child("scope-text")).contains("Alternate 1")
+    let st = s.clone()
+    rpt_t_press(mut scene, mut st, edit)
+    assert value(st, "__act") == "bid"
+    assert value(st, "__act-id") == "20"
+}
+
+test "base scope has no Edit bid button" {
+    let s = rpt_t_state("summary", 0)
+    let scene = rpt_t_step(s)
+    assert !rpt_t_has(scene, rpt_t_sheet().child("report-head").child("scope-row").child("bid-edit"))
+}
+
+test "review flags missing rates, unverified sheets and unmatched marks" {
+    let s = rpt_t_state("review", 0)
+    let scene = rpt_t_step(s.clone())
+    let sheet = rpt_t_sheet()
+    let review = sheet.child("review")
+    assert scene.a11y.speak(review.child("review-status").child("status-title")).contains("Needs attention")
+    assert scene.a11y.speak(review.child("sec-unverified").child("row-sheet-2").child("main").child("title")).contains("A102")
+    let st = s.clone()
+    rpt_t_press(mut scene, mut st, review.child("sec-missing").child("row-missing-11").child("act"))
+    assert value(st, "__act") == "condition"
+    assert value(st, "__act-id") == "11"
+    rpt_t_press(mut scene, mut st, review.child("sec-unmatched").child("row-unmatched-104").child("act"))
+    assert value(st, "__act") == "trace"
+    assert value(st, "__act-id") == "104"
+    rpt_t_press(mut scene, mut st, review.child("sec-scope").child("scope-run").child("review-scope"))
+    assert value(st, "__act") == "review-scope"
+    assert value(st, "__act-id") == "0"
+}
+
+test "clean priced project is ready to price" {
+    let p = plan.Project {
+        name: "Ready House",
+        sheets: [plan.Sheet { id: 1, name: "A101", asset: "a.png", width: 50.0, height: 40.0, scale: 1.0, verified: true }],
+        conditions: [plan.Condition { id: 1, name: "Oak", kind: "area", color: "violet", material: 100, labor: 50, sub: 0 }],
+        marks: [plan.Mark { id: 1, sheet: 1, condition: 1, kind: "area", points: [plan.Point { x: 0.0, y: 0.0 }, plan.Point { x: 4.0, y: 0.0 }, plan.Point { x: 4.0, y: 4.0 }, plan.Point { x: 0.0, y: 4.0 }], area: "Den" }],
+    }
+    let r = plan.report(p.clone(), 0, 0, "")
+    let s = State { project: p, tab: "review", report: r }
+    let scene = rpt_t_step(s)
+    let status = rpt_t_sheet().child("review").child("review-status").child("status-title")
+    assert scene.a11y.speak(status).contains("Ready to price")
+}
+
+test "empty project shows empty summary and estimate states" {
+    let p = plan.Project { name: "Empty" }
+    let r = plan.report(p.clone(), 0, 0, "")
+    let s = State { project: p.clone(), tab: "summary", report: r.clone() }
+    let scene = rpt_t_step(s)
+    assert scene.a11y.speak(rpt_t_sheet().child("summary").child("summary-empty-title")).contains("No takeoff lines yet")
+    let s2 = State { project: p, tab: "estimate", report: r }
+    let scene2 = rpt_t_step(s2)
+    assert scene2.a11y.speak(rpt_t_sheet().child("estimate").child("estimate-empty-title")).contains("Nothing to price yet")
+}
+
+test "unknown tab falls back to summary" {
+    let s = rpt_t_state("bogus", 0)
+    let scene = rpt_t_step(s)
+    assert rpt_t_has(scene, rpt_t_sheet().child("summary"))
+}
+
+test "swatch colors parse hex and named fallbacks" {
+    let s = State {}
+    let hex = rpt_swatch_color(s, "#7342F4")
+    let want = ui.Color.from_rgb(0x7342F4u32, 1.0)
+    assert hex.r.to_bits() == want.r.to_bits()
+    assert hex.g.to_bits() == want.g.to_bits()
+    assert hex.b.to_bits() == want.b.to_bits()
+    let short = rpt_swatch_color(s, "#0f0")
+    assert short.g.to_bits() == ui.Color.from_rgb(0x00FF00u32, 1.0).g.to_bits()
+    assert rpt_swatch_color(s, "violet").r.to_bits() == color(s, "accent").r.to_bits()
+    assert rpt_swatch_color(s, "#zzzzzz").r.to_bits() == color(s, "soft").r.to_bits()
+    assert rpt_swatch_color(s, "chartreuse-ish").r.to_bits() == color(s, "soft").r.to_bits()
+}

@@ -1,0 +1,624 @@
+namespace studio
+
+// Assistant conversation sidebar for the native Blood UI.
+// Port of desk/chat.blood (same ChatView data and verbs), drawn with the
+// native kit in kit.blood. The coordinator owns the outer shell, focus and
+// scrolling host, Msg.Edit wiring, and all network/sign-in activity.
+//
+// Action contract: every press sends Msg.Act("chat:<verb>", index), where
+// index is 0-based into the displayed s.chat.threads (thread-open,
+// thread-delete), s.chat.profiles (profile-use, profile-delete),
+// s.chat.providers (provider-models), or the flattened displayed models of
+// s.chat.providers (model-select; the host shows one provider there).
+// Verbs: back, new-thread, open-providers, open-models, open-custom,
+// tab-chat, tab-history, tab-providers, suggestion (0 summarize,
+// 1 missing rates, 2 review scope), thread-open, thread-delete,
+// model-select, profile-use, profile-delete, provider-models,
+// signin-existing, signin-browser, signout, send, stop,
+// custom-endpoint (save profile), plan (toggle takeoff drafting).
+// Text inputs go through Msg.Edit(key, text) with the ChatView field names
+// draft, threadQuery, modelQuery, providerQuery, includeContext ("yes"/"no"),
+// and the custom-endpoint names name, protocol, url, model, api_key.
+// The api_key input is the masked secret_field (secret.blood): typing,
+// backspace and clear send Msg.Edit("api_key", text); its Paste affordance
+// and paste chord send Msg.Act("secret:paste", 0) for the host to fill from
+// the clipboard. It is never prefilled from a saved profile.
+// s.fields["propose"] == "yes" means takeoff drafting is on.
+
+priv fn cnv_screen(s: State) -> str {
+    match s.chat.screen {
+        "history" => "history",
+        "models" => "models",
+        "providers" => "providers",
+        "custom" => "custom",
+        _ => "chat",
+    }
+}
+
+priv fn cnv_blank(t: str) -> bool {
+    t.trim().is_empty()
+}
+
+priv fn cnv_yes(s: State, key: str, fallback: bool) -> bool {
+    let v = value(s, key)
+    if v == "yes" { return true }
+    if v == "no" { return false }
+    fallback
+}
+
+priv fn cnv_heading(mut v: ui.View<Msg>, s: State, key: str, label: str, size: f32 = 15.0) {
+    let style = v.style(ui.Style { color: .Some(color(s, "ink")), font: ui.Font.sized(size, ui.FACE_SEMIBOLD) })
+    v.text_box(key, label, .Fill, .Hug, style)
+}
+
+priv fn cnv_small(mut v: ui.View<Msg>, s: State, key: str, label: str, role: str = "muted") {
+    let style = v.style(ui.Style { color: .Some(color(s, role)), font: ui.Font.sized(12.0, ui.FACE_USER) })
+    v.text_box(key, label, .Fill, .Hug, style)
+}
+
+// Fallback monogram: first ASCII letter/digit of the name (or id), uppercased.
+priv fn cnv_monogram_text(name: str, id: str) -> str {
+    let src = if !name.is_empty() { name.clone() } else { id.clone() }
+    if src.is_empty() { return "•" }
+    let b = src.byte(0)
+    let digit = b >= 48u8 && b <= 57u8
+    let lower = b >= 97u8 && b <= 122u8
+    let upper = b >= 65u8 && b <= 90u8
+    if digit || upper { return src[0..1].clone() }
+    if lower {
+        let buf = std.bytes.Bytes.new()
+        buf.push_byte(b - 32u8)
+        return buf.to_str() ?? "•"
+    }
+    "•"
+}
+
+priv fn cnv_monogram(mut v: ui.View<Msg>, s: State, key: str, name: str, id: str) {
+    let logo=s.icons.get("provider-$id") ?? ui.ImageId.none()
+    if !logo.is_none() {
+        v.image(key,ui.Size {w:24.0,h:24.0},logo)
+        return
+    }
+    let emblem=s.icons.get("assistant-accent") ?? ui.ImageId.none()
+    if id=="assistant" && !emblem.is_none() {
+        v.image(key,ui.Size {w:21.0,h:21.0},emblem)
+        return
+    }
+    let style = v.style(ui.Style {
+        bg: .Some(color(s, "soft")), radius: 13.0, color: .Some(color(s, "accentText"))
+        font: ui.Font.aligned(12.0, ui.FACE_SEMIBOLD, ui.TextAlign.Center)
+    })
+    v.text_box(key, cnv_monogram_text(name, id), .Fixed { pt: 26.0 }, .Fixed { pt: 26.0 }, style)
+}
+
+priv fn cnv_field(mut v: ui.View<Msg>, s: State, key: str, label: str, hint: str, fallback: str) {
+    let id = v.scope_id().child(key)
+    let style = v.style(ui.Style {
+        color: .Some(color(s, "ink")), bg: .Some(color(s, "bg")), radius: 7.0, focus_for: id
+        border_w: 1.0, border: .Some(color(s, "edge")), font: ui.Font.sized(14.0, ui.FACE_USER)
+        pad: ui.Insets.xy(12.0, 0.0), caret_ink: .Some(color(s, "accent"))
+    })
+    if !label.is_empty() {
+        text(mut v, s, "label-${key}", label, 12.0, "muted")
+    }
+    v.field(key, hint, value(s, key, fallback), ui.FieldSpec { style, h: .Fixed { pt: 36.0 } }, |move t| { Msg.Edit(key.clone(), move t) })
+    v.describe_label(label)
+}
+
+// A quiet press button that sends one fixed Msg (for Edit toggles); styled
+// like kit.button, active when "on".
+priv fn cnv_press(mut v: ui.View<Msg>, s: State, key: str, label: str, move msg: Msg, on: bool, wide: bool = false) {
+    let fg = if on { "accentText" } else { "ink" }
+    let bg = if on { color(s, "soft") } else { ui.Color.clear() }
+    let style = v.style(ui.Style {
+        color: .Some(color(s, fg)), bg: .Some(bg), radius: 7.0, focus_for: v.scope_id().child(key)
+        font: ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, ui.TextAlign.Center), pad: ui.Insets.xy(10.0, 5.0)
+        hover_bg: .Some(color(s, "hover")), pressed_bg: .Some(color(s, "soft"))
+    })
+    let w: ui.Sizing = if wide { .Fill } else { .Hug }
+    v.button_box(key, label, w, .Fixed { pt: 32.0 }, style, move msg)
+}
+
+priv fn cnv_chip(mut v: ui.View<Msg>, s: State, key: str, label: str, role: str = "muted") {
+    let style = v.style(ui.Style {
+        bg: .Some(color(s, "soft")), radius: 4.0, color: .Some(color(s, role))
+        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), pad: ui.Insets.xy(6.0, 2.0)
+    })
+    v.text_box(key, label, .Hug, .Hug, style)
+}
+
+priv fn cnv_thread_title(s: State) -> str {
+    for i in 0..s.chat.threads.len() {
+        let t = s.chat.threads.get_cloned(i) ?? desk.ChatThread {}
+        if t.id == s.chat.threadId && !s.chat.threadId.is_empty() {
+            if t.title.is_empty() { return "Assistant" }
+            return t.title.clone()
+        }
+    }
+    "Assistant"
+}
+
+priv fn cnv_profile_name(p: desk.ChatProfile) -> str {
+    if !p.name.is_empty() { return p.name.clone() }
+    if !p.model.is_empty() { return p.model.clone() }
+    if !p.protocol.is_empty() { return p.protocol.clone() }
+    "Connection"
+}
+
+priv fn cnv_model_label(s: State) -> str {
+    for i in 0..s.chat.profiles.len() {
+        let p = s.chat.profiles.get_cloned(i) ?? desk.ChatProfile {}
+        if p.id == s.chat.profileId && !s.chat.profileId.is_empty() {
+            if !p.model.is_empty() { return p.model.clone() }
+            if !p.name.is_empty() { return p.name.clone() }
+        }
+    }
+    for i in 0..s.chat.providers.len() {
+        let p = s.chat.providers.get_cloned(i) ?? desk.ChatProvider {}
+        if !s.chat.providerId.is_empty() && p.id != s.chat.providerId { continue }
+        for j in 0..p.models.len() {
+            let m = p.models.get_cloned(j) ?? desk.ChatModel {}
+            if m.id == s.chat.modelId && !s.chat.modelId.is_empty() {
+                if !m.name.is_empty() { return m.name.clone() }
+                return m.id.clone()
+            }
+        }
+    }
+    if !s.chat.modelId.is_empty() { return s.chat.modelId.clone() }
+    "Choose a model"
+}
+
+priv fn cnv_model_provider(s: State) -> desk.ChatProvider {
+    for pr in s.chat.profiles {
+        if pr.id==s.chat.profileId && !pr.id.is_empty() { return desk.ChatProvider {name:pr.name.clone(),id:pr.id.clone()} }
+    }
+    if !s.chat.modelId.is_empty() {
+        for i in 0..s.chat.providers.len() {
+            let p = s.chat.providers.get_cloned(i) ?? desk.ChatProvider {}
+            if !s.chat.providerId.is_empty() && p.id != s.chat.providerId { continue }
+            for j in 0..p.models.len() {
+                let m = p.models.get_cloned(j) ?? desk.ChatModel {}
+                if m.id == s.chat.modelId { return p.clone() }
+            }
+        }
+    }
+    desk.ChatProvider {}
+}
+
+priv fn cnv_header(mut v: ui.View<Msg>, s: State) {
+    let scr = cnv_screen(s)
+    v.row("chat-head", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>
+        if scr == "chat" {
+            let title = cnv_thread_title(s)
+            cnv_monogram(mut v, s, "brand-mark", title, "assistant")
+            v.col("head-title", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+                cnv_heading(mut v, s, "head-title-text", title.clone(), 15.0)
+            }
+            button(mut v, s, "new-thread", "New", "chat:new-thread")
+            button(mut v, s, "open-providers", "Providers", "chat:open-providers")
+        } else {
+            button(mut v, s, "back", "Back", "chat:back")
+            let title = if scr == "history" {
+                "History"
+            } else if scr == "models" {
+                "Choose a model"
+            } else if scr == "providers" {
+                "Providers"
+            } else {
+                "Custom endpoint"
+            }
+            v.col("head-title", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+                cnv_heading(mut v, s, "head-title-text", title, 15.0)
+            }
+        }
+    }
+    divider(mut v, s, "head-rule")
+}
+
+priv fn cnv_alerts(mut v: ui.View<Msg>, s: State) {
+    if !s.chat.error.is_empty() {
+        v.col("chat-alert", ui.Box { gap: 2.0, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+            let style = v.style(ui.Style { color: .Some(color(s, "red")), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
+            v.text_box("chat-error", s.chat.error.clone(), .Fill, .Hug, style)
+            v.describe_live_polite()
+        }
+    } else if s.chat.busy || !s.chat.status.is_empty() {
+        let label = if s.chat.status.is_empty() { "Thinking…" } else { s.chat.status.clone() }
+        v.col("chat-status", ui.Box { gap: 2.0, pad: ui.Insets.xy(12.0, 6.0) }) { mut v =>
+            paragraph(mut v, s, "chat-status-text", label)
+            v.describe_live_polite()
+        }
+    }
+}
+
+priv fn cnv_tabs(mut v: ui.View<Msg>, s: State) {
+    let scr = cnv_screen(s)
+    v.row("chat-tabs", ui.Box { gap: 6.0, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+        button(mut v, s, "tab-chat", "Conversation", "chat:tab-chat", 0, if scr == "chat" { "active" } else { "" }, true)
+        button(mut v, s, "tab-history", "History", "chat:tab-history", 0, if scr == "history" { "active" } else { "" }, true)
+        button(mut v, s, "tab-providers", "Providers", "chat:tab-providers", 0, if scr == "providers" { "active" } else { "" }, true)
+    }
+}
+
+priv fn cnv_turn(mut v: ui.View<Msg>, s: State, i: u64, m: desk.ChatMessage) {
+    if m.role == "user" {
+        let bubble = v.style(ui.Style { bg: .Some(color(s, "accent")), radius: 12.0, pad: ui.Insets.all(10.0) })
+        v.row_ix(i, ui.Box { justify: .End }) { mut v =>
+            v.col("bubble", ui.Box { w: .Hug, max_w: 300.0, gap: 4.0, style: bubble }) { mut v =>
+                let who = v.style(ui.Style { color: .Some(color(s, "onAccent")), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD) })
+                v.text_box("who", "You", .Fill, .Hug, who)
+                let body = v.style(ui.Style { color: .Some(color(s, "onAccent")), font: ui.Font.sized(13.0, ui.FACE_USER) })
+                v.text_box("body", m.text.clone(), .Fill, .Hug, body)
+            }
+        }
+    } else {
+        v.row_ix(i, ui.Box { gap: 8.0, align: .Start }) { mut v =>
+            cnv_monogram(mut v, s, "mark", "Assistant", "assistant")
+            v.col("turn", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                cnv_small(mut v, s, "who", "Assistant", "ink")
+                let body = v.style(ui.Style { color: .Some(color(s, "ink")), font: ui.Font.sized(13.0, ui.FACE_USER) })
+                v.text_box("body", m.text.clone(), .Fill, .Hug, body)
+            }
+        }
+    }
+}
+
+priv fn cnv_composer(mut v: ui.View<Msg>, s: State) {
+    let plan_on = value(s, "propose") == "yes"
+    let ctx_on = cnv_yes(s, "includeContext", s.chat.includeContext)
+    let card = v.style(ui.Style {
+        bg: .Some(color(s, "bg")), radius: 12.0, border_w: 1.0, border: .Some(color(s, "edge"))
+        pad: ui.Insets.all(10.0)
+    })
+    v.col("composer", ui.Box { gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v =>
+        divider(mut v, s, "composer-rule")
+        v.col("composer-card", ui.Box { gap: 8.0, style: card }) { mut v =>
+            let plan_label = if plan_on { "Plan a takeoff: on" } else { "Plan a takeoff" }
+            button(mut v, s, "plan", plan_label, "chat:plan", 0, if plan_on { "active" } else { "" }, true)
+            if plan_on {
+                cnv_small(mut v, s, "plan-note", "Drafting mode is on. The assistant can propose takeoff marks for the current sheet; review every item before anything is applied.", "muted")
+            }
+            cnv_field(mut v, s, "draft", "Message", "Message the assistant…", s.chat.draft.clone())
+            let consent = v.style(ui.Style {
+                bg: .Some(color(s, "soft")), radius: 7.0, border_w: 1.0, border: .Some(color(s, "line"))
+                pad: ui.Insets.all(10.0)
+            })
+            v.col("consent", ui.Box { gap: 6.0, style: consent }) { mut v =>
+                v.row("consent-head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    let label = if s.chat.contextLabel.is_empty() {
+                        "Share project context"
+                    } else {
+                        "Share project context · ${s.chat.contextLabel}"
+                    }
+                    v.col("consent-label", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+                        let st = v.style(ui.Style { color: .Some(color(s, "ink")), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
+                        v.text_box("consent-title", label, .Fill, .Hug, st)
+                    }
+                    let next = if ctx_on { "no" } else { "yes" }
+                    let on_label = if ctx_on { "On" } else { "Off" }
+                    cnv_press(mut v, s, "ctx-toggle", on_label, .Edit("includeContext", next), ctx_on)
+                }
+                let note = if ctx_on {
+                    "Project context goes to the chosen model with this message. Without it, only recent messages are sent."
+                } else {
+                    "Only recent messages go to the chosen model. Project context stays off until you turn this on."
+                }
+                cnv_small(mut v, s, "consent-note", note, "muted")
+            }
+            v.row("composer-bar", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                let model = cnv_model_label(s)
+                let provider = cnv_model_provider(s)
+                let mark = cnv_monogram_text(provider.name, provider.id)
+                let label=if provider.name.is_empty() { model.clone() } else { "$mark · $model" }
+                button(mut v, s, "open-models", label, "chat:open-models",0,"",true)
+                if s.chat.busy {
+                    button(mut v, s, "stop", "Stop", "chat:stop", 0, "danger")
+                } else {
+                    button(mut v, s, "send", "Send", "chat:send", 0, "primary")
+                }
+            }
+        }
+    }
+}
+
+priv fn cnv_chat_screen(mut v: ui.View<Msg>, s: State) {
+    v.col("pad", ui.Box { gap: 12.0, pad: ui.Insets.all(14.0) }) { mut v =>
+        if s.chat.messages.is_empty() && !s.chat.busy {
+            cnv_heading(mut v, s, "empty-title", "How can I help with this takeoff?", 17.0)
+            cnv_small(mut v, s, "empty-sub", "Ask about quantities, rates or scope. Nothing is sent until you press Send.", "muted")
+            button(mut v, s, "suggestion-0", "Summarize quantities", "chat:suggestion", 0, "", true)
+            button(mut v, s, "suggestion-1", "Check for missing rates", "chat:suggestion", 1, "", true)
+            button(mut v, s, "suggestion-2", "Review scope for gaps", "chat:suggestion", 2, "", true)
+        } else {
+            v.col("timeline", ui.Box { gap: 14.0 }) { mut v =>
+                v.describe_live_polite()
+                for i in 0..s.chat.messages.len() {
+                    let m = s.chat.messages.get_cloned(i) ?? desk.ChatMessage {}
+                    if cnv_blank(m.text) { continue }
+                    cnv_turn(mut v, s, i, m)
+                }
+                if s.chat.busy {
+                    v.row("typing", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        cnv_monogram(mut v, s, "typing-mark", "Assistant", "assistant")
+                        paragraph(mut v, s, "typing-text", "Assistant is thinking…")
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn cnv_history_screen(mut v: ui.View<Msg>, s: State) {
+    v.col("pad", ui.Box { gap: 10.0, pad: ui.Insets.all(14.0) }) { mut v =>
+        cnv_field(mut v, s, "threadQuery", "Search conversations", "Search conversations", s.chat.threadQuery.clone())
+        button(mut v, s, "new-thread-wide", "New conversation", "chat:new-thread", 0, "", true)
+        if s.chat.threads.is_empty() {
+            let note = if s.chat.threadQuery.is_empty() && value(s, "threadQuery").is_empty() {
+                "No conversations yet. Conversations you start will appear here."
+            } else {
+                "No conversations match your search."
+            }
+            cnv_small(mut v, s, "history-empty", note, "muted")
+        } else {
+            for i in 0..s.chat.threads.len() {
+                let t = s.chat.threads.get_cloned(i) ?? desk.ChatThread {}
+                let title = if t.title.is_empty() { "Untitled conversation" } else { t.title.clone() }
+                let active = !s.chat.threadId.is_empty() && t.id == s.chat.threadId
+                v.row_ix(i, ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    button(mut v, s, "thread-open-${i}", title.clone(), "chat:thread-open", i, if active { "active" } else { "" }, true)
+                    button(mut v, s, "thread-delete-${i}", "Delete", "chat:thread-delete", i, "danger")
+                }
+            }
+        }
+    }
+}
+
+priv fn cnv_model_meta(m: desk.ChatModel) -> str {
+    let parts: Vec<str> = []
+    if !m.context.is_empty() { parts.push(m.context.clone()) }
+    if !m.input.is_empty() && !m.output.is_empty() {
+        parts.push("${m.input} in · ${m.output} out")
+    } else if !m.input.is_empty() {
+        parts.push("${m.input} in")
+    } else if !m.output.is_empty() {
+        parts.push("${m.output} out")
+    }
+    if !m.reasoning.is_empty() { parts.push(m.reasoning.clone()) }
+    if !m.id.is_empty() && m.id != m.name { parts.push(m.id.clone()) }
+    let out: str = ""
+    for i in 0..parts.len() {
+        let part = parts.get_cloned(i) ?? ""
+        if i > 0 { out.push(" · ") }
+        out.push(part)
+    }
+    out
+}
+
+priv fn cnv_models_screen(mut v: ui.View<Msg>, s: State) {
+    v.col("pad", ui.Box { gap: 12.0, pad: ui.Insets.all(14.0) }) { mut v =>
+        cnv_field(mut v, s, "modelQuery", "Search models", "Search models", s.chat.modelQuery.clone())
+        if s.chat.providers.is_empty() {
+            cnv_small(mut v, s, "models-empty", "No models are available yet. Add a provider to see its models.", "muted")
+            button(mut v, s, "models-to-providers", "Open providers", "chat:open-providers", 0, "", true)
+        } else {
+            let flat: u64 = 0
+            for pi in 0..s.chat.providers.len() {
+                let p = s.chat.providers.get_cloned(pi) ?? desk.ChatProvider {}
+                let pname = if p.name.is_empty() { p.id.clone() } else { p.name.clone() }
+                v.row_ix(pi, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    cnv_monogram(mut v, s, "group-mark", pname.clone(), p.id.clone())
+                    let st = v.style(ui.Style { color: .Some(color(s, "ink")), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
+                    v.text_box("group-name", pname.clone(), .Hug, .Hug, st)
+                    if !p.protocol.is_empty() {
+                        cnv_chip(mut v, s, "group-protocol", p.protocol.clone())
+                    }
+                }
+                if p.models.is_empty() {
+                    cnv_small(mut v, s, "group-empty-${pi}", "No models listed for this provider.", "muted")
+                } else {
+                    for mi in 0..p.models.len() {
+                        let m = p.models.get_cloned(mi) ?? desk.ChatModel {}
+                        let selected = !s.chat.modelId.is_empty() && m.id == s.chat.modelId && (s.chat.providerId.is_empty() || p.id == s.chat.providerId)
+                        let mname = if m.name.is_empty() { m.id.clone() } else { m.name.clone() }
+                        let label = if selected { "${mname} ✓" } else { mname.clone() }
+                        v.col_ix(flat, ui.Box { gap: 2.0 }) { mut v =>
+                            button(mut v, s, "model-select-${flat}", label.clone(), "chat:model-select", flat, if selected { "active" } else { "" }, true)
+                            let meta = cnv_model_meta(m.clone())
+                            if !meta.is_empty() {
+                                cnv_small(mut v, s, "model-meta-${flat}", meta, "muted")
+                            }
+                        }
+                        flat += 1
+                    }
+                }
+                divider(mut v, s, "group-rule-${pi}")
+            }
+        }
+    }
+}
+
+priv fn cnv_signin(mut v: ui.View<Msg>, s: State) {
+    let card = v.style(ui.Style {
+        bg: .Some(color(s, "bg")), radius: 12.0, border_w: 1.0, border: .Some(color(s, "line"))
+        pad: ui.Insets.all(12.0)
+    })
+    v.col("signin-card", ui.Box { gap: 8.0, style: card }) { mut v =>
+        v.row("signin-head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            cnv_monogram(mut v, s, "signin-mark", "ChatGPT", "codex")
+            v.col("signin-text", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                if s.chat.signedIn {
+                    cnv_heading(mut v, s, "signin-title", "Signed in with ChatGPT", 14.0)
+                    cnv_small(mut v, s, "signin-body", "Your existing sign-in is available in Plumb. Disconnect only removes it from Plumb.", "muted")
+                } else {
+                    cnv_heading(mut v, s, "signin-title", "ChatGPT subscription", 14.0)
+                    cnv_small(mut v, s, "signin-body", "Use a model included with your ChatGPT plan. Nothing is sent until you choose a model and send a message.", "muted")
+                }
+            }
+        }
+        if s.chat.signedIn {
+            button(mut v, s, "signout", "Disconnect", "chat:signout", 0, "danger", true)
+        } else {
+            button(mut v, s, "signin-existing", "Use existing ChatGPT sign-in", "chat:signin-existing", 0, "primary", true)
+            button(mut v, s, "signin-browser", "Sign in with browser", "chat:signin-browser", 0, "", true)
+        }
+    }
+}
+
+priv fn cnv_profiles(mut v: ui.View<Msg>, s: State) {
+    if s.chat.profiles.is_empty() { return }
+    cnv_heading(mut v, s, "connections-title", "Connections", 13.0)
+    for i in 0..s.chat.profiles.len() {
+        let p = s.chat.profiles.get_cloned(i) ?? desk.ChatProfile {}
+        let name = cnv_profile_name(p)
+        let active = !s.chat.profileId.is_empty() && p.id == s.chat.profileId
+        let meta = if !p.protocol.is_empty() && !p.model.is_empty() {
+            "${p.protocol} · ${p.model}"
+        } else if !p.model.is_empty() {
+            p.model.clone()
+        } else {
+            p.protocol.clone()
+        }
+        let key_label = if p.sessionOnly {
+            "Session key"
+        } else if p.hasKey {
+            "Key saved"
+        } else {
+            "No key"
+        }
+        v.row_ix(i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            cnv_monogram(mut v, s, "profile-mark", name.clone(), p.id.clone())
+            v.col_ix(i, ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                let st = v.style(ui.Style { color: .Some(color(s, "ink")), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
+                v.text_box("profile-name", name.clone(), .Fill, .Hug, st)
+                v.row("profile-meta", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    if !meta.is_empty() {
+                        let st2 = v.style(ui.Style { color: .Some(color(s, "muted")), font: ui.Font.sized(12.0, ui.FACE_USER) })
+                        v.text_box("profile-meta-text", meta.clone(), .Hug, .Hug, st2)
+                    }
+                    cnv_chip(mut v, s, "profile-key", key_label)
+                }
+            }
+            if active {
+                cnv_chip(mut v, s, "profile-active", "Active", "accentText")
+            } else {
+                button(mut v, s, "profile-use-${i}", "Use", "chat:profile-use", i)
+            }
+            button(mut v, s, "profile-delete-${i}", "Delete", "chat:profile-delete", i, "danger")
+        }
+    }
+    divider(mut v, s, "connections-rule")
+}
+
+priv fn cnv_providers_screen(mut v: ui.View<Msg>, s: State) {
+    v.col("pad", ui.Box { gap: 12.0, pad: ui.Insets.all(14.0) }) { mut v =>
+        cnv_signin(mut v, s)
+        cnv_profiles(mut v, s)
+        cnv_field(mut v, s, "providerQuery", "Search providers", "Search providers", s.chat.providerQuery.clone())
+        let count = s.chat.providers.len()
+        v.row("providers-head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.col("providers-title", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+                cnv_heading(mut v, s, "providers-title-text", "Providers", 13.0)
+            }
+            if count > 0 {
+                cnv_chip(mut v, s, "providers-count", "${count}")
+            }
+        }
+        if s.chat.providers.is_empty() {
+            let note = if s.chat.providerQuery.is_empty() && value(s, "providerQuery").is_empty() {
+                "No providers are loaded yet."
+            } else {
+                "No providers match your search."
+            }
+            cnv_small(mut v, s, "providers-empty", note, "muted")
+        } else {
+            for i in 0..s.chat.providers.len() {
+                let p = s.chat.providers.get_cloned(i) ?? desk.ChatProvider {}
+                let pname = if p.name.is_empty() { p.id.clone() } else { p.name.clone() }
+                let n = if p.modelCount > 0 { p.modelCount } else { p.models.len() }
+                let count_text = if n == 1 { "1 model" } else { "${n} models" }
+                let meta = if !p.protocol.is_empty() && !p.url.is_empty() {
+                    "${p.protocol} · ${p.url} · ${count_text}"
+                } else if !p.url.is_empty() {
+                    "${p.url} · ${count_text}"
+                } else if !p.protocol.is_empty() {
+                    "${p.protocol} · ${count_text}"
+                } else {
+                    count_text.clone()
+                }
+                v.row_ix(i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    cnv_monogram(mut v, s, "provider-mark", pname.clone(), p.id.clone())
+                    v.col("provider-main", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                        let st = v.style(ui.Style { color: .Some(color(s, "ink")), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
+                        v.text_box("provider-name", pname.clone(), .Fill, .Hug, st)
+                        cnv_small(mut v, s, "provider-meta", meta.clone(), "muted")
+                    }
+                    button(mut v, s, "provider-models-${i}", "Models", "chat:provider-models", i)
+                }
+            }
+        }
+        button(mut v, s, "open-custom", "Add custom endpoint", "chat:open-custom", 0, "", true)
+        cnv_small(mut v, s, "custom-note", "For a service that is not listed above.", "muted")
+    }
+}
+
+priv fn cnv_protocol_current(s: State) -> str {
+    let v = value(s, "protocol", s.chat.presets.protocol)
+    if v.is_empty() { return "responses" }
+    v
+}
+
+priv fn cnv_custom_screen(mut v: ui.View<Msg>, s: State) {
+    let current = cnv_protocol_current(s)
+    v.col("pad", ui.Box { gap: 10.0, pad: ui.Insets.all(14.0) }) { mut v =>
+        cnv_small(mut v, s, "custom-intro", "Use a full HTTPS endpoint, or HTTP on this computer. Plumb saves the profile, but you’ll need to enter the key again after restarting.", "muted")
+        cnv_field(mut v, s, "name", "Name", "e.g. Office gateway", s.chat.presets.name.clone())
+        text(mut v, s, "label-protocol", "Protocol", 12.0, "muted")
+        v.row("protocol-row", ui.Box { gap: 6.0 }) { mut v =>
+            cnv_press(mut v, s, "protocol-responses", "Responses", .Edit("protocol", "responses"), current == "responses", true)
+            cnv_press(mut v, s, "protocol-chat", "Chat", .Edit("protocol", "chat"), current == "chat", true)
+            cnv_press(mut v, s, "protocol-messages", "Messages", .Edit("protocol", "messages"), current == "messages", true)
+        }
+        cnv_field(mut v, s, "url", "Endpoint URL", "https://example.com/v1/messages", s.chat.presets.url.clone())
+        cnv_field(mut v, s, "model", "Model ID", "Model id from the provider", s.chat.presets.model.clone())
+        // Secret: masked dots only, never prefilled from presets or a saved
+        // key (secret_field reads only the session fields map). Typing,
+        // backspace and clear send Msg.Edit("api_key", ...); paste sends
+        // Msg.Act("secret:paste", 0) for the host to fill from the clipboard.
+        secret_field(mut v, s, s.chat.presets.hasKey)
+        v.row("custom-actions", ui.Box { gap: 8.0 }) { mut v =>
+            button(mut v, s, "custom-cancel", "Cancel", "chat:open-providers")
+            v.spacer("custom-sp", .Fill, .Hug)
+            button(mut v, s, "custom-save", "Save profile", "chat:custom-endpoint", 0, "primary")
+        }
+    }
+}
+
+/// Draw the assistant sidebar: a fixed 390 pt dock for the current
+/// s.chat.screen (chat, history, providers, models, custom).
+pub fn draw_chat(mut v: ui.View<Msg>, s: State) {
+    let scr = cnv_screen(s)
+    let root = v.style(ui.Style { bg: .Some(color(s, "surface")) })
+    v.col("chat-dock", ui.Box { w: .Fixed { pt: 390.0 }, h: .Fill, style: root }) { mut v =>
+        cnv_header(mut v, s)
+        cnv_alerts(mut v, s)
+        if scr == "chat" || scr == "history" || scr == "providers" {
+            cnv_tabs(mut v, s)
+        }
+        v.scroll("chat-scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if scr == "history" {
+                cnv_history_screen(mut v, s)
+            } else if scr == "models" {
+                cnv_models_screen(mut v, s)
+            } else if scr == "providers" {
+                cnv_providers_screen(mut v, s)
+            } else if scr == "custom" {
+                cnv_custom_screen(mut v, s)
+            } else {
+                cnv_chat_screen(mut v, s)
+            }
+        }
+        if scr == "chat" {
+            cnv_composer(mut v, s)
+        }
+    }
+}

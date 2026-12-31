@@ -1,0 +1,34 @@
+namespace desk
+
+/// Only share a bounded excerpt of the active sheet. Never include the
+/// client, notes, assets, mark labels or free-form project metadata.
+pub fn chat_quantities(p: plan.Project, a: plan.Action) -> str {
+    let found = false
+    for page in p.sheets { if page.id == a.sheet { found = true } }
+    if !found { return "" }
+    let r = plan.report(p,a.sheet,a.bid,"")
+    let out = "Sheet ${a.sheet}, bid ${a.bid}, total ${plan.money(r.total)}. Quantities before and after waste:"
+    let names: std.Map<u64,str> = std.Map.new()
+    for c in p.conditions { names.insert(c.id,c.name.clone()) }
+    for line in r.lines {
+        let name = names.get(line.condition) ?? "Item"
+        let text = "\n$name: ${plan.number(line.qty)} ${line.unit}, order ${plan.number(line.order)} ${line.unit}."
+        if out.len()+text.len() > 1400 {
+            out.push("\nAdditional items omitted.")
+            break
+        }
+        out.push(text)
+    }
+    out
+}
+
+test "chat excerpts contain calculated figures but not identifying job fields" {
+    let p = plan.sample()
+    let text = chat_quantities(p,plan.Action {op:"chat-context",sheet:1})
+    assert text.contains("480.8")
+    assert text.contains("White oak")
+    assert !text.contains(p.name)
+    assert !text.contains(p.notes)
+    assert !text.contains(p.sheets[0].asset)
+    assert chat_quantities(p,plan.Action {op:"chat-context",sheet:999}).is_empty()
+}

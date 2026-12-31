@@ -1,8 +1,9 @@
-import test from 'node:test';
+import { test, jest, onTestFinished } from 'bun:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 import { Worker } from 'node:worker_threads';
@@ -17,9 +18,8 @@ const PNG_2 =
 const JPEG_1 =
   'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=';
 
-function makeTempDir(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plumb-store-'));
-  return dir;
+function makeTempDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'plumb-store-'));
 }
 
 function makeProject(overrides = {}) {
@@ -36,8 +36,8 @@ function makeProject(overrides = {}) {
   };
 }
 
-test('persists across reopen on real sqlite file with private mode', (t) => {
-  const dir = makeTempDir(t);
+test('persists across reopen on real sqlite file with private mode', () => {
+  const dir = makeTempDir();
   const dbPath = path.join(dir, 'nested', 'plumb.sqlite');
 
   const store = openStore(dbPath);
@@ -61,7 +61,7 @@ test('persists across reopen on real sqlite file with private mode', (t) => {
   assert.equal(rawDb.includes(Buffer.from(grant.token, 'utf8')), false);
 
   const reopened = openStore(dbPath);
-  t.after(() => reopened.close());
+  onTestFinished(() => reopened.close());
 
   const list = reopened.list();
   assert.equal(list.length, 1);
@@ -90,8 +90,8 @@ test('persists across reopen on real sqlite file with private mode', (t) => {
   });
 });
 
-test('rejects symlink database paths', (t) => {
-  const dir = makeTempDir(t);
+test('rejects symlink database paths', () => {
+  const dir = makeTempDir();
   const realPath = path.join(dir, 'real.sqlite');
   const linkPath = path.join(dir, 'link.sqlite');
   fs.writeFileSync(realPath, '');
@@ -100,11 +100,11 @@ test('rejects symlink database paths', (t) => {
   assert.throws(() => openStore(linkPath), /regular file/i);
 });
 
-test('retains immutable revision history and supports reversible archive', (t) => {
-  const dir = makeTempDir(t);
+test('retains immutable revision history and supports reversible archive', () => {
+  const dir = makeTempDir();
   const dbPath = path.join(dir, 'plumb.sqlite');
   const store = openStore(dbPath);
-  t.after(() => store.close());
+  onTestFinished(() => store.close());
 
   const p1 = store.create(makeProject({ name: 'Draft 1' }));
   const p2 = store.save(p1.id, 1, makeProject({ name: 'Draft 2' }));
@@ -174,7 +174,7 @@ test('retains immutable revision history and supports reversible archive', (t) =
 
   // Direct SQL mutation/deletion blocked by triggers.
   const raw = new DatabaseSync(dbPath);
-  t.after(() => raw.close());
+  onTestFinished(() => raw.close());
   assert.throws(() => raw.exec("DELETE FROM revisions WHERE rev = 1"), /immutable/i);
   assert.throws(() => raw.exec("UPDATE revisions SET name = 'Tampered' WHERE rev = 1"), /immutable/i);
   assert.throws(() => raw.exec("DELETE FROM projects"), /cannot be deleted/i);
@@ -190,12 +190,12 @@ function writeSamplePngs(dir) {
   return sampleDir;
 }
 
-test('enforces asset format, immutability, bundled samples, and cross-project isolation', (t) => {
-  const dir = makeTempDir(t);
+test('enforces asset format, immutability, bundled samples, and cross-project isolation', () => {
+  const dir = makeTempDir();
   const dbPath = path.join(dir, 'plumb.sqlite');
   const sampleDir = writeSamplePngs(dir);
   const store = openStore(dbPath, { sampleDir });
-  t.after(() => store.close());
+  onTestFinished(() => store.close());
 
   const a = store.create(
     makeProject({
@@ -324,18 +324,18 @@ test('enforces asset format, immutability, bundled samples, and cross-project is
 
   // Trigger blocks direct asset tampering.
   const raw = new DatabaseSync(dbPath);
-  t.after(() => raw.close());
+  onTestFinished(() => raw.close());
   assert.throws(() => raw.exec("UPDATE assets SET text = 'evil'"), /immutable/i);
   assert.throws(() => raw.exec("DELETE FROM assets"), /immutable/i);
 });
 
-test('validates built sample PNG files, symlinks, missing files, and cache refresh', (t) => {
-  const dir = makeTempDir(t);
+test('validates built sample PNG files, symlinks, missing files, and cache refresh', () => {
+  const dir = makeTempDir();
   const sampleDir = path.join(dir, 'samples');
   fs.mkdirSync(sampleDir, { recursive: true });
   const dbPath = path.join(dir, 'samples.sqlite');
   const store = openStore(dbPath, { sampleDir });
-  t.after(() => store.close());
+  onTestFinished(() => store.close());
 
   const p = store.create(makeProject({ name: 'Samples' }));
   const groundPath = path.join(sampleDir, 'sample-ground.png');
@@ -362,7 +362,7 @@ test('validates built sample PNG files, symlinks, missing files, and cache refre
 
   // Default target directory maps cleanly whether samples are built yet or not.
   const defaultStore = openStore(path.join(dir, 'default.sqlite'));
-  t.after(() => defaultStore.close());
+  onTestFinished(() => defaultStore.close());
   const dp = defaultStore.create(makeProject({ name: 'Default Samples' }));
   const targetSample = path.resolve('target', 'sample-ground.png');
   if (fs.existsSync(targetSample)) {
@@ -372,11 +372,11 @@ test('validates built sample PNG files, symlinks, missing files, and cache refre
   }
 });
 
-test('manages grants securely with expiry, revocation, and zero secret leaks', (t) => {
-  const dir = makeTempDir(t);
+test('manages grants securely with expiry, revocation, and zero secret leaks', () => {
+  const dir = makeTempDir();
   const dbPath = path.join(dir, 'plumb.sqlite');
   const store = openStore(dbPath);
-  t.after(() => store.close());
+  onTestFinished(() => store.close());
 
   const a = store.create(makeProject({ name: 'Project A' }));
   const b = store.create(makeProject({ name: 'Project B' }));
@@ -432,11 +432,14 @@ test('manages grants securely with expiry, revocation, and zero secret leaks', (
   }
 
   // Expiry enforcement.
-  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const fakeNow = Date.now();
+  jest.useFakeTimers();
+  jest.setSystemTime(fakeNow);
+  onTestFinished(() => jest.useRealTimers());
   const shortGrant = store.issue(a.id, true, 1);
-  t.mock.timers.tick(59999);
+  jest.advanceTimersByTime(59999);
   assert.equal(store.authorize(shortGrant.token).grantId, shortGrant.id);
-  t.mock.timers.tick(1);
+  jest.advanceTimersByTime(1);
   assert.throws(() => store.authorize(shortGrant.token), /invalid or expired/i);
   assert.throws(
     () => store.agentSave(shortGrant.token, 1, makeProject({ name: 'Expired' }), 'r-exp', 'fp-exp'),
@@ -446,7 +449,7 @@ test('manages grants securely with expiry, revocation, and zero secret leaks', (
 
   // DB triggers block widening grant scope, un-revoking, or deleting grants.
   const raw = new DatabaseSync(dbPath);
-  t.after(() => raw.close());
+  onTestFinished(() => raw.close());
   assert.throws(
     () => raw.exec(`UPDATE grants SET write_access = 1 WHERE id = '${readGrant.id}'`),
     /immutable/i,
@@ -458,11 +461,11 @@ test('manages grants securely with expiry, revocation, and zero secret leaks', (
   assert.throws(() => raw.exec('DELETE FROM grants'), /cannot be deleted/i);
 });
 
-test('supports atomic idempotent agentSave and receipt preflight replay', (t) => {
-  const dir = makeTempDir(t);
+test('supports atomic idempotent agentSave and receipt preflight replay', () => {
+  const dir = makeTempDir();
   const dbPath = path.join(dir, 'plumb.sqlite');
   const store = openStore(dbPath);
-  t.after(() => store.close());
+  onTestFinished(() => store.close());
 
   const a = store.create(makeProject({ name: 'Initial' }));
   const b = store.create(makeProject({ name: 'Other' }));
@@ -529,12 +532,12 @@ test('supports atomic idempotent agentSave and receipt preflight replay', (t) =>
   );
 });
 
-test('handles multi-connection and worker-thread concurrency safely', async (t) => {
-  const dir = makeTempDir(t);
+test('handles multi-connection and worker-thread concurrency safely', async () => {
+  const dir = makeTempDir();
   const dbPath = path.join(dir, 'concurrent.sqlite');
   const s1 = openStore(dbPath);
   const s2 = openStore(dbPath);
-  t.after(() => {
+  onTestFinished(() => {
     s1.close();
     s2.close();
   });
@@ -616,4 +619,81 @@ test('handles multi-connection and worker-thread concurrency safely', async (t) 
   }
   assert.equal(s1.read(created.id).rev, 5);
   assert.equal(s1.history(created.id).length, 5);
+});
+
+test('handles multi-process agentSave contention safely', async () => {
+  const dir = makeTempDir();
+  const dbPath = path.join(dir, 'process-concurrent.sqlite');
+  const store = openStore(dbPath);
+  onTestFinished(() => store.close());
+  const created = store.create(makeProject({ name: 'Process Start' }));
+  const grant = store.issue(created.id, true, 30);
+  const storeModulePath = path.resolve('desktop/store.cjs');
+  const childCode = `
+    const { openStore } = require(process.env.PLUMB_STORE_MODULE);
+    const cfg = JSON.parse(process.env.PLUMB_CHILD_CASE);
+    const store = openStore(cfg.dbPath);
+    try {
+      const res = store.agentSave(
+        cfg.token,
+        cfg.rev,
+        { version: 1, name: cfg.name, sheets: [], conditions: [], marks: [], bids: [] },
+        cfg.requestId,
+        cfg.fingerprint,
+      );
+      console.log(JSON.stringify({ ok: true, rev: res.rev, name: res.project.name }));
+    } catch (err) {
+      console.log(JSON.stringify({ ok: false, error: err.message }));
+    } finally {
+      store.close();
+    }
+  `;
+  const runChild = (index) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['-e', childCode], {
+      env: {
+        ...process.env,
+        PLUMB_STORE_MODULE: storeModulePath,
+        PLUMB_CHILD_CASE: JSON.stringify({
+          dbPath,
+          token: grant.token,
+          rev: 1,
+          name: `Process ${index}`,
+          requestId: `process-req-${index}`,
+          fingerprint: `process-fp-${index}`,
+        }),
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code !== 0) {
+        reject(new Error(`child exited with ${code}: ${stderr}`));
+        return;
+      }
+      try {
+        resolve(JSON.parse(stdout.trim()));
+      } catch (err) {
+        reject(new Error(`invalid child output: ${stdout} ${stderr}: ${err.message}`));
+      }
+    });
+  });
+
+  const outcomes = await Promise.all(Array.from({ length: 6 }, (_, i) => runChild(i)));
+  const winners = outcomes.filter((o) => o.ok);
+  const losers = outcomes.filter((o) => !o.ok);
+  assert.equal(winners.length, 1);
+  assert.equal(winners[0].rev, 2);
+  assert.equal(losers.length, 5);
+  for (const loser of losers) {
+    assert.match(loser.error, /stale/i);
+  }
+  assert.equal(store.read(created.id).rev, 2);
+  assert.equal(store.read(created.id).project.name, winners[0].name);
+  assert.equal(store.history(created.id).length, 2);
 });

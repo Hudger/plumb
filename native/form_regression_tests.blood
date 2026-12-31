@@ -1,0 +1,94 @@
+namespace studio
+
+priv fn fr_state() -> State {
+    State { project: plan.sample(), sheet: 1 }
+}
+
+priv fn fr_field(s: State, key: str) -> str {
+    s.action.fields.get(key) ?? "<missing>"
+}
+
+test "plain new project uses fresh defaults not previous markup tax unit" {
+    let s = fr_state()
+    s.project.unit = "m"
+    s.project.markup = 20.0
+    s.project.tax = 8.0
+    open_form(mut s, "new")
+    assert value(s, "name") == "New project"
+    assert value(s, "status") == "Bidding"
+    assert value(s, "unit") == "ft"
+    assert value(s, "markup") == "0"
+    assert value(s, "tax") == "0"
+    assert value(s, "client") == ""
+    assert form_action(mut s, "form:save", 0)
+    assert s.command == "new" && s.action.op == "project"
+    assert fr_field(s, "unit") == "ft"
+    assert fr_field(s, "markup") == "0"
+    assert fr_field(s, "tax") == "0"
+}
+
+test "condition freeze toggles lock and blocks saves while locked" {
+    let s = fr_state()
+    open_form(mut s, "condition", 4)
+    assert s.editing == 4
+    assert form_action(mut s, "form:freeze", 4)
+    assert s.command == "apply" && s.action.op == "freeze" && s.action.id == 4
+    assert plan.apply(mut s.project, s.action.clone()) == ""
+    assert s.project.conditions[0].locked
+    s.command = ""
+    open_form(mut s, "condition", 4)
+    edit(mut s, "name", "White oak II")
+    assert form_action(mut s, "form:save", 0)
+    assert s.command == "" && s.panel == "condition" && !s.error.is_empty()
+    assert form_action(mut s, "form:freeze", 4)
+    assert s.command == "apply" && s.action.op == "freeze" && s.action.id == 4
+    assert plan.apply(mut s.project, s.action.clone()) == ""
+    assert !s.project.conditions[0].locked
+    s.command = ""
+    open_form(mut s, "condition", 4)
+    edit(mut s, "name", "White oak II")
+    assert form_action(mut s, "form:save", 0)
+    assert s.action.op == "condition" && s.action.id == 4
+    assert fr_field(s, "name") == "White oak II"
+}
+
+test "condition freeze on new condition queues nothing" {
+    let s = fr_state()
+    open_form(mut s, "condition", 0)
+    assert form_action(mut s, "form:freeze", 0)
+    assert s.command == "" && s.panel == "condition" && !s.error.is_empty()
+}
+
+test "detected pdf scale applies as unverified direct scale" {
+    let s = fr_state()
+    s.project.sheets[0].ppi = 100.0
+    open_form(mut s, "sheet", 1)
+    assert value(s, "pdfScale").is_empty()
+    assert form_action(mut s, "form:pdf-scale", 1)
+    assert s.command == "" && s.panel == "sheet" && !s.error.is_empty()
+    edit(mut s, "pdfScale", "0.5")
+    edit(mut s, "pdfLabel", "1:48")
+    assert form_action(mut s, "form:pdf-scale", 1)
+    assert s.command == "apply" && s.action.op == "scale" && s.action.sheet == 1
+    assert fr_field(s, "scale") == "0.5"
+    assert fr_field(s, "verified") == "no"
+    assert !s.action.fields.contains("preset")
+    assert plan.apply(mut s.project, s.action.clone()) == ""
+    assert s.project.sheets[0].scale == 0.5
+    assert !s.project.sheets[0].verified
+    assert s.project.unit == "ft"
+}
+
+test "pdf scale button only surfaces when pdfScale present" {
+    let s = fr_state()
+    s.project.sheets[0].ppi = 100.0
+    open_form(mut s, "sheet", 1)
+    let v = ui.View.empty<Msg>(360.0, 1200.0)
+    draw_form(mut v, s)
+    let base = v.node_count()
+    edit(mut s, "pdfScale", "0.04")
+    edit(mut s, "pdfLabel", "1:48")
+    let w = ui.View.empty<Msg>(360.0, 1200.0)
+    draw_form(mut w, s)
+    assert w.node_count() > base
+}

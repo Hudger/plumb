@@ -1,5 +1,12 @@
 name: Native desktop journeys
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Host to exercise
+        type: choice
+        default: all
+        options: [all, windows-2025, macos-15, ubuntu-24.04]
 
 permissions:
   contents: read
@@ -12,9 +19,6 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 24
       - name: Build the portable Blood application
         run: |
           set -euo pipefail
@@ -24,8 +28,8 @@ jobs:
           tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
           export PATH="$RUNNER_TEMP/blood:/usr/lib/llvm-18/bin:$PATH"
           blood pkg fetch
-          npm ci
-          npm run build -- --release
+          mkdir -p target
+          blood build desk.render --target wasm32-unknown-unknown --emit cdylib --dev -o target/plumb.wasm
           sha256sum target/plumb.wasm > target/engine.sha256
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -41,36 +45,163 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, macos-15]
+        os: ${{ fromJSON(inputs.platform == 'all' && '["ubuntu-24.04","macos-15","windows-2025"]' || format('["{0}"]', inputs.platform)) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 12
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          node-version: 24
+          bun-version: 1.4.2
+      - name: Install Blood 0.0.26
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$RUNNER_OS" in
+            Linux) ASSET=blood-0.0.26-linux-x86_64.tar.gz; EXPECT=48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6 ;;
+            macOS) ASSET=blood-0.0.26-macos-arm64.tar.gz; EXPECT=d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028 ;;
+            Windows) ASSET=blood-0.0.26-windows-x86_64.zip; EXPECT=99ce754484151e748bb0a02d67c5e2889c25ba56f1b1a805a28bc4d96d3f3cbb ;;
+          esac
+          mkdir -p "$RUNNER_TEMP/blood"
+          curl -fsSL --retry 2 "https://github.com/anomalyco/blood/releases/download/v0.0.26/$ASSET" -o "$RUNNER_TEMP/blood-pkg"
+          cd "$RUNNER_TEMP"
+          if [ "$RUNNER_OS" = macOS ]; then echo "$EXPECT  blood-pkg" | shasum -a 256 --check -; else echo "$EXPECT  blood-pkg" | sha256sum --check -; fi
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            pwsh -NoProfile -Command '[IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $env:RUNNER_TEMP "blood-pkg"),(Join-Path $env:RUNNER_TEMP "blood"))'
+          else
+            tar -xzf "$RUNNER_TEMP/blood-pkg" -C "$RUNNER_TEMP/blood"
+          fi
+          executable=$(find "$PWD/blood" -type f \( -name blood -o -name blood.exe \) -print | sed -n '1p')
+          test -f "$executable"
+          bindir=$(dirname "$executable")
+          if [ "$RUNNER_OS" = Windows ]; then cygpath -w "$bindir" >> "$GITHUB_PATH"; else echo "$bindir" >> "$GITHUB_PATH"; fi
+      - name: Install Linux desktop dependencies and wgpu-native v29
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" != "Linux" ]; then echo "skip: $RUNNER_OS"; exit 0; fi
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang-19 lld-19 pkg-config libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev mesa-vulkan-drivers xvfb unzip
+          echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
+          curl -fsSL --retry 2 https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip -o "$RUNNER_TEMP/wgpu.zip"
+          echo "95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a  $RUNNER_TEMP/wgpu.zip" | sha256sum --check -
+          mkdir -p "$RUNNER_TEMP/wgpu-native"
+          unzip -q -o "$RUNNER_TEMP/wgpu.zip" -d "$RUNNER_TEMP/wgpu-native"
+          sudo mkdir -p /usr/local/include /usr/local/lib
+          sudo cp -r "$RUNNER_TEMP/wgpu-native/include/webgpu" /usr/local/include/
+          sudo cp "$RUNNER_TEMP/wgpu-native/lib/libwgpu_native.so" /usr/local/lib/libwgpu_native.so
+          sudo ldconfig
+          test -f /usr/local/include/webgpu/webgpu.h
+          test -f /usr/local/include/webgpu/wgpu.h
+      - name: Enable the Windows x64 development tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          foreach ($name in 'INCLUDE','LIB','LIBPATH','WindowsSdkDir','WindowsSDKVersion','VCToolsInstallDir','VCINSTALLDIR','VSINSTALLDIR') {
+            "$name=$([Environment]::GetEnvironmentVariable($name))" >> $env:GITHUB_ENV
+          }
+          $env:Path.Split(';') | Where-Object { $_ -match 'Visual Studio|Windows Kits|LLVM' } >> $env:GITHUB_PATH
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: engine-${{ github.sha }}
           path: target
-      - name: Launch Electron and exercise the native desktop
+      - name: Verify toolchain
         shell: bash
-        env:
-          PLUMB_SCREENSHOTS: ${{ github.workspace }}/evidence
         run: |
           set -euo pipefail
-          mkdir evidence
-          node -e "console.log(process.platform,process.arch,require('node:os').release(),process.env.GITHUB_SHA)" > evidence/platform.txt
-          node -e "const fs=require('node:fs'), hash=require('node:crypto').createHash('sha256').update(fs.readFileSync('target/plumb.wasm')).digest('hex');require('node:assert/strict').equal(hash,fs.readFileSync('target/engine.sha256','utf8').slice(0,64)); console.log(hash)" >> evidence/platform.txt
-          npm ci
-          npm run build -- --assets
-          npm run test:desktop 2>&1 | tee evidence/journeys.txt
+          blood --version
+          bun --version
+          test "$(bun --version)" = "1.4.2"
+          clang --version
+          bun -e "const fs=require('node:fs');require('node:assert/strict').equal(new Bun.CryptoHasher('sha256').update(fs.readFileSync('target/plumb.wasm')).digest('hex'),fs.readFileSync('target/engine.sha256','utf8').slice(0,64))"
+      - name: Fetch Blood packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          blood pkg fetch
+      - name: Install JS dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile
+      - name: Build desktop and engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun scripts/build.mjs --native
+          test -f target/plumb.wasm
+          if [ "$RUNNER_OS" = "Windows" ]; then test -f target/Plumb.exe; else test -f target/Plumb; fi
+      - name: Run native desktop journey
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target/qa
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            xvfb-run -a -s "-screen 0 1680x1100x24" bun scripts/launch.mjs --smoke 2>&1 | tee target/qa/window.txt
+            xvfb-run -a -s "-screen 0 1680x1100x24" bun run test:desktop 2>&1 | tee target/qa/journeys.txt
+          else
+            bun run test:desktop 2>&1 | tee target/qa/journeys.txt
+          fi
+          ls -la target/qa/
+      - name: Package and run the packaged app smoke test
+        shell: bash
+        run: |
+          set -uo pipefail
+          mkdir -p target/qa
+          workspace=$PWD
+          log="$workspace/target/qa/packaged.txt"
+          : > "$log"
+          echo "== bun run package ==" | tee -a "$log"
+          bun run package 2>&1 | tee -a "$log"
+          package_status=${PIPESTATUS[0]}
+          if [ "$package_status" -ne 0 ]; then
+            echo "bun run package failed with exit status $package_status" | tee -a "$log"
+            exit "$package_status"
+          fi
+          case "$RUNNER_OS" in
+            Linux) launcher=$(find "$workspace/dist" -type f -name plumb -print | head -n 1) ;;
+            macOS) launcher=$(find "$workspace/dist" -type f -path "*/Plumb.app/Contents/MacOS/Plumb" -print | head -n 1) ;;
+            Windows) launcher=$(find "$workspace/dist" -type f -name "plumb.cmd" -print | head -n 1) ;;
+            *) echo "unsupported runner OS: $RUNNER_OS" | tee -a "$log"; exit 1 ;;
+          esac
+          if [ -z "$launcher" ] || [ ! -f "$launcher" ]; then
+            echo "packaged launcher not found under $workspace/dist" | tee -a "$log"
+            ls -laR "$workspace/dist" | tee -a "$log" || true
+            exit 1
+          fi
+          outside=$(mktemp -d "${RUNNER_TEMP:-/tmp}/plumb-packaged-smoke.XXXXXX")
+          echo "== packaged --smoke (cwd $outside) ==" | tee -a "$log"
+          echo "launcher: $launcher --smoke" | tee -a "$log"
+          smoke_status=0
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            (cd "$outside" && xvfb-run -a -s "-screen 0 1680x1100x24" "$launcher" --smoke) 2>&1 | tee -a "$log"
+            smoke_status=${PIPESTATUS[0]}
+          elif [ "$RUNNER_OS" = "Windows" ]; then
+            win_launcher=$(cygpath -w "$launcher")
+            (cd "$outside" && cmd.exe //c "$win_launcher --smoke") 2>&1 | tee -a "$log"
+            smoke_status=${PIPESTATUS[0]}
+          else
+            (cd "$outside" && "$launcher" --smoke) 2>&1 | tee -a "$log"
+            smoke_status=${PIPESTATUS[0]}
+          fi
+          if [ "$smoke_status" -ne 0 ]; then
+            echo "packaged --smoke failed with exit status $smoke_status" | tee -a "$log"
+            exit "$smoke_status"
+          fi
+          if ! grep -F "PASS native window and drawing" "$log" > /dev/null; then
+            echo "packaged --smoke did not report success" | tee -a "$log"
+            exit 1
+          fi
+          echo "packaged --smoke passed" | tee -a "$log"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: desktop-${{ matrix.os }}-${{ github.sha }}
-          path: evidence/
+          path: target/qa/
           if-no-files-found: error
           retention-days: 14

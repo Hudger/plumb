@@ -1,0 +1,68 @@
+namespace desk
+
+@derive(std.Json)
+pub struct ChatMessage {
+    pub role: str = ""
+    pub text: str = ""
+}
+
+@derive(std.Json)
+pub struct ChatThread {
+    pub id: str = ""
+    pub title: str = ""
+}
+
+@derive(std.Json)
+pub struct ChatProfile {
+    pub id: str = ""
+    pub name: str = ""
+    pub protocol: str = ""
+    pub url: str = ""
+    pub model: str = ""
+    pub hasKey: bool = false
+    pub sessionOnly: bool = false
+}
+
+@derive(std.Json)
+pub struct ChatModel {
+    pub id: str = ""
+    pub name: str = ""
+    pub context: str = ""
+    pub input: str = ""
+    pub output: str = ""
+    pub reasoning: str = ""
+}
+
+@derive(std.Json)
+pub struct ChatProvider {
+    pub id: str = ""
+    pub name: str = ""
+    pub protocol: str = ""
+    pub url: str = ""
+    pub models: Vec<ChatModel> = []
+    pub modelCount: u64 = 0
+}
+
+@derive(std.Json)
+pub struct ChatView {
+    pub screen: str = "chat"
+    pub messages: Vec<ChatMessage> = []
+    pub threads: Vec<ChatThread> = []
+    pub threadId: str = ""
+    pub profiles: Vec<ChatProfile> = []
+    pub profileId: str = ""
+    pub presets: ChatProfile = ChatProfile {}
+    pub providers: Vec<ChatProvider> = []
+    pub providerId: str = ""
+    pub modelId: str = ""
+    pub providerQuery: str = ""
+    pub modelQuery: str = ""
+    pub threadQuery: str = ""
+    pub draft: str = ""
+    pub includeContext: bool = false
+    pub contextLabel: str = ""
+    pub status: str = ""
+    pub error: str = ""
+    pub busy: bool = false
+    pub signedIn: bool = false
+}

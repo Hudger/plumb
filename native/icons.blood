@@ -1,0 +1,58 @@
+namespace studio
+
+@derive(std.Json)
+struct Sprite {
+    name: str
+    png: Vec<u8>
+}
+
+fn upload_icons(mut s: State,mut r: ui.app.Runner<ui.app.Main,Msg>) needs {ui.WindowHost} {
+    let _=r.with_window(ui.app.MAIN,|mut win| {
+        for sprite in s.badges {
+            if s.icons.contains(sprite.name) || sprite.png.len()>32768 { continue }
+            let pixels:Vec<u8>=[]
+            let .Ok(size)=try image.decode_into(sprite.png,image.Caps.default(),mut pixels) else { continue }
+            if size.w>128 || size.h>128 { continue }
+            let id=win.upload_image(pixels,size.w.to_u64(),size.h.to_u64())
+            if !id.is_none() { s.icons.insert(sprite.name.clone(),id) }
+        }
+    })
+    s.badges.clear()
+}
+
+fn load_tools(mut s:State,mut r:ui.app.Runner<ui.app.Main,Msg>) needs {std.sys.Fs,ui.WindowHost} {
+    let .Ok(bytes)=try std.sys.Fs.read("target/tools.json") else { return }
+    s.badges=std.json.decode_bytes<Vec<Sprite>>(bytes) catch {std.json.Bad=>return}
+    upload_icons(mut s,mut r)
+}
+
+fn badge(mut v:ui.View<Msg>,s:State,name:str,variant:str,size:f32) {
+    let .Ok(icon)=try s.icons.get("$name-$variant") else {return}
+    v.image("icon-$name",ui.Size {w:size,h:size},icon)
+}
+
+fn tool(mut v:ui.View<Msg>,s:State,key:str,label:str,op:str,compact:bool=false) {
+    let selected=s.tool==key
+    let primary=key=="assistant" && !s.chat_open
+    let variant=if primary || s.dark {"light"} else if selected {"accent"} else {"normal"}
+    if !s.icons.contains("$key-$variant") {
+        button(mut v,s,key,label,op,0,if selected {"active"} else {""})
+        return
+    }
+    let bg=if selected {ui.Color.from_rgb(if s.dark {0x352a52u32} else {0xeee8ffu32},1.0)} else if primary {color(s,"accent")} else {ui.Color.clear()}
+    let role=if primary {"onAccent"} else if selected {"accentText"} else {"ink"}
+    let style=v.style(ui.Style {
+        bg:.Some(bg),radius:7.0,focus_for:v.scope_id().child(key)
+        hover_bg:.Some(color(s,if primary {"accentHover"} else {"hover"}))
+        pressed_bg:.Some(color(s,if primary {"accentPress"} else {"soft"}))
+    })
+    v.row(key,ui.Box {w:.Hug,h:.Fixed {pt:34.0},gap:6.0,align:.Center,style,pad:ui.Insets.xy(9.0,0.0)}) { mut v =>
+        badge(mut v,s,key,variant,17.0)
+        if !compact {
+            let ink=v.style(ui.Style {font:ui.Font.sized(13.0,ui.FACE_USER+1u8),color:.Some(color(s,role))})
+            v.text("caption",label,ink)
+        }
+    }
+    v.on_click(.Act(op.clone(),0))
+    v.describe_click_label(label)
+}

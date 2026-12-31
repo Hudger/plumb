@@ -1,0 +1,361 @@
+namespace studio
+
+@derive(std.Json)
+struct Hit {
+    sheet: u64 = 0
+    name: str = ""
+    points: Vec<plan.Point> = []
+}
+
+@derive(std.Json)
+struct GuideAdvice {
+    ok: bool = false
+    kind: str = ""
+    review: str = ""
+    error: str = ""
+}
+
+@derive(std.Json)
+struct Item {
+    id: str = ""
+    name: str = ""
+    archived: bool = false
+    rev: u64 = 0
+}
+
+@derive(std.Json)
+struct SharedInfo {
+    rev: u64 = 0
+}
+
+@derive(std.Json)
+struct Request {
+    op: str
+    id: str = ""
+    rev: u64 = 0
+    sheet: u64 = 0
+    bid: u64 = 0
+    index: u64 = 0
+    argument: str = ""
+    overlay: str = ""
+    project: plan.Project = plan.Project {}
+    action: plan.Action = plan.Action {op:""}
+    fields: Map<str,str> = Map.new()
+    chat: desk.ChatView = desk.ChatView {}
+}
+
+@derive(std.Json)
+struct Reply {
+    share: SharedInfo = SharedInfo {}
+    badges: Vec<Sprite> = []
+    hits: Vec<Hit> = []
+    suggestion: Option<plan.Suggestion> = .None
+    guide: GuideAdvice = GuideAdvice {}
+    token: str = ""
+    id: str = ""
+    rev: u64 = 0
+    project: plan.Project = plan.Project {}
+    items: Vec<Item> = []
+    error: str = ""
+    path: str = ""
+    status: str = ""
+    summary: str = ""
+    chat: desk.ChatView = desk.ChatView {}
+}
+
+priv fn exchange(mut child: std.sys.IoChild, request: Request) -> Reply fails { std.sys.IoError } {
+    let line = std.json.encode(request)
+    line.push("\n")
+    child.write_all(std.bytes.of_str(line))?
+    let output = std.bytes.Bytes.new()
+    loop {
+        if child.read_stdout_some(mut output)? == 0 { return Reply {error:"The workspace helper stopped."} }
+        if output.len() > 67108864 { return Reply {error:"This project exceeds the workspace size limit."} }
+        if output.byte(output.len()-1) == '\n' { break }
+    }
+    let body = output.to_str() catch { std.Malformed => return Reply {error:"Invalid workspace encoding."} }
+    std.json.decode<Reply>(body) catch { std.json.Bad => Reply {error:"Invalid reply from the workspace helper."} }
+}
+
+fn call_host(mut child: std.sys.IoChild, request: Request) -> Reply {
+    exchange(mut child,request) catch { std.sys.IoError { .. } => Reply {error:"The workspace helper is unavailable. Reopen Plumb."} }
+}
+
+fn fit(mut s: State) {
+    s.zoom = 1.0
+    s.pan_x = 0.0
+    s.pan_y = 0.0
+}
+
+fn scope_report(mut s: State) {
+    let sheet = if s.tab == "takeoff" { s.sheet } else { 0u64 }
+    s.report = plan.report(s.project,sheet,s.bid,"")
+}
+
+fn accept_record(mut s: State, reply: Reply) {
+    let error = plan.validate(reply.project)
+    if !error.is_empty() { s.error = error.clone(); return }
+    if reply.id != s.id {
+        s.chat = desk.ChatView {}
+        s.chat_open = false
+        s.sheet = 0
+        s.condition = 0
+        s.bid = 0
+        s.tab = "takeoff"
+        s.tool = "select"
+        fit(mut s)
+    }
+    s.id = reply.id.clone()
+    s.rev = reply.rev
+    s.project = reply.project.clone()
+    s.selected.clear()
+    s.tile_cells.clear()
+    s.hits.clear()
+    s.points.clear()
+    s.summary = ""
+    s.preview = plan.Project {}
+    panel(mut s,"")
+    let has_page = false
+    let has_condition = false
+    let has_bid = false
+    for page in s.project.sheets { if page.id == s.sheet { has_page = true } }
+    for c in s.project.conditions { if c.id == s.condition { has_condition = true } }
+    for b in s.project.bids { if b.id == s.bid { has_bid = true } }
+    if !has_page { s.sheet = if s.project.sheets.is_empty() { 0u64 } else { s.project.sheets[0].id } }
+    if !has_condition { s.condition = if s.project.conditions.is_empty() { 0u64 } else { s.project.conditions[0].id } }
+    if !has_bid && s.bid!=999999999 { s.bid = 0 }
+    scope_report(mut s)
+    s.refresh = true
+}
+
+priv fn artwork(s: State, p: plan.Project, editing: bool = true) -> str {
+    let selected = if !editing || s.selected.is_empty() { 0u64 } else { s.selected[0] }
+    let view = desk.View {sheet:s.sheet,bid:s.bid,selected,legend:s.legend}
+    if editing { view.selection=s.selected.clone() }
+    let svg = desk.overlay(p,view,plan.report(p,s.sheet,s.bid,""))
+    for cell in s.tile_cells {
+        let ink = if cell.cut { "#e08b15" } else { "#168e77" }
+        svg.push("<rect x='${cell.x}' y='${cell.y}' width='${cell.w}' height='${cell.h}' stroke='$ink' fill='$ink' fill-opacity='0.15' stroke-width='0.6'/>")
+    }
+    svg
+}
+
+priv fn render_mode(s: State) -> str {
+    for page in s.project.sheets { if page.id == s.sheet && page.overlay != 0 { return s.mode.clone() } }
+    "base"
+}
+
+fn paint_sheet(mut s: State, mut r: ui.app.Runner<ui.app.Main,Msg>, mut child: std.sys.IoChild) needs { std.sys.Fs, ui.WindowHost } {
+    s.refresh = false
+    if s.sheet == 0 { return }
+    let p = if s.summary.is_empty() { s.project.clone() } else { s.preview.clone() }
+    let svg = artwork(s,p)
+    let result = call_host(mut child, Request {op:"render",id:s.id.clone(),rev:s.rev,sheet:s.sheet,bid:s.bid,project:move p,overlay:move svg,argument:render_mode(s)})
+    if !result.error.is_empty() { s.error = result.error.clone(); s.image = ui.ImageId.none(); return }
+    let .Ok(bytes) = try std.sys.Fs.read(result.path) else { s.error = "Cannot open the sheet preview."; s.image = ui.ImageId.none(); return }
+    let pixels: Vec<u8> = []
+    let .Ok(size) = try image.decode_into(bytes,image.Caps.default(),mut pixels) else { s.error = "Cannot decode the sheet preview."; s.image = ui.ImageId.none(); return }
+    let id = s.image
+    let _ = r.with_window(ui.app.MAIN, |mut win| {
+        if id == ui.ImageId.none() {
+            id = win.upload_image(pixels,size.w.to_u64(),size.h.to_u64())
+        } else {
+            id = win.replace_image(id,pixels,size.w.to_u64(),size.h.to_u64())
+        }
+    })
+    s.image = id
+}
+
+fn review_matches(mut s: State) {
+    let radius=for page in s.project.sheets {
+        if page.id==s.sheet { break page.width.max(page.height)/145.0 }
+    } else { 0.0 }
+    let occupied: Vec<plan.Point>=[]
+    for m in s.project.marks {
+        if m.kind=="count" && m.sheet==s.sheet && m.bid==s.bid && m.condition==s.condition && !m.points.is_empty() {
+            occupied.push(m.points[0])
+        }
+    }
+    s.points.clear()
+    for i in 0..s.hits.len() {
+        if s.hits[i].points.is_empty() { continue }
+        let pt=s.hits[i].points[0]
+        let duplicate=for other in occupied {
+            if plan.distance(pt,other)<=radius { break true }
+        } else { false }
+        if duplicate { edit(mut s,"omit-$i","yes") } else { s.points.push(pt) }
+    }
+}
+
+fn dispatch(mut s: State, mut child: std.sys.IoChild) {
+    let op = s.command.clone()
+    s.command = ""
+    let req = Request { op:op.clone(),id:s.id.clone(),rev:s.rev,sheet:s.sheet,bid:s.bid,argument:s.argument.clone(),index:s.index }
+    s.argument = ""
+    if op=="group" {
+        if s.points.len()!=2 { s.error="Draw a rectangle around the group."; return }
+        let a=s.points[0]
+        let b=s.points[1]
+        s.selected.clear()
+        for m in s.project.marks {
+            if m.sheet!=s.sheet || m.bid!=s.bid || m.parent!=0 { continue }
+            let eligible=for c in s.project.conditions {
+                if c.id==m.condition { break !c.locked && !c.hidden }
+            } else { false }
+            if !eligible { continue }
+            let inside=for p in m.points {
+                if p.x<a.x.min(b.x) || p.x>a.x.max(b.x) || p.y<a.y.min(b.y) || p.y>a.y.max(b.y) { break false }
+            } else { true }
+            if inside { s.selected.push(m.id) }
+        }
+        s.points.clear()
+        if s.selected.is_empty() || s.selected.len()>100 { s.error="Enclose 1–100 unlocked measurements."; return }
+        panel(mut s,"destination")
+        s.refresh=true
+        return
+    }
+    if op=="template" {
+        req.op="new"
+        req.project=plan.rate_template(s.project)
+    } else if op == "apply" || op == "new" {
+        if s.action.op == "delete" || s.action.op == "join-paths" {
+            let confirm = call_host(mut child,Request {op:"confirm",argument:"Replace or remove the selected measurements? The current version stays in history."})
+            if confirm.status != "ok" { s.error = confirm.error.clone(); return }
+        }
+        if op == "apply" { req.project = s.project.clone(); req.op = "save" }
+        let error = plan.apply(mut req.project,s.action)
+        if !error.is_empty() { s.error = error.clone(); return }
+        req.action = s.action.clone()
+    } else if op == "approve" {
+        if s.summary.is_empty() || s.preview_rev != s.rev { s.error = "The drawing changed. Ask for a new proposal."; return }
+        let confirm=call_host(mut child,Request {op:"confirm",argument:"Apply these proposed measurements?\n${s.summary}"})
+        if confirm.status!="ok" { s.error=confirm.error.clone(); return }
+        req.op = "save"
+        req.project = s.preview.clone()
+        req.action = plan.Action {op:"approved-takeoff"}
+    } else if op == "open" {
+        req.id = req.argument.clone()
+    } else if op=="unarchive" {
+        if s.index>=s.items.len() || !s.items[s.index].archived { s.error="Refresh the project list."; return }
+        req.id=s.items[s.index].id.clone()
+        req.rev=s.items[s.index].rev
+    } else if op == "export-png" || op == "export-pdf" {
+        req.project = s.project.clone()
+        req.overlay = artwork(s,s.project,false)
+        req.argument = render_mode(s)
+    } else if op == "csv" {
+        req.project = s.project.clone()
+        req.argument = plan.export_csv(s.project,s.report)
+    } else if op == "assist" {
+        req.fields.insert("task",if s.panel=="condition" { "classify" } else { "review" })
+    } else if op == "find" {
+        req.sheet = 0
+    } else if op == "symbols" {
+        req.action = plan.Action {op:"symbols",points:s.points.clone()}
+    } else if op == "grant" {
+        let label = if req.argument=="write" { "editor" } else { "read-only" }
+        let confirm = call_host(mut child,Request {op:"confirm",argument:"Create a one-hour $label grant for ${s.project.name}?"})
+        if confirm.status!="ok" { s.error = confirm.error.clone(); return }
+    } else if op == "chat" {
+        req.chat = s.chat.clone()
+        req.fields = s.fields.clone()
+    } else if op == "tiles" {
+        let layout = plan.tile_layout(s.project,s.action)
+        s.error = layout.error.clone()
+        if !s.error.is_empty() { return }
+        s.tile_cells = layout.cells.clone()
+        s.refresh = true
+        s.status = "${layout.whole} whole tiles   ·   ${layout.cut} cuts   ·   ${plan.number(layout.area)} ${s.project.unit}²"
+        return
+    } else {
+        if op=="backup" && req.argument=="sheet" { req.fields.insert("sheets","${s.sheet}") }
+    }
+    let reply = call_host(mut child,req)
+    s.error = reply.error.clone()
+    if !reply.status.is_empty() { s.status = reply.status.clone() }
+    if op == "chat" {
+        s.badges = reply.badges.clone()
+        s.chat = reply.chat.clone()
+        if req.argument == "custom-endpoint" { edit(mut s,"api_key","") }
+        if !reply.summary.is_empty() {
+            let problem = plan.validate(reply.project)
+            if !problem.is_empty() { s.error = problem.clone(); return }
+            s.preview = reply.project.clone()
+            s.summary = reply.summary.clone()
+            s.preview_rev = s.rev
+            s.tab="takeoff"
+            s.points.clear()
+            s.selected.clear()
+            s.tile_cells.clear()
+            scope_report(mut s)
+            fit(mut s)
+            panel(mut s,"proposal")
+            s.refresh = true
+        }
+        if !s.chat.busy { edit(mut s,"draft",s.chat.draft.clone()) }
+        if req.argument == "model-select" || req.argument == "open-custom" { s.fields = Map.new() }
+        return
+    }
+    if !s.error.is_empty() { return }
+    if op=="find" || op=="symbols" {
+        s.hits = reply.hits.clone()
+        s.points.clear()
+        panel(mut s,if op=="find" { "search" } else { "candidates" })
+        if op=="find" { edit(mut s,"query",req.argument) }
+        if op=="symbols" { review_matches(mut s) }
+        return
+    }
+    if op=="suggest-sheet" {
+        if reply.suggestion is .Some(advice) {
+            if !advice.name.is_empty() { edit(mut s,"name",advice.name) }
+            if advice.scale>0.0 {
+                edit(mut s,"pdfScale","${advice.scale}")
+                edit(mut s,"pdfLabel",advice.label)
+                s.status = "Check printed scale: ${advice.label}"
+            }
+        }
+        return
+    }
+    if op=="assist" {
+        if !reply.guide.ok { s.error = "No suggestion available. Check the configured guide or continue manually."; return }
+        if !reply.guide.kind.is_empty() { edit(mut s,"kind",reply.guide.kind); s.status = "Suggested measurement. Review before saving." }
+        if !reply.guide.review.is_empty() { edit(mut s,"review",reply.guide.review) }
+        return
+    }
+    if reply.status=="cancelled" { return }
+    if op=="sharing" || op=="publish" {
+        panel(mut s,"sharing")
+        edit(mut s,"folder",reply.path)
+        edit(mut s,"sharedRev","${reply.share.rev}")
+        return
+    }
+    if op=="sync" && reply.status=="conflict" {
+        edit(mut s,"conflict","yes")
+        return
+    }
+    if op=="archive" || op=="unarchive" {
+        if op=="archive" { s.command="startup" } else { s.command="open"; s.argument=reply.id.clone() }
+        return
+    }
+    if op=="grant" { s.grant = reply.token.clone(); return }
+    if op=="history" || op=="grants" || op=="revoke" {
+        if op!="history" {
+            let info = call_host(mut child,Request {op:"info"})
+            s.db_path = info.path.clone()
+        }
+        if op=="revoke" { s.command = "grants"; return }
+        s.items = reply.items.clone()
+        panel(mut s,op)
+        return
+    }
+    if op!="join" && !reply.path.is_empty() { s.saved_path = reply.path.clone(); s.status = "File saved"; panel(mut s,"") }
+    if op == "list" { s.items = reply.items.clone(); panel(mut s,"projects"); return }
+    if !reply.id.is_empty() && reply.rev > 0 {
+        let next = s.project.next
+        accept_record(mut s,reply)
+        if !s.error.is_empty() { return }
+        if op == "apply" && s.action.op == "condition" && s.action.id == 0 { s.condition = next }
+        if op=="apply" && s.action.op=="bid" && s.action.id==0 { s.bid=next; scope_report(mut s) }
+        if op == "import" && !s.project.sheets.is_empty() { s.sheet = s.project.sheets[s.project.sheets.len()-1].id; fit(mut s); scope_report(mut s) }
+    }
+}

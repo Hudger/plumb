@@ -4,103 +4,116 @@
 
 # Plumb
 
-Measure a drawing, price the work and trace any quantity back to the marks that produced it. Plumb is an open-source desktop app for construction estimators. Your projects live on your computer.
+Measure a construction drawing, price the work and trace each quantity back to the marks behind it. Plumb is a native desktop app for **macOS, Windows and Linux**. Projects stay on your computer. No account or model key required.
 
-[Product tour](https://plumb.hudger.com/) · [Get started](#get-started) · [Build a desktop bundle](docs/packaging.md) · [Connect an agent](docs/agents.md) · [Optional AI](docs/guide.md) · [MIT license](LICENSE)
+[Product tour](https://plumb.hudger.com/takeoff) · [Get started](#get-started) · [Build a bundle](docs/packaging.md) · [Assistant](docs/guide.md) · [MCP server](docs/agents.md) · [MIT license](LICENSE)
 
-![Juniper House floor plan in Plumb. Colored rooms show flooring areas, a line measures cabinetry, and circles count doors.](docs/readme/takeoff.png)
+![Plumb open on the Juniper House ground floor. Color-coded rooms, cabinet lengths and door counts sit alongside their quantities.](docs/readme/takeoff.png)
 
-## Try a takeoff
+## Try Juniper House
 
-Plumb opens **Juniper House**, a fictional three-sheet project with measurements and rates you can edit. No account, server or model key required.
+The sample opens with three drawings, six interior doors and an **$18,670.59** base bid. Try these checks before importing your own plans.
 
-1. **Check a quantity.** Open **Summary**, expand **White oak** and click **Trace** beside Dining. The highlighted room accounts for 129.92 of the 480.8 square feet of oak.
-2. **Change the price.** In **Estimate**, edit a material rate or waste allowance. Plumb applies waste to the material order, keeps labor tied to measured work, and shows markup and tax separately.
-3. **Compare revisions.** On A101, open **Compare revisions** and choose A102. Switch between sheets or overlay them to see where the kitchen grew.
-4. **Hand off the job.** Export a marked plan or estimate as PDF, save the numbers as CSV, or send a `.plumb` package with all or selected sheets. Each package opens as a separate project.
+1. **Find the flooring.** Open **Summary** and select **Trace** next to Dining under White oak. That room contributes 129.92 ft² to a 480.8 ft² floor. At 8% waste the order grows to 519.26 ft², but labor stays tied to the installed area.
+2. **Add a door.** On A101 choose **Interior doors**, select **Count** and click once on the drawing. The seventh door adds $295 in materials and $120 in labor. With markup and tax the estimate becomes **$19,158.63**. Use **Undo** to go back.
+3. **Compare plans.** Open **More → Align revision** and choose A102. Check the kitchen extension in blue. Cycle the revision view to isolate each sheet.
 
-[Check the sample dimensions and coordinates](docs/sample.md)
+[Check the sample dimensions](docs/sample.md) · [Try the flooring calculator](https://plumb.hudger.com/estimating)
 
-![The estimate for Juniper House itemizes materials, labor, subcontracts, markup and tax for a total of $18,670.59.](docs/readme/estimate.png)
+![The estimate after counting the seventh door. Each priced line shows its quantity, waste, material, labor and subcontract cost.](docs/readme/estimate.png)
 
-## From plans to a bid
+<details>
+<summary><strong>Trace a price back to the plan</strong></summary>
 
-| Step | Tools |
+![White oak broken down by room in Summary, with a Trace button for each measurement.](docs/readme/summary.png)
+
+</details>
+
+<details>
+<summary><strong>Compare the revised kitchen</strong></summary>
+
+![The A102 extension appears in blue over the original marked floor plan.](docs/readme/overlay.png)
+
+</details>
+
+## Measure and price the work
+
+| Task | Tools |
 | --- | --- |
-| Prepare | Import all or selected pages, replace a sheet, straighten a scan, adjust contrast and find text across PDF pages. Check scale against a known distance and apply it to sheets of known density. Work in feet or meters. |
-| Measure | Trace lines and three-point arcs, draw areas and circles, cut holes, count fixtures, and attach openings to walls. Review repeated symbols before adding counts. |
-| Organize | Put work on layers, assign locations, split quantities across phase zones and repeat a group on a sheet with a different scale. Shift-click or box-select marks to move, mirror, resize or rotate them together. |
-| Review | Check missing rates and unverified scales. Compare quantities between saved revisions and restore an earlier version without erasing later work. |
-| Price | Separate base work, alternates and change orders. Track measured and order quantities, material, labor and subcontract costs, then review the accepted scope. |
+| Prepare sheets | Import PDFs, PNGs, JPEGs and TIFFs. Replace a plan, straighten a scan, adjust contrast, find text and calibrate against a known distance. |
+| Measure | Trace lengths and three-point arcs, outline areas, cut holes, draw circles and count fixtures. Review repeated symbols before adding them. |
+| Organize | Assign locations, split quantities across phase zones and repeat a group on a differently scaled sheet. Shift-click or box-select marks to move, mirror, resize or rotate together. |
+| Review | Check missing rates and unverified scales. Compare drawing revisions and restore a saved project revision without erasing later work. |
+| Price | Separate base work, alternates and change orders. Track measured and order quantities, labor, materials and subcontracts. Review the accepted scope before handoff. |
+| Deliver | Export a marked drawing as PDF or PNG, send quantities and prices as CSV, or save the whole project or current sheet as a `.plumb` package. |
 
-<details>
-<summary><strong>See a quantity traced to its source</strong></summary>
+**Try a tile layout.** Select the kitchen area, open the selection’s **Edit** menu and choose **tiles**. A one-foot grid on this 169.36 ft² floor gives **154 whole tiles and 26 cuts** before reuse. Shift the grid to compare cuts at the edges.
 
-![White oak expanded in the quantity summary, with dining, living and foyer measurements and a trace button for each mark.](docs/readme/summary.png)
+![One-foot tile grid over the kitchen. Green cells are whole tiles; orange edge pieces need cuts.](docs/readme/tiles.png)
 
-</details>
-
-<details>
-<summary><strong>See a red and blue revision overlay</strong></summary>
-
-![The A102 kitchen extension appears in blue on top of the marked A101 plan.](docs/readme/overlay.png)
-
-</details>
+**More worked drawings:** [Landscaping](https://plumb.hudger.com/landscaping) · [Electrical](https://plumb.hudger.com/electrical) · [Fencing](https://plumb.hudger.com/fencing) · [Flooring](https://plumb.hudger.com/flooring)
 
 ## Get started
 
-Install [Blood 0.0.26](https://github.com/anomalyco/blood), Clang, `wasm-ld`, Git and [Node.js 24 or newer](https://nodejs.org/). From a terminal:
+Install Git, [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26), Clang, `wasm-ld` and [Bun 1.4.2](https://bun.sh/). Build on the target OS. The [desktop workflow](.github/workflows/native-desktop.yml) includes the exact toolchain setup and checksums.
+
+- **macOS:** install the Xcode command line tools and LLVM with the WebAssembly linker.
+- **Windows:** use an x64 developer shell with Visual Studio C++ build tools, the Windows SDK and LLVM. The workflow also shows how to build the portable engine on Linux.
+- **Linux:** install Wayland, XKB, XCB/RandR, FreeType, HarfBuzz and Fontconfig development packages, `pkg-config`, a working Vulkan driver and [wgpu-native 29.0.1.1](docs/packaging.md#linux-wgpu-library). Install Zenity or KDialog for file pickers and confirmations.
 
 ```sh
 git clone https://github.com/Hudger/plumb.git
 cd plumb
 blood pkg fetch
-npm ci
-npm run build
-npm start
+bun install --frozen-lockfile
+bun run build
+bun run start
 ```
 
-Select **Plumb → New project** for a blank job. Choose units before adding plans. Press **S** to calibrate, **L** for a line, **A** for an area, **C** for a count and **?** for shortcuts. Double-click or press **Enter** to finish a shape. Edits save locally.
+Open **File → New project** for a blank job. Choose feet or meters before importing drawings. In Takeoff, press **S** to calibrate, **L** for length, **A** for area or **C** for count. Press **Enter** to finish a shape or **Esc** to return to selection. Edits save locally.
 
-For curved runs, circular areas, repeated symbols or groups, open the dashed selection tool beside **Markup**. Symbol matching runs locally and looks for copies at the same size and orientation. Click a match to include or exclude it before adding counts.
+Keep the original files. Plumb packages contain rendered sheets and searchable text, not the original files or revision history. Verify scale against a known dimension on each sheet before relying on a bid. A marked PDF is a visual handoff, not a calibration reference.
 
-Select a flat area, then choose **More actions → Tile layout**. Set the tile size and offset to see whole tiles and cuts before adding waste. For the sample kitchen, a one-foot grid needs 154 whole tiles and 26 cuts before reuse.
+## Ask about the quantities
 
-![Tile grid with whole pieces and cuts in the Juniper House kitchen.](docs/readme/tiles.png)
+Open **Assistant → Providers** to use a ChatGPT sign-in through Codex, a local model or an OpenAI- or Anthropic-compatible endpoint. Browse the models.dev catalog or enter an endpoint yourself. Context sharing starts off. Review what will be sent before including project data.
+
+![A question about the white oak order in the native conversation sidebar. The drawing stays visible beside the answer.](docs/readme/conversation.png)
+
+**Plan a takeoff** produces a draft on the current sheet from structured measurements and coordinates. Plumb calculates the price change. Check the preview before applying it. The examples here use a local test endpoint and fictional project.
+
+<details>
+<summary><strong>Review a proposed door before saving</strong></summary>
+
+![An unsaved door proposal with the before and after prices, Apply proposal and Discard.](docs/readme/proposal.png)
+
+</details>
+
+[Assistant setup](docs/guide.md) covers credential handling, the Tinker adapter and optional System One classification. For external agents, use the [local MCP server](docs/agents.md) and the [takeoff](skills/plumb-takeoff/SKILL.md) and [audit](skills/plumb-audit/SKILL.md) skills. Give each agent a one-hour, revocable grant for one project. Start read-only. Editing grants support previews and revision-checked writes, not bid approval.
 
 ## Work with another estimator
 
-Open **Plumb → Shared projects** and publish into a dedicated folder on a trusted drive. A teammate can open that folder to make a local copy. Both of you can work offline. Use **Sync now** to publish edits or bring in changes. If both copies changed, Plumb keeps both and offers a separate copy for review. It does not merge simultaneous edits.
+Open **File → Shared drive** and publish to a dedicated folder on a trusted drive. A teammate can join that folder to make a local copy. Both of you can work offline. Sync to publish edits or bring in changes. If both copies changed, open the shared revision separately for comparison. Plumb does not merge simultaneous edits.
 
-Use a filesystem with immediate updates and atomic hard links, not a delayed cloud mirror. The drive controls who can see and change the entire job. Each shared revision includes drawings, project notes and rates, up to 128 MiB per snapshot. Local access grants and revision history stay on your computer. Keep backups and never share the live SQLite file.
+Use a filesystem with immediate updates and atomic hard links, not a delayed cloud mirror. The drive controls access to the full job, including drawings, notes and rates. Each snapshot is limited to 128 MiB. Local grants and revision history stay on your computer. Keep backups and never share the live SQLite file.
 
-To price another job with the same rates, choose **Plumb → New project with current conditions and rates**. This carries over units, conditions, markup and tax. Client details, notes, sheets, measurements and bids stay behind.
-
-**Openings:** use **Deduct from host** to subtract the opening once. Its own rate pays for separate work such as door installation. For a simple void in a floor area, select the area and cut out a hole.
-
-**Before issuing a bid:** verify each sheet against a known dimension and check the active bid scope. Use the original drawings for dimensional checks. Generated PDFs fit the page, not the original drawing scale. Portable packages include rendered pages and searchable text, not the original source files or revision history. Keep your originals.
-
-## Automation
-
-The [local MCP server](docs/agents.md) shares the same calculation and validation code as the editor. Give an agent a one-hour, revocable grant for one project. Start read-only to inspect a job, reconcile quantities or export an estimate. An editing grant supports previews and revision-checked writes. Accepting a bid option in the desktop app makes the project read-only for agents.
-
-[Optional AI helpers](docs/guide.md) can suggest a measurement type or flag a scope question. You see the text and approve each request first. Measurements and prices come from geometry and rates, never from the model.
+To reuse prices, choose **File → New project with these rates**. It carries over units, conditions, markup and tax. Client details, notes, sheets, measurements and bids stay behind.
 
 ## Development
 
-The measurement engine, views and MCP protocol are written in Blood. Blood Web renders the workspace with Loom styling. Electron hosts the sandboxed UI, file decoders, print services and SQLite store.
+Blood draws the native window and owns the geometry, pricing, reports and MCP protocol. The desktop uses the Loom Draft design profile. A private pipe connects the editor to a Bun helper for SQLite, file decoding, raster output and optional provider connections. Blood Web renders the separate public website.
 
 ```sh
 blood check
 blood lint
 blood test --engine native
-npm run build -- --release
-npm test
-npm run test:desktop
-npm run package
+bun run build --release
+bun test tests
+bun run test:desktop
+bun run package
 ```
 
-The desktop tests need a display and use temporary profiles. [Packaging](docs/packaging.md) targets macOS, Windows and Linux on x64 and arm64. Bundles are unsigned. See [AGENTS.md](AGENTS.md) for the source layout and [DESIGN.md](DESIGN.md) for interface conventions.
+Desktop tests use disposable profiles. See [packaging](docs/packaging.md) for the unsigned host bundles, [AGENTS.md](AGENTS.md) for source boundaries and [DESIGN.md](DESIGN.md) for interface conventions.
 
 ## License
 

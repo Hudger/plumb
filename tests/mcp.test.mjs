@@ -1,4 +1,4 @@
-import test from 'node:test';
+import { test, onTestFinished } from 'bun:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -17,9 +17,8 @@ const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const MCP_SCRIPT = path.join(REPO_ROOT, 'desktop', 'mcp.mjs');
 const WASM_PATH = path.join(REPO_ROOT, 'target', 'plumb.wasm');
 
-function makeTempDir(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plumb-mcp-'));
-  return dir;
+function makeTempDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'plumb-mcp-'));
 }
 
 function makeProject(overrides = {}) {
@@ -153,10 +152,10 @@ const handshake = JSON.stringify({
   params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } },
 });
 
-test('accepted options freeze agent writes, including indirect changes to rates, taxes and geometry', async (t) => {
-  const dbPath = path.join(makeTempDir(t), 'plumb.sqlite');
+test('accepted options freeze agent writes, including indirect changes to rates, taxes and geometry', async () => {
+  const dbPath = path.join(makeTempDir(), 'plumb.sqlite');
   const store = openStore(dbPath);
-  t.after(() => store.close());
+  onTestFinished(() => store.close());
   const p = makeProject();
   p.bids[0].accepted = true;
   p.marks[0].bid = 4;
@@ -190,8 +189,8 @@ test('accepted options freeze agent writes, including indirect changes to rates,
   assert.deepEqual(store.read(original.id),original);
 });
 
-test('termination closes an idle stdio server even with its input pipe open', {skip:process.platform==='win32'}, async t=>{
-  const dbPath=path.join(makeTempDir(t),'plumb.sqlite');
+test('termination closes an idle stdio server even with its input pipe open', {skip:process.platform==='win32'}, async ()=>{
+  const dbPath=path.join(makeTempDir(),'plumb.sqlite');
   const store=openStore(dbPath);
   const grant=store.issue(store.create(makeProject()).id,false,10);
   store.close();
@@ -202,7 +201,7 @@ test('termination closes an idle stdio server even with its input pipe open', {s
     });
     const done=once(child,'exit');
     const deadline=setTimeout(()=>child.kill('SIGKILL'),4000);
-    t.after(()=>clearTimeout(deadline));
+    onTestFinished(()=>clearTimeout(deadline));
     child.stdin.write(handshake+'\n');
     await once(child.stdout,'data');
     child.kill(sig);
@@ -212,11 +211,11 @@ test('termination closes an idle stdio server even with its input pipe open', {s
   }
 });
 
-test('bridge authorizes every call, hashes fingerprint, replays receipts, and never leaks token to wasm', (t) => {
-  const dir = makeTempDir(t);
+test('bridge authorizes every call, hashes fingerprint, replays receipts, and never leaks token to wasm', () => {
+  const dir = makeTempDir();
   const dbPath = path.join(dir, 'plumb.sqlite');
   const store = openStore(dbPath);
-  t.after(() => store.close());
+  onTestFinished(() => store.close());
 
   const created = store.create(makeProject());
   const grant = store.issue(created.id, true, 30);
@@ -295,11 +294,11 @@ test('bridge authorizes every call, hashes fingerprint, replays receipts, and ne
   assert.equal(seenPayloads.length, callsBefore);
 });
 
-test('bridge rejects stale writes and idempotency fingerprint mismatches', (t) => {
-  const dir = makeTempDir(t);
+test('bridge rejects stale writes and idempotency fingerprint mismatches', () => {
+  const dir = makeTempDir();
   const dbPath = path.join(dir, 'plumb.sqlite');
   const store = openStore(dbPath);
-  t.after(() => store.close());
+  onTestFinished(() => store.close());
 
   const created = store.create(makeProject());
   const grant = store.issue(created.id, true, 30);
@@ -391,8 +390,8 @@ test('bridge rejects stale writes and idempotency fingerprint mismatches', (t) =
   assert.match(stale[0].result.error, /Stale revision/i);
 });
 
-test('CLI rejects missing/relative/symlink DB, missing token, and extra args without leaking secrets', async (t) => {
-  const dir = makeTempDir(t);
+test('CLI rejects missing/relative/symlink DB, missing token, and extra args without leaking secrets', async () => {
+  const dir = makeTempDir();
   const dbPath = path.join(dir, 'plumb.sqlite');
   const linkPath = path.join(dir, 'link.sqlite');
   const store = openStore(dbPath);
@@ -435,11 +434,11 @@ test('CLI rejects missing/relative/symlink DB, missing token, and extra args wit
 test(
   'end-to-end stdio MCP server over real wasm enforces scope, policy, idempotency, and permissions',
   { skip: !hasAgentExport() ? 'target/plumb.wasm does not yet export agent' : false },
-  async (t) => {
-    const dir = makeTempDir(t);
+  async () => {
+    const dir = makeTempDir();
     const dbPath = path.join(dir, 'plumb.sqlite');
     const store = openStore(dbPath);
-    t.after(() => store.close());
+    onTestFinished(() => store.close());
 
     const p1 = store.create(makeProject({ name: 'Project One' }));
     const p2 = store.create(makeProject({ name: 'Project Two' }));

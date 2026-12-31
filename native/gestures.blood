@@ -1,0 +1,388 @@
+namespace studio
+
+priv fn gesture_visible(s: State, m: plan.Mark) -> bool {
+    if m.sheet != s.sheet { return false }
+    if s.bid == 999999999 {
+        if m.bid != 0 {
+            let accepted = false
+            for b in s.project.bids {
+                if b.id == m.bid { accepted = b.accepted }
+            }
+            if !accepted { return false }
+        }
+    } else if m.bid != s.bid { return false }
+    for c in s.project.conditions {
+        if c.id == m.condition { return !c.hidden }
+    }
+    true
+}
+
+priv fn inside_box(p: plan.Point, a: plan.Point, b: plan.Point) -> bool {
+    p.x >= std.num.min(a.x,b.x) && p.x <= std.num.max(a.x,b.x) &&
+    p.y >= std.num.min(a.y,b.y) && p.y <= std.num.max(a.y,b.y)
+}
+
+priv fn near_edge(p: plan.Point, a: plan.Point, b: plan.Point, radius: f64) -> bool {
+    let dx = b.x-a.x
+    let dy = b.y-a.y
+    let length2 = dx*dx+dy*dy
+    if length2 == 0.0 { return plan.distance(a,p) <= radius }
+    let t = std.num.clamp(((p.x-a.x)*dx+(p.y-a.y)*dy)/length2,0.0,1.0)
+    plan.distance(p,plan.Point {x:a.x+t*dx,y:a.y+t*dy}) <= radius
+}
+
+priv fn touches(m: plan.Mark, p: plan.Point, radius: f64) -> bool {
+    let n = m.points.len()
+    if n == 0 { return false }
+    let a = m.points[0]
+    if n == 1 { return plan.distance(a,p) <= radius }
+    let b = m.points[1]
+    if m.kind == "rectangle" || m.kind == "cloud" || m.kind == "oval" || m.kind == "highlight" {
+        let dx = (a.x-b.x).abs()/2.0
+        let dy = (a.y-b.y).abs()/2.0
+        let x = (p.x-(a.x+b.x)/2.0).abs()
+        let y = (p.y-(a.y+b.y)/2.0).abs()
+        if m.kind == "oval" {
+            let u = x/(dx+radius)
+            let v = y/(dy+radius)
+            return u*u+v*v <= 1.0
+        }
+        return x <= dx+radius && y <= dy+radius
+    }
+    if m.kind == "area" || m.kind == "zone" {
+        for hole in m.holes {
+            if plan.contains_point(hole,p) { return false }
+        }
+        if plan.contains_point(m.points,p) || near_edge(p,a,m.points[n-1],radius) { return true }
+    }
+    for i in 1..n {
+        if near_edge(p,m.points[i-1],m.points[i],radius) { return true }
+    }
+    false
+}
+
+priv fn pick_mark(s: State, p: plan.Point, radius: f64, host: bool) -> u64 {
+    for i in 0..s.project.marks.len() {
+        let m = s.project.marks[s.project.marks.len()-1-i]
+        if host && m.kind != "area" && m.kind != "line" { continue }
+        if gesture_visible(s,m) && touches(m,p,radius) { return m.id }
+    }
+    0
+}
+
+priv fn box_select(mut s: State, a: plan.Point, b: plan.Point, additive: bool) {
+    if !additive { s.selected.clear() }
+    for m in s.project.marks {
+        if !gesture_visible(s,m) || s.selected.contains(m.id) { continue }
+        let inside = for p in m.points {
+            if !inside_box(p,a,b) { break false }
+        } else { true }
+        if inside { s.selected.push(m.id) }
+    }
+}
+
+priv fn end_drag(mut s: State) {
+    s.fields.remove("gesture")
+    s.fields.remove("gesture-index")
+    s.points.clear()
+}
+
+priv fn measurement_kind(tool: str) -> str {
+    match tool {
+        "line" | "arc" => "line"
+        "circle" | "area" => "area"
+        "count" | "symbols" => "count"
+        "attachment" => "attachment"
+        _ => ""
+    }
+}
+
+fn choose_tool(mut s: State, tool: str) {
+    end_drag(mut s)
+    s.error = ""
+    let kind = measurement_kind(tool)
+    if !kind.is_empty() {
+        let id: u64 = 0
+        for c in s.project.conditions {
+            if c.kind != kind || c.locked || c.hidden { continue }
+            if id == 0 || c.id == s.condition { id = c.id }
+        }
+        if id == 0 {
+            s.tool = "select"
+            s.error = "Create or unlock a visible $kind condition first."
+            return
+        }
+        s.condition = id
+    }
+    s.tool = tool.clone()
+    if tool != "attachment" && tool != "split" && tool != "backout" &&
+       tool != "place-assembly" && tool != "select" && tool != "pan" {
+        s.selected.clear()
+    }
+}
+
+priv fn point_limit(s: State) -> u64 {
+    match s.tool {
+        "note" | "link" | "count" | "attachment" | "place-assembly" => 1
+        "arc" => 3
+        "split" => {
+            for m in s.project.marks {
+                if s.selected.contains(m.id) && m.kind == "line" { return 1 }
+            }
+            2
+        }
+        "line" | "area" | "zone" | "backout" | "ink" => 0
+        _ => 2
+    }
+}
+
+priv fn frame_region(mut s: State, a: plan.Point, b: plan.Point) {
+    let w = (a.x-b.x).abs()
+    let h = (a.y-b.y).abs()
+    if w == 0.0 || h == 0.0 { return }
+    for page in s.project.sheets {
+        if page.id != s.sheet { continue }
+        s.zoom = std.num.clamp(0.95*std.num.min(page.width/w,page.height/h),0.1,64.0)
+        s.pan_x = (page.width-a.x-b.x)/2.0
+        s.pan_y = (page.height-a.y-b.y)/2.0
+    }
+}
+
+fn finish_shape(mut s: State) {
+    if s.points.is_empty() || s.tool == "select" || s.tool == "pan" || !s.panel.is_empty() { return }
+    let tool = s.tool.clone()
+    let minimum = match tool {
+        "area" | "zone" | "backout" => 3u64
+        "ink" | "line" => 2u64
+        _ => point_limit(s)
+    }
+    if s.points.len() < minimum {
+        s.error = "Choose at least $minimum points."
+        return
+    }
+    s.error = ""
+    match tool {
+        "symbols" | "group" => {
+            s.command = tool.clone()
+            return
+        }
+        "scale" => {
+            panel(mut s,"scale")
+            return
+        }
+        "note" | "zone" | "link" | "callout" => {
+            panel(mut s,"annotation")
+            return
+        }
+        "marquee" | "zoom-region" => {
+            let a = s.points[0]
+            let b = s.points[1]
+            if tool == "marquee" { box_select(mut s,a,b,false) } else { frame_region(mut s,a,b) }
+            choose_tool(mut s,"select")
+            return
+        }
+        _ => {}
+    }
+    let action = plan.Action {op:"draw",sheet:s.sheet,bid:s.bid,points:s.points.clone()}
+    if !measurement_kind(tool).is_empty() { action.condition = s.condition }
+    match tool {
+        "deskew" => {
+            let a = s.points[0]
+            let b = s.points[1]
+            let angle = std.f64.atan2(b.y-a.y,b.x-a.x)*360.0/std.f64.TAU
+            let correction = (angle/90.0).round()*90.0-angle
+            for page in s.project.sheets {
+                if page.id == s.sheet && page.mirrorX != page.mirrorY { correction = -correction }
+            }
+            action.op = "sheet"
+            action.fields.insert("deskew","$correction")
+        }
+        "arc" | "circle" => action.op = tool.clone()
+        "place-assembly" => {
+            action.op = tool.clone()
+            action.ids = s.selected.clone()
+        }
+        "split" | "backout" => {
+            if s.selected.len() != 1 {
+                s.error = "Select one measurement first."
+                end_drag(mut s)
+                return
+            }
+            action.op = tool.clone()
+            action.id = s.selected[0]
+        }
+        "attachment" => {
+            let parent: u64 = 0
+            if s.selected.len() == 1 {
+                for m in s.project.marks {
+                    if m.id == s.selected[0] && gesture_visible(s,m) && (m.kind == "line" || m.kind == "area") {
+                        parent = m.id
+                    }
+                }
+            }
+            if parent == 0 { parent = pick_mark(s,s.points[0],8.0/s.zoom,true) }
+            if parent == 0 {
+                s.error = "Select a host line or area first."
+                end_drag(mut s)
+                return
+            }
+            action.parent = parent
+        }
+        _ => action.fields.insert("kind",tool.clone())
+    }
+    if s.bid == 999999999 && action.op != "sheet" {
+        s.error = "Select a single bid before drawing."
+    } else {
+        queue(mut s,action)
+    }
+    end_drag(mut s)
+    if tool == "split" || tool == "backout" || tool == "deskew" { s.tool = "select" }
+}
+
+priv fn start_selection(mut s: State, p: plan.Point, radius: f64, shift: bool) {
+    if !shift && s.selected.len() == 1 {
+        for m in s.project.marks {
+            if m.id != s.selected[0] || m.points.len() < 2 || !gesture_visible(s,m) { continue }
+            let best = radius
+            let index = m.points.len()
+            for i in 0..m.points.len() {
+                let d = plan.distance(m.points[i],p)
+                if d <= best {
+                    index = i
+                    best = d
+                }
+            }
+            if index < m.points.len() {
+                edit(mut s,"gesture","vertex")
+                edit(mut s,"gesture-index","$index")
+                s.points = [p,p]
+                return
+            }
+        }
+    }
+    let id = pick_mark(s,p,radius,false)
+    if id == 0 {
+        if !shift { s.selected.clear() }
+        edit(mut s,"gesture","marquee")
+    } else if shift {
+        if s.selected.contains(id) {
+            s.selected = s.selected.filter { item => item != id }
+        } else { s.selected.push(id) }
+        return
+    } else {
+        if !s.selected.contains(id) { s.selected = [id] }
+        edit(mut s,"gesture","move")
+    }
+    s.points = [p,p]
+}
+
+priv fn commit_drag(mut s: State, mode: str, a: plan.Point, b: plan.Point, shift: bool) {
+    if plan.distance(a,b)*s.zoom < 2.0 { return }
+    if mode == "marquee" {
+        box_select(mut s,a,b,shift)
+    } else if mode == "move" && !s.selected.is_empty() {
+        let delta = plan.Point {x:b.x-a.x,y:b.y-a.y}
+        queue(mut s,plan.Action {op:"move",ids:s.selected.clone(),points:[delta]})
+    } else if mode == "vertex" && s.selected.len() == 1 {
+        let index = std.num.parse_u64(value(s,"gesture-index")) ?? std.u64.MAX
+        for m in s.project.marks {
+            if m.id != s.selected[0] || index >= m.points.len() { continue }
+            let action = plan.Action {op:"vertices",id:m.id,points:m.points.clone()}
+            action.points[index] = b
+            queue(mut s,action)
+            return
+        }
+    }
+}
+
+priv fn drawing_point(s: State, page: plan.Sheet, p: plan.Point, shift: bool) -> plan.Point {
+    if !shift || s.points.is_empty() { return p }
+    let a = s.points[s.points.len()-1]
+    let step = std.f64.TAU/8.0
+    let sign = if page.mirrorX != page.mirrorY { -1.0 } else { 1.0 }
+    let tilt = sign*page.deskew*std.f64.TAU/360.0
+    let angle = std.f64.atan2(p.y-a.y,p.x-a.x)+tilt
+    let snapped = (angle/step).round()*step-tilt
+    let length = plan.distance(a,p)
+    plan.Point {
+        x:std.num.clamp(a.x+length*std.f64.cos(snapped),0.0,page.width)
+        y:std.num.clamp(a.y+length*std.f64.sin(snapped),0.0,page.height)
+    }
+}
+
+priv fn add_draft_point(mut s: State, p: plan.Point, clicks: f64) {
+    let n = s.points.len()
+    let limit = point_limit(s)
+    if clicks >= 2.0 && limit == 0 && n > 0 {
+        finish_shape(mut s)
+        return
+    }
+    if n > 0 && plan.distance(s.points[n-1],p) < 0.000001 { return }
+    if n >= 3 && (s.tool == "area" || s.tool == "zone" || s.tool == "backout") &&
+       plan.distance(s.points[0],p)*s.zoom < 3.0 {
+        finish_shape(mut s)
+        return
+    }
+    if n >= 4096 {
+        s.error = "Finish the shape before adding more points."
+        return
+    }
+    s.points.push(p)
+    if limit != 0 && s.points.len() == limit { finish_shape(mut s) }
+}
+
+fn gesture(mut s: State, kind: str, x: f64, y: f64, d: f64, shift: bool) {
+    if kind == "cancel" {
+        end_drag(mut s)
+        return
+    }
+    if !x.is_finite() || !y.is_finite() || !d.is_finite() || !s.panel.is_empty() { return }
+    let mode = value(s,"gesture")
+    for page in s.project.sheets {
+        if page.id != s.sheet { continue }
+        let p = plan.Point {x,y}
+        if kind == "wheel" {
+            if !mode.is_empty() || d == 0.0 { return }
+            let zoom = std.num.clamp(if d > 0.0 { s.zoom/1.2 } else { s.zoom*1.2 },0.1,64.0)
+            // Keep the raw point under the pointer fixed across the scale change.
+            s.pan_x += (x-page.width/2.0+s.pan_x)*(s.zoom/zoom-1.0)
+            s.pan_y += (y-page.height/2.0+s.pan_y)*(s.zoom/zoom-1.0)
+            s.zoom = zoom
+            return
+        }
+        let inside = x >= 0.0 && y >= 0.0 && x <= page.width && y <= page.height
+        if kind == "down" {
+            s.error = ""
+            let limit = point_limit(s)
+            if !mode.is_empty() || limit > 0 && s.points.len() >= limit { end_drag(mut s) }
+            if s.tool == "select" {
+                start_selection(mut s,p,std.num.max(page.width,page.height)*0.007/s.zoom,shift)
+            } else if s.tool == "pan" || s.tool == "ink" && inside {
+                let tool = s.tool.clone()
+                edit(mut s,"gesture",tool)
+                s.points = [p]
+            } else if inside {
+                let next = drawing_point(s,page,p,shift)
+                add_draft_point(mut s,next,d)
+            }
+            return
+        }
+        if (kind != "move" && kind != "up") || mode.is_empty() || s.points.is_empty() { return }
+        let a = s.points[0]
+        if mode == "pan" {
+            // Input has already been unprojected with the latest camera.
+            s.pan_x += x-a.x
+            s.pan_y += y-a.y
+        } else if mode == "ink" {
+            if inside && s.points.len() < 4096 && plan.distance(s.points[s.points.len()-1],p)*s.zoom >= 1.0 {
+                s.points.push(p)
+            }
+            if kind == "up" && s.points.len() > 1 { finish_shape(mut s) }
+        } else if s.points.len() == 2 {
+            s.points[1] = p
+            if kind == "up" { commit_drag(mut s,mode,a,p,shift) }
+        }
+        if kind == "up" { end_drag(mut s) }
+        return
+    }
+}
