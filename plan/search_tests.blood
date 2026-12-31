@@ -1,0 +1,65 @@
+namespace plan
+
+priv fn searcht_expect(hits: Vec<SearchHit>, expected: Vec<(u64,u64)>) {
+    assert hits.len() == expected.len()
+    for i in 0..hits.len() {
+        assert hits[i].first == expected[i].0
+        assert hits[i].last == expected[i].1
+    }
+}
+
+test "search words folds case and returns repeated non-overlapping substrings" {
+    searcht_expect(search_words(["Alpha", "beta", "ALPHA", "beta"], "alpha"), [(0,0),(2,2)])
+    searcht_expect(search_words(["aaaa"], "aa"), [(0,0),(0,0)])
+    searcht_expect(search_words(["ababa"], "aba"), [(0,0)])
+}
+
+test "search words spans items collapses whitespace and skips blanks" {
+    let hits = search_words(["  Ground", "", "floor\t", "plan  "], "ground   floor plan")
+    searcht_expect(hits, [(0,3)])
+    searcht_expect(search_words(["Ground", "", "floor", "plan"], "und flo"), [(0,2)])
+    searcht_expect(search_words(["", " \t\n", "foo"], "foo"), [(2,2)])
+    assert search_words(["foo", " "], "").is_empty()
+    assert search_words(["", "\t"], "foo").is_empty()
+}
+
+test "search words handles punctuation without erasing ordinary word spaces" {
+    searcht_expect(search_words(["Hello,", "world!"], "hello world"), [(0,1)])
+    searcht_expect(search_words(["state-of-the-art"], "state of the art"), [(0,0)])
+    searcht_expect(search_words(["foo-bar"], "foobar"), [(0,0)])
+    assert search_words(["foo", "bar"], "foobar").is_empty()
+    searcht_expect(search_words(["“Hello”,", "world"], "hello world"), [(0,1)])
+}
+
+test "search words joins line-break hyphenation in either query form" {
+    searcht_expect(search_words(["multi-", "floor"], "multifloor"), [(0,1)])
+    searcht_expect(search_words(["multi-", "floor"], "multi floor"), [(0,1)])
+    searcht_expect(search_words(["multi-\n", "floor"], "multifloor"), [(0,1)])
+    searcht_expect(search_words(["multi-", "", "floor"], "multifloor"), [(0,2)])
+    searcht_expect(search_words(["multi-", "floor"], "multi-floor"), [(0,1)])
+}
+
+test "search words handles non-ASCII case and phrases" {
+    searcht_expect(search_words(["CAFÉ", "AU", "LAIT"], "café au"), [(0,1)])
+    searcht_expect(search_words(["ÅNGSTRÖM", "ΣΏΦΡΑ"], "ångström σώφρα"), [(0,1)])
+    searcht_expect(search_words(["ΔELTA", "δelta"], "δ"), [(0,0),(1,1)])
+}
+
+test "search words caps results and rejects oversized queries" {
+    let words: Vec<str> = []
+    for i in 0..505 { words.push("x") }
+    let hits = search_words(words, "x")
+    assert hits.len() == 500
+    assert hits[0].first == 0
+    assert hits[499].first == 499
+    assert search_words(["x"], std.text.repeat("x", 4097)).is_empty()
+}
+
+test "search hit serializes to json" {
+    let raw = std.json.encode(SearchHit { first: 2, last: 4 })
+    let back = std.json.decode<SearchHit>(raw) catch {
+        std.json.Bad => SearchHit { first: 0, last: 0 },
+    }
+    assert back.first == 2
+    assert back.last == 4
+}

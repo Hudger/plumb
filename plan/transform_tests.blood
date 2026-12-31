@@ -1,0 +1,489 @@
+namespace plan
+
+priv fn tt_close(a: f64, b: f64) -> bool {
+    std.f64.abs(a - b) <= 0.0001
+}
+
+priv fn tt_square(x: f64, y: f64, size: f64) -> Vec<Point> {
+    [
+        Point { x: x, y: y },
+        Point { x: x + size, y: y },
+        Point { x: x + size, y: y + size },
+        Point { x: x, y: y + size },
+    ]
+}
+
+priv fn tt_fields(pairs: Vec<(str, str)>) -> Map<str, str> {
+    let m = Map.new<str, str>()
+    let i: u64 = 0
+    while i < pairs.len() {
+        m.insert(pairs[i].0.clone(), pairs[i].1.clone())
+        i += 1
+    }
+    m
+}
+
+priv fn tt_base() -> Project {
+    Project {
+        next: 100,
+        name: "Transform test",
+        sheets: [
+            Sheet { id: 1, name: "Main", asset: "main.pdf", width: 100.0, height: 100.0, scale: 1.0 },
+            Sheet { id: 2, name: "Second", asset: "second.pdf", width: 100.0, height: 100.0, scale: 1.0 },
+        ],
+        conditions: [
+            Condition { id: 10, name: "Floor", kind: "area", color: "#112233" },
+            Condition { id: 11, name: "Wall", kind: "line", color: "#445566" },
+            Condition { id: 12, name: "Locked floor", kind: "area", color: "#778899", locked: true },
+            Condition { id: 13, name: "Hidden floor", kind: "area", color: "#99aabb", hidden: true },
+            Condition { id: 14, name: "Opening", kind: "attachment", color: "#223344" },
+            Condition { id: 15, name: "Locked opening", kind: "attachment", color: "#556677", locked: true },
+            Condition { id: 16, name: "Hidden opening", kind: "attachment", color: "#8899aa", hidden: true },
+        ],
+        bids: [
+            Bid { id: 20, name: "Alternate", kind: "alternate" },
+        ],
+        marks: [],
+    }
+}
+
+priv fn tt_scale_action(ids: Vec<u64>, factor: str) -> Action {
+    Action { op: "transform", ids: ids.clone(), fields: tt_fields([("scale", factor.clone())]) }
+}
+
+test "transform scale resizes area, holes and measured quantity" {
+    let p = tt_base()
+    let m = Mark { id: 30, sheet: 1, condition: 10, kind: "area", points: tt_square(10.0, 10.0, 20.0) }
+    m.holes.push(tt_square(14.0, 14.0, 6.0))
+    p.marks.push(move m)
+    let before = measure(p, p.marks[0])
+    assert tt_close(before.area, 364.0)
+    assert tt_close(polygon_area(p.marks[0].holes[0]), 36.0)
+    let a = tt_scale_action([30], "0.5")
+    assert transform_marks(mut p, a) == ""
+    assert tt_close(p.marks[0].points[0].x, 15.0)
+    assert tt_close(p.marks[0].points[0].y, 15.0)
+    assert tt_close(p.marks[0].points[2].x, 25.0)
+    assert tt_close(p.marks[0].points[2].y, 25.0)
+    assert tt_close(p.marks[0].holes[0][0].x, 17.0)
+    assert tt_close(p.marks[0].holes[0][0].y, 17.0)
+    assert tt_close(p.marks[0].holes[0][2].x, 20.0)
+    assert tt_close(p.marks[0].holes[0][2].y, 20.0)
+    assert tt_close(polygon_area(p.marks[0].points), 100.0)
+    assert tt_close(polygon_area(p.marks[0].holes[0]), 9.0)
+    let after = measure(p, p.marks[0])
+    assert tt_close(after.area, 91.0)
+    assert tt_close(after.qty, 91.0)
+}
+
+test "transform scale resizes line measurement" {
+    let p = tt_base()
+    p.marks.push(Mark {
+        id: 30,
+        sheet: 1,
+        condition: 11,
+        kind: "line",
+        points: [Point { x: 40.0, y: 50.0 }, Point { x: 50.0, y: 50.0 }],
+    })
+    let a = tt_scale_action([30], "0.5")
+    assert transform_marks(mut p, a) == ""
+    assert tt_close(p.marks[0].points[0].x, 42.5)
+    assert tt_close(p.marks[0].points[1].x, 47.5)
+    assert tt_close(p.marks[0].points[1].y, 50.0)
+    let reading = measure(p, p.marks[0])
+    assert tt_close(reading.length, 5.0)
+    assert tt_close(reading.qty, 5.0)
+}
+
+test "transform rotates single mark about its center" {
+    let p = tt_base()
+    p.marks.push(Mark {
+        id: 30,
+        sheet: 1,
+        condition: 11,
+        kind: "line",
+        points: [Point { x: 40.0, y: 50.0 }, Point { x: 50.0, y: 50.0 }],
+    })
+    let a = Action { op: "transform", ids: [30], fields: tt_fields([("angle", "90")]) }
+    assert transform_marks(mut p, a) == ""
+    assert tt_close(p.marks[0].points[0].x, 45.0)
+    assert tt_close(p.marks[0].points[0].y, 45.0)
+    assert tt_close(p.marks[0].points[1].x, 45.0)
+    assert tt_close(p.marks[0].points[1].y, 55.0)
+    assert tt_close(measure(p, p.marks[0]).length, 10.0)
+}
+
+test "transform rotates multiple marks about common selection center" {
+    let p = tt_base()
+    p.marks.push(Mark {
+        id: 30,
+        sheet: 1,
+        condition: 11,
+        kind: "line",
+        points: [Point { x: 40.0, y: 50.0 }, Point { x: 50.0, y: 50.0 }],
+    })
+    p.marks.push(Mark {
+        id: 31,
+        sheet: 1,
+        condition: 11,
+        kind: "line",
+        points: [Point { x: 50.0, y: 50.0 }, Point { x: 50.0, y: 60.0 }],
+    })
+    let a = Action { op: "transform", ids: [30, 31], fields: tt_fields([("angle", "90")]) }
+    assert transform_marks(mut p, a) == ""
+    assert tt_close(p.marks[0].points[0].x, 50.0)
+    assert tt_close(p.marks[0].points[0].y, 50.0)
+    assert tt_close(p.marks[0].points[1].x, 50.0)
+    assert tt_close(p.marks[0].points[1].y, 60.0)
+    assert tt_close(p.marks[1].points[0].x, 50.0)
+    assert tt_close(p.marks[1].points[0].y, 60.0)
+    assert tt_close(p.marks[1].points[1].x, 40.0)
+    assert tt_close(p.marks[1].points[1].y, 60.0)
+    assert tt_close(measure(p, p.marks[0]).length, 10.0)
+    assert tt_close(measure(p, p.marks[1]).length, 10.0)
+}
+
+test "transform flips horizontally and vertically about center" {
+    let p = tt_base()
+    p.marks.push(Mark { id: 30, sheet: 1, condition: 10, kind: "area", points: tt_square(10.0, 10.0, 10.0) })
+    let h = Action { op: "transform", ids: [30], fields: tt_fields([("flip", "horizontal")]) }
+    assert transform_marks(mut p, h) == ""
+    assert tt_close(p.marks[0].points[0].x, 20.0)
+    assert tt_close(p.marks[0].points[0].y, 10.0)
+    assert tt_close(p.marks[0].points[2].x, 10.0)
+    assert tt_close(p.marks[0].points[2].y, 20.0)
+    assert tt_close(measure(p, p.marks[0]).area, 100.0)
+
+    let q = tt_base()
+    q.marks.push(Mark { id: 30, sheet: 1, condition: 10, kind: "area", points: tt_square(10.0, 10.0, 10.0) })
+    let v = Action { op: "transform", ids: [30], fields: tt_fields([("flip", "vertical")]) }
+    assert transform_marks(mut q, v) == ""
+    assert tt_close(q.marks[0].points[0].x, 10.0)
+    assert tt_close(q.marks[0].points[0].y, 20.0)
+    assert tt_close(q.marks[0].points[2].x, 20.0)
+    assert tt_close(q.marks[0].points[2].y, 10.0)
+    assert tt_close(measure(q, q.marks[0]).area, 100.0)
+}
+
+test "transform applies rotation then scale then flip" {
+    let p = tt_base()
+    p.marks.push(Mark {
+        id: 30,
+        sheet: 1,
+        condition: 11,
+        kind: "line",
+        points: [Point { x: 40.0, y: 50.0 }, Point { x: 50.0, y: 50.0 }],
+    })
+    p.marks.push(Mark {
+        id: 31,
+        sheet: 1,
+        condition: 11,
+        kind: "line",
+        points: [Point { x: 50.0, y: 50.0 }, Point { x: 50.0, y: 60.0 }],
+    })
+    let a = Action {
+        op: "transform",
+        ids: [30, 31],
+        fields: tt_fields([("angle", "90"), ("scale", "0.5"), ("flip", "horizontal")]),
+    }
+    assert transform_marks(mut p, a) == ""
+    // Common center (45,55): rotate 90, scale 0.5, then mirror x about 45.
+    assert tt_close(p.marks[0].points[0].x, 42.5)
+    assert tt_close(p.marks[0].points[0].y, 52.5)
+    assert tt_close(p.marks[0].points[1].x, 42.5)
+    assert tt_close(p.marks[0].points[1].y, 57.5)
+    assert tt_close(p.marks[1].points[0].x, 42.5)
+    assert tt_close(p.marks[1].points[0].y, 57.5)
+    assert tt_close(p.marks[1].points[1].x, 47.5)
+    assert tt_close(p.marks[1].points[1].y, 57.5)
+    assert tt_close(measure(p, p.marks[0]).length, 5.0)
+}
+
+test "transform carries attached children once and respects selection" {
+    let p = tt_base()
+    p.marks.push(Mark {
+        id: 30,
+        sheet: 1,
+        condition: 11,
+        kind: "line",
+        points: [Point { x: 40.0, y: 50.0 }, Point { x: 50.0, y: 50.0 }],
+    })
+    p.marks.push(Mark {
+        id: 31,
+        sheet: 1,
+        condition: 14,
+        kind: "attachment",
+        parent: 30,
+        points: [Point { x: 42.0, y: 50.0 }],
+    })
+    let a = tt_scale_action([30], "2")
+    assert transform_marks(mut p, a) == ""
+    assert tt_close(p.marks[0].points[0].x, 35.0)
+    assert tt_close(p.marks[0].points[1].x, 55.0)
+    assert tt_close(p.marks[1].points[0].x, 39.0)
+    assert tt_close(p.marks[1].points[0].y, 50.0)
+
+    let q = tt_base()
+    q.marks.push(Mark {
+        id: 30,
+        sheet: 1,
+        condition: 11,
+        kind: "line",
+        points: [Point { x: 40.0, y: 50.0 }, Point { x: 50.0, y: 50.0 }],
+    })
+    q.marks.push(Mark {
+        id: 31,
+        sheet: 1,
+        condition: 14,
+        kind: "attachment",
+        parent: 30,
+        points: [Point { x: 42.0, y: 50.0 }],
+    })
+    let b = tt_scale_action([30, 31], "2")
+    assert transform_marks(mut q, b) == ""
+    assert tt_close(q.marks[1].points[0].x, 39.0)
+    assert tt_close(q.marks[1].points[0].y, 50.0)
+}
+
+test "transform rejects locked and hidden marks without changes" {
+    let p = tt_base()
+    p.marks.push(Mark { id: 30, sheet: 1, condition: 12, kind: "area", points: tt_square(10.0, 10.0, 10.0) })
+    let original = std.json.encode(p)
+    let a = tt_scale_action([30], "0.5")
+    let err = transform_marks(mut p, a)
+    assert err != ""
+    assert err.contains("locked")
+    assert std.json.encode(p) == original
+
+    let q = tt_base()
+    q.marks.push(Mark { id: 30, sheet: 1, condition: 13, kind: "area", points: tt_square(10.0, 10.0, 10.0) })
+    let original_q = std.json.encode(q)
+    let b = tt_scale_action([30], "0.5")
+    let err_q = transform_marks(mut q, b)
+    assert err_q != ""
+    assert err_q.contains("hidden")
+    assert std.json.encode(q) == original_q
+}
+
+test "transform rejects locked or hidden attached children" {
+    let p = tt_base()
+    p.marks.push(Mark {
+        id: 30,
+        sheet: 1,
+        condition: 11,
+        kind: "line",
+        points: [Point { x: 40.0, y: 50.0 }, Point { x: 50.0, y: 50.0 }],
+    })
+    p.marks.push(Mark {
+        id: 31,
+        sheet: 1,
+        condition: 15,
+        kind: "attachment",
+        parent: 30,
+        points: [Point { x: 42.0, y: 50.0 }],
+    })
+    let original = std.json.encode(p)
+    let a = tt_scale_action([30], "0.5")
+    let err = transform_marks(mut p, a)
+    assert err != ""
+    assert err.contains("locked")
+    assert std.json.encode(p) == original
+
+    let q = tt_base()
+    q.marks.push(Mark {
+        id: 30,
+        sheet: 1,
+        condition: 11,
+        kind: "line",
+        points: [Point { x: 40.0, y: 50.0 }, Point { x: 50.0, y: 50.0 }],
+    })
+    q.marks.push(Mark {
+        id: 31,
+        sheet: 1,
+        condition: 16,
+        kind: "attachment",
+        parent: 30,
+        points: [Point { x: 42.0, y: 50.0 }],
+    })
+    let original_q = std.json.encode(q)
+    let b = tt_scale_action([30], "0.5")
+    let err_q = transform_marks(mut q, b)
+    assert err_q != ""
+    assert err_q.contains("hidden")
+    assert std.json.encode(q) == original_q
+}
+
+test "transform rejects missing marks and mixed sheets or bids" {
+    let p = tt_base()
+    p.marks.push(Mark { id: 30, sheet: 1, condition: 10, kind: "area", points: tt_square(10.0, 10.0, 10.0) })
+    p.marks.push(Mark { id: 31, sheet: 2, condition: 10, kind: "area", points: tt_square(10.0, 10.0, 10.0) })
+    p.marks.push(Mark { id: 32, sheet: 1, condition: 10, kind: "area", points: tt_square(20.0, 20.0, 10.0) })
+    p.marks[0].bid = 20
+    let original = std.json.encode(p)
+    let missing = tt_scale_action([999], "0.5")
+    let err = transform_marks(mut p, missing)
+    assert err != ""
+    assert err.contains("not found")
+    assert std.json.encode(p) == original
+
+    let mixed_sheet = tt_scale_action([30, 31], "0.5")
+    let err_sheet = transform_marks(mut p, mixed_sheet)
+    assert err_sheet != ""
+    assert err_sheet.contains("sheet")
+    assert std.json.encode(p) == original
+
+    let mixed_bid = tt_scale_action([30, 32], "0.5")
+    let err_bid = transform_marks(mut p, mixed_bid)
+    assert err_bid != ""
+    assert err_bid.contains("bid")
+    assert std.json.encode(p) == original
+
+    let empty = Action { op: "transform", ids: [], fields: tt_fields([("scale", "0.5")]) }
+    let err_empty = transform_marks(mut p, empty)
+    assert err_empty != ""
+    assert std.json.encode(p) == original
+
+    let ok = tt_base()
+    ok.marks.push(Mark { id: 30, sheet: 1, condition: 10, kind: "area", bid: 20, points: tt_square(10.0, 10.0, 10.0) })
+    let scoped = Action { op: "transform", sheet: 1, bid: 20, ids: [30], fields: tt_fields([("scale", "0.5")]) }
+    assert transform_marks(mut ok, scoped) == ""
+    assert tt_close(ok.marks[0].points[0].x, 12.5)
+    assert tt_close(ok.marks[0].points[2].x, 17.5)
+}
+
+test "transform rejects invalid unsupported and nonfinite fields" {
+    let p = tt_base()
+    p.marks.push(Mark { id: 30, sheet: 1, condition: 10, kind: "area", points: tt_square(10.0, 10.0, 10.0) })
+    let original = std.json.encode(p)
+
+    let empty = Action { op: "transform", ids: [30] }
+    let err0 = transform_marks(mut p, empty)
+    assert err0 != ""
+    assert std.json.encode(p) == original
+
+    let blank = Action { op: "transform", ids: [30], fields: tt_fields([("angle", ""), ("scale", ""), ("flip", "")]) }
+    assert transform_marks(mut p, blank) != ""
+    assert std.json.encode(p) == original
+
+    let bad_angle = Action { op: "transform", ids: [30], fields: tt_fields([("angle", "abc")]) }
+    assert transform_marks(mut p, bad_angle) != ""
+    let nan_angle = Action { op: "transform", ids: [30], fields: tt_fields([("angle", "NaN")]) }
+    assert transform_marks(mut p, nan_angle) != ""
+    let inf_angle = Action { op: "transform", ids: [30], fields: tt_fields([("angle", "inf")]) }
+    assert transform_marks(mut p, inf_angle) != ""
+
+    let zero_scale = tt_scale_action([30], "0")
+    assert transform_marks(mut p, zero_scale) != ""
+    let negative_scale = tt_scale_action([30], "-2")
+    assert transform_marks(mut p, negative_scale) != ""
+    let bad_scale = tt_scale_action([30], "abc")
+    assert transform_marks(mut p, bad_scale) != ""
+    let inf_scale = tt_scale_action([30], "inf")
+    assert transform_marks(mut p, inf_scale) != ""
+
+    let bad_flip = Action { op: "transform", ids: [30], fields: tt_fields([("flip", "diagonal")]) }
+    assert transform_marks(mut p, bad_flip) != ""
+    let unknown = Action { op: "transform", ids: [30], fields: tt_fields([("shear", "1")]) }
+    assert transform_marks(mut p, unknown) != ""
+    assert std.json.encode(p) == original
+}
+
+test "transform rejects out of bounds and shape violations without changes" {
+    let p = tt_base()
+    p.marks.push(Mark { id: 30, sheet: 1, condition: 10, kind: "area", points: tt_square(10.0, 10.0, 10.0) })
+    let original = std.json.encode(p)
+    let zoom = tt_scale_action([30], "100")
+    let err = transform_marks(mut p, zoom)
+    assert err != ""
+    assert err.contains("sheet")
+    assert std.json.encode(p) == original
+
+    let tiny = tt_scale_action([30], "0.000000001")
+    let err_tiny = transform_marks(mut p, tiny)
+    assert err_tiny != ""
+    assert std.json.encode(p) == original
+
+    let q = tt_base()
+    q.marks.push(Mark { id: 30, sheet: 1, condition: 10, kind: "area", points: tt_square(10.0, 10.0, 10.0) })
+    q.marks.push(Mark { id: 31, sheet: 1, condition: 10, kind: "area", points: tt_square(80.0, 80.0, 10.0) })
+    let before_q = std.json.encode(q)
+    let partial = tt_scale_action([30, 31], "2")
+    let err_partial = transform_marks(mut q, partial)
+    assert err_partial != ""
+    assert err_partial.contains("sheet")
+    assert std.json.encode(q) == before_q
+}
+
+test "transform preserves representable markup and rejects nonrepresentable box rotations" {
+    let p = tt_base()
+    p.marks.push(Mark {
+        id: 30,
+        sheet: 1,
+        condition: 0,
+        kind: "rectangle",
+        points: [Point { x: 20.0, y: 30.0 }, Point { x: 50.0, y: 40.0 }],
+    })
+    p.marks.push(Mark {
+        id: 31,
+        sheet: 1,
+        condition: 0,
+        kind: "oval",
+        points: [Point { x: 20.0, y: 60.0 }, Point { x: 40.0, y: 70.0 }],
+    })
+    p.marks.push(Mark {
+        id: 32,
+        sheet: 1,
+        condition: 0,
+        kind: "cloud",
+        points: [Point { x: 60.0, y: 20.0 }, Point { x: 80.0, y: 30.0 }],
+    })
+    p.marks.push(Mark {
+        id: 33,
+        sheet: 1,
+        condition: 0,
+        kind: "highlight",
+        points: [Point { x: 60.0, y: 60.0 }, Point { x: 80.0, y: 70.0 }],
+    })
+    let original = std.json.encode(p)
+    let skew = Action { op: "transform", ids: [30], fields: tt_fields([("angle", "45")]) }
+    let err = transform_marks(mut p, skew)
+    assert err != ""
+    assert err.contains("rectangle")
+    let skew_oval = Action { op: "transform", ids: [31], fields: tt_fields([("angle", "45")]) }
+    assert transform_marks(mut p, skew_oval) != ""
+    let skew_cloud = Action { op: "transform", ids: [32], fields: tt_fields([("angle", "45")]) }
+    assert transform_marks(mut p, skew_cloud) != ""
+    let skew_highlight = Action { op: "transform", ids: [33], fields: tt_fields([("angle", "45")]) }
+    assert transform_marks(mut p, skew_highlight) != ""
+    assert std.json.encode(p) == original
+
+    let q = tt_base()
+    q.marks.push(Mark {
+        id: 30,
+        sheet: 1,
+        condition: 0,
+        kind: "rectangle",
+        points: [Point { x: 20.0, y: 30.0 }, Point { x: 50.0, y: 40.0 }],
+    })
+    let right = Action { op: "transform", ids: [30], fields: tt_fields([("angle", "90")]) }
+    assert transform_marks(mut q, right) == ""
+    assert tt_close(q.marks[0].points[0].x, 40.0)
+    assert tt_close(q.marks[0].points[0].y, 20.0)
+    assert tt_close(q.marks[0].points[1].x, 30.0)
+    assert tt_close(q.marks[0].points[1].y, 50.0)
+
+    let d = tt_base()
+    d.marks.push(Mark {
+        id: 30,
+        sheet: 1,
+        condition: 0,
+        kind: "dimension",
+        points: [Point { x: 20.0, y: 30.0 }, Point { x: 50.0, y: 30.0 }],
+    })
+    let diagonal = Action { op: "transform", ids: [30], fields: tt_fields([("angle", "45")]) }
+    assert transform_marks(mut d, diagonal) == ""
+    assert tt_close(d.marks[0].points[0].x, 24.3934)
+    assert tt_close(d.marks[0].points[0].y, 19.3934)
+    assert tt_close(d.marks[0].points[1].x, 45.6066)
+    assert tt_close(d.marks[0].points[1].y, 40.6066)
+}

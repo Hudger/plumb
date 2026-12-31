@@ -1,0 +1,17 @@
+namespace plan
+
+test "sync_choice returns current when neither replica changed" {
+    assert sync_choice(false, false) == "current"
+}
+
+test "sync_choice returns push when only local changed" {
+    assert sync_choice(true, false) == "push"
+}
+
+test "sync_choice returns pull when only remote changed" {
+    assert sync_choice(false, true) == "pull"
+}
+
+test "sync_choice returns conflict when both replicas changed" {
+    assert sync_choice(true, true) == "conflict"
+}

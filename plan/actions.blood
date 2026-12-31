@@ -149,6 +149,13 @@ priv fn sheet_settings(mut p: Project, a: Action) -> str {
             page.folder = field(a,"folder",page.folder)
             page.repeat = whole(a,"repeat",page.repeat)
             page.rotation = whole(a,"rotation",page.rotation)
+            page.deskew = real(a,"deskew",page.deskew)
+            page.brightness = real(a,"brightness",page.brightness)
+            page.contrast = real(a,"contrast",page.contrast)
+            if a.fields.contains("mirrorX") { page.mirrorX = field(a,"mirrorX") == "yes" }
+            if a.fields.contains("mirrorY") { page.mirrorY = field(a,"mirrorY") == "yes" }
+            if a.fields.contains("invert") { page.invert = field(a,"invert") == "yes" }
+            if a.fields.contains("bitonal") { page.bitonal = field(a,"bitonal") == "yes" }
             page.overlay = whole(a,"overlay",page.overlay)
             page.dx = real(a,"dx",page.dx)
             page.dy = real(a,"dy",page.dy)
@@ -226,6 +233,9 @@ priv fn change(mut p: Project, a: Action) -> str {
             ""
         },
         "place-assembly" => place_assembly(mut p,a),
+        "transform" => transform_marks(mut p,a),
+        "join-paths" => join_paths(mut p,a),
+        "replace-sheet" | "share-scale" => prepare_sheet(mut p,a),
         "counts" => {
             if a.points.is_empty() || a.points.len() > 500 { return "Select 1–500 symbols." }
             for c in p.conditions {

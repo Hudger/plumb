@@ -16,6 +16,13 @@ pub struct Sheet {
     pub folder: str = ""
     pub repeat: u64 = 1
     pub rotation: u64 = 0
+    pub deskew: f64 = 0.0
+    pub mirrorX: bool = false
+    pub mirrorY: bool = false
+    pub brightness: f64 = 100.0
+    pub contrast: f64 = 100.0
+    pub invert: bool = false
+    pub bitonal: bool = false
     pub overlay: u64 = 0
     pub dx: f64 = 0.0
     pub dy: f64 = 0.0

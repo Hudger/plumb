@@ -81,6 +81,22 @@ Exports the filtered takeoff estimate via `plan.report` and `plan.export_csv`.
 - Returns: `{ project_id, rev, sheet, bid, area, csv }`
 - Side effects: none.
 
+### `tile_layout` (read-only)
+
+Lays out a rectangular tile grid over one area mark with `plan.tile_layout(project, action)` and returns the cells that cover the mark. The agent builds that action from the typed inputs below: the mark is `action.id`, and `width`, `height`, `offsetX`, and `offsetY` are passed as the action fields of the same names.
+
+- Inputs: `{ project_id?: string, mark_id: u64, width: f64, height: f64, offset_x?: f64, offset_y?: f64 }`
+  - `mark_id`: the area mark to tile.
+  - `width` / `height`: tile size in project units; both must be positive.
+  - `offset_x` / `offset_y`: grid offset in project units from the mark's bounding-box minimum. Both default to `0`.
+- Returns: `{ project_id, rev, mark_id, width, height, offset_x, offset_y, layout }` where `layout` is `{ error, whole, cut, area, cells }`.
+  - `whole` / `cut`: counts of tiles lying wholly inside the mark and tiles cut by its boundary or openings.
+  - `area`: net tiled surface in square project units, with openings subtracted.
+  - `cells`: `{ x, y, w, h, cut }` rectangles in raw sheet coordinates (not viewport coordinates), so they line up with mark points.
+  - On failure `layout.error` is non-empty and `whole`, `cut`, `area`, and `cells` are cleared. Failures include a missing or non-area mark, a non-positive tile size, a sheet without a valid scale, a pitched area (condition `slope` other than `0`), and invalid or overly complex polygons.
+  - Repetition duplicates, slope correction, and material waste are not applied; callers apply those factors themselves.
+- Side effects: none. Available to read-only grants and after a bid is accepted, like the other read-only tools.
+
 ### `validate_action` (read-only dry run)
 
 Checks an action against the Blood agent policy and runs `plan.apply` on a draft copy without persisting.
@@ -119,13 +135,14 @@ Permitted agent action `op` values before acceptance (subject to `plan.apply` va
 - `bid` (create/edit unaccepted options; **not** `accepted`, and cannot edit already accepted options)
 - `condition` (create/edit unlocked conditions; **not** `locked`)
 - `visibility` (toggle condition visibility)
-- `sheet` (metadata and alignment, including a one-based `fields.position` in the plan set; **not** `asset`)
+- `sheet` (metadata, alignment, and image adjustment; **not** `asset`). Supported fields: `name`, `folder`, `repeat`, `rotation`, `overlay`, `dx`, `dy`, `angle`, `zoom`, a one-based `position` in the plan set, and the image fields `deskew` (degrees, within 15), `brightness` (25-200), `contrast` (25-300), `mirrorX`, `mirrorY`, `invert`, and `bitonal` (`"yes"` enables the flag; any other value, such as `"no"`, disables it). Sheet summaries in `inspect_project` do not include these image-adjustment fields.
 - `scale` (calibrate unverified sheets; **not** `verified`, and cannot edit already verified sheets)
 - `draw`, `move`, `vertices`, `duplicate`, `reassign`, `split`, `simplify`, `backout`, `assign` (bounded to `ids.len() <= 100` and `points.len() <= 4096`)
 - `counts`: `sheet`, `condition`, optional `bid`, and 1–500 `points`. Adds one count per point in one revision. Preview before applying.
 - `arc`: `sheet`, line `condition`, optional `bid` and three points along the arc in order. `circle`: same, with an area condition, center and radius endpoint. Both create editable vertices.
 - `layer`: `fields.layer` names a group of conditions. `fields.hidden` is `"yes"` to hide them or `"no"` to show them. Visibility does not remove costs.
 - `place-assembly`: `ids` of up to 100 measurements on one calibrated source sheet, destination `sheet`, and one point in `points` for the new top-left corner. Copies include attached openings and preserve physical dimensions.
+- `transform`: `ids` of up to 100 marks on one sheet and bid scope, with `fields.angle` (degrees), `fields.scale` (a positive factor), and/or `fields.flip` (`"horizontal"` or `"vertical"`); at least one non-empty field is required. The mark or marks rotate, then scale, then flip about the centre of their common bounding box, including holes and attached openings. Locked, hidden, out-of-sheet, and unsupported results are rejected without changes.
 
 Rejected via agents (operator-only in Plumb desktop):
 
@@ -133,6 +150,8 @@ Rejected via agents (operator-only in Plumb desktop):
 |---|---|---|
 | Destructive | `delete`, `delete-project`, `archive`, `unarchive`, `restore`, `purge` | Open the project in Plumb desktop to delete marks or archive/restore projects. |
 | Imports / asset writes | `add-sheet`, `sheet.fields.asset`, `import`, `upload`, `asset` | Import PDF, TIFF, PNG, or JPEG plans in Plumb desktop. |
+| Sheet preparation | `replace-sheet`, `share-scale` | Replace a sheet's artwork (keeping or remapping its marks and requiring fresh scale verification) and copy a calibrated scale to other sheets in Plumb desktop. `tile_layout` and `inspect_project` never return sheet artwork. |
+| Sharing / joins | `share`, `join`, `fork`, `sync`, `exchange` | Share a project, join or fork a shared copy, sync a shared project, and prepare sheet packages in Plumb desktop. |
 | Locking | `lock`, `unlock`, `freeze`, `project.fields.locked`, `condition.fields.locked` | Lock or unlock projects and conditions from Plumb desktop. |
 | Approvals / sign-off | `bid.fields.accepted`, editing an accepted bid, `scale.fields.verified`, editing a verified sheet scale, `project.fields.status`, `approve`, `accept`, `reject`, `verify` | Review and approve bids, scale verification, and project status in Plumb desktop. |
 | Grant management | `grant`, `issue`, `revoke`, `token` | Issue and revoke scoped agent tokens in Plumb desktop. |
@@ -156,7 +175,7 @@ Request `kind`:
 Run the MCP test suite with:
 
 ```sh
-node --test tests/mcp.test.mjs
+node --test tests/mcp.test.mjs tests/mcp-layout.test.mjs
 ```
 
-Tests verify bridge contract behavior against real SQLite stores and, when `target/plumb.wasm` exports `agent`, full end-to-end stdio JSON-RPC workflows (handshake, discovery, project inspection, marks filtering, estimate reading, CSV export, dry-run validation, write apply, idempotent retry, fingerprint conflict, stale revision, read-only denial, revocation, cross-project isolation, and operator-only rejections).
+Tests verify bridge contract behavior against real SQLite stores and, when `target/plumb.wasm` exports `agent`, full end-to-end stdio JSON-RPC workflows (handshake, discovery, project inspection, marks filtering, estimate reading, CSV export, tile layout, dry-run validation, write apply, idempotent retry, fingerprint conflict, stale revision, read-only denial, revocation, cross-project isolation, and operator-only rejections).

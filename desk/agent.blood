@@ -129,6 +129,18 @@ priv struct AgCsvOut {
 }
 
 @derive(std.Json)
+priv struct AgTileLayoutOut {
+    pub project_id: str = ""
+    pub rev: u64 = 0
+    pub mark_id: u64 = 0
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+    pub offset_x: f64 = 0.0
+    pub offset_y: f64 = 0.0
+    pub layout: plan.TileLayout
+}
+
+@derive(std.Json)
 priv struct AgValidateOut {
     pub project_id: str = ""
     pub rev: u64 = 0
@@ -172,6 +184,16 @@ priv struct AgReportArgs {
     pub sheet: u64 = 0
     pub bid: u64 = 0
     pub area: str = ""
+}
+
+@derive(std.Json)
+priv struct AgTileLayoutArgs {
+    pub project_id: Option<str> = .None
+    pub mark_id: u64 = 0
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+    pub offset_x: f64 = 0.0
+    pub offset_y: f64 = 0.0
 }
 
 @derive(std.Json)
@@ -284,6 +306,12 @@ priv fn ag_policy_error(p: plan.Project, a: plan.Action, has_project: bool) -> s
         "add-sheet" => {
             "Action 'add-sheet' imports a sheet asset and is operator-only. Import plans (PDF, TIFF, PNG, JPEG) in Plumb desktop."
         }
+        "replace-sheet" | "share-scale" => {
+            "Replacing sheet artwork and sharing a calibrated scale across sheets are operator-only and change sheet assets. Prepare sheets in Plumb desktop."
+        }
+        "share" | "join" | "fork" | "sync" | "exchange" => {
+            "Sharing a project and joining a shared project are operator-only. Manage shared projects in Plumb desktop."
+        }
         "lock" => {
             "Action 'lock' is operator-only. Lock the project from Project Settings in Plumb desktop."
         }
@@ -332,7 +360,7 @@ priv fn ag_policy_error(p: plan.Project, a: plan.Action, has_project: bool) -> s
             }
             ""
         }
-        "visibility" | "layer" | "arc" | "circle" => ""
+        "visibility" | "layer" | "arc" | "circle" | "transform" => ""
         "sheet" => {
             if a.fields.contains("asset") {
                 return "Changing sheet asset references is operator-only. Re-import plans in Plumb desktop."
@@ -477,21 +505,27 @@ priv fn ag_catalog() -> mcp.Catalog fails { mcp.Error } {
         mcp.Schema.parse("{\"type\":\"object\",\"properties\":{\"project_id\":{\"type\":\"string\"},\"sheet\":{\"type\":\"integer\",\"minimum\":0},\"bid\":{\"type\":\"integer\",\"minimum\":0},\"area\":{\"type\":\"string\"}},\"additionalProperties\":false}")?,
     ).with_title("Export CSV").with_annotations(ag_tool_read_only())
 
+    let tile_layout = mcp.Tool.new(
+        "tile_layout",
+        "Lay out a rectangular tile grid over one area mark in the granted project via plan.tile_layout. Arguments: mark_id (area mark), width and height in project units, and optional offset_x/offset_y in project units (default 0). Returns net area, whole and cut tile counts, and cells in raw sheet coordinates; engine failures are returned in layout.error with counts and cells cleared. Read-only; does not expose sheet artwork, sharing, approvals, or joins.",
+        mcp.Schema.parse("{\"type\":\"object\",\"properties\":{\"project_id\":{\"type\":\"string\",\"description\":\"Optional guard; must match the granted project ID.\"},\"mark_id\":{\"type\":\"integer\",\"minimum\":0},\"width\":{\"type\":\"number\"},\"height\":{\"type\":\"number\"},\"offset_x\":{\"type\":\"number\"},\"offset_y\":{\"type\":\"number\"}},\"additionalProperties\":false}")?,
+    ).with_title("Tile layout").with_annotations(ag_tool_read_only())
+
     let action_schema = ag_action_schema_json()
     let validate_action = mcp.Tool.new(
         "validate_action",
-        "Dry-run a takeoff action against the granted project using agent policy checks and plan.apply without saving. Operator-only ops (delete, add-sheet/imports, lock/unlock/freeze, approvals, verified scale, costly ops) are reported with policy_denied=true.",
+        "Dry-run a takeoff action against the granted project using agent policy checks and plan.apply without saving. Operator-only ops (delete, add-sheet/imports, replace-sheet/share-scale, sharing/joins, lock/unlock/freeze, approvals, verified scale, costly ops) are reported with policy_denied=true.",
         mcp.Schema.parse("{\"type\":\"object\",\"properties\":{\"project_id\":{\"type\":\"string\"},\"action\":${action_schema}},\"required\":[\"action\"],\"additionalProperties\":false}")?,
     ).with_title("Validate action").with_annotations(ag_tool_read_only())
 
     let apply_action = mcp.Tool.new(
         "apply_action",
-        "Apply a non-destructive takeoff action to the granted project with optimistic concurrency (expected_rev) and idempotency (request_id). Requires a write grant. Rejects stale revisions, forbidden/operator-only actions (delete, add-sheet/imports, lock/unlock/freeze, bid acceptance, scale verification, project status changes, costly ops), and mismatched idempotency retries. Exact retries return the original saved revision without reapplying.",
+        "Apply a non-destructive takeoff action to the granted project with optimistic concurrency (expected_rev) and idempotency (request_id). Requires a write grant. Rejects stale revisions, forbidden/operator-only actions (delete, add-sheet/imports, replace-sheet/share-scale, sharing/joins, lock/unlock/freeze, bid acceptance, scale verification, project status changes, costly ops), and mismatched idempotency retries. Exact retries return the original saved revision without reapplying.",
         mcp.Schema.parse("{\"type\":\"object\",\"properties\":{\"project_id\":{\"type\":\"string\"},\"expected_rev\":{\"type\":\"integer\",\"minimum\":1},\"request_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":256},\"action\":${action_schema}},\"required\":[\"expected_rev\",\"request_id\",\"action\"],\"additionalProperties\":false}")?,
     ).with_title("Apply action").with_annotations(ag_tool_write())
 
     mcp.Catalog.new(mcp.Catalog.Spec {
-        tools: [inspect_project, inspect_marks, read_estimate, export_csv, validate_action, apply_action],
+        tools: [inspect_project, inspect_marks, read_estimate, export_csv, tile_layout, validate_action, apply_action],
     })?
 }
 
@@ -724,6 +758,22 @@ priv fn ag_handle_call_message(
             }
             std.json.encode<AgResponse>(AgResponse { kind: "need_project", session: state })
         }
+        "tile_layout" => {
+            if !ag_check_keys(call.arguments_raw, ["project_id", "mark_id", "width", "height", "offset_x", "offset_y"]) {
+                return ag_reply_error(mut s, req.session, call.id, "Unknown argument in tile_layout.")
+            }
+            let args = std.json.decode_bytes<AgTileLayoutArgs>(call.arguments_raw) catch {
+                std.json.Bad => return ag_reply_error(mut s, req.session, call.id, "Invalid arguments for tile_layout."),
+            }
+            let scope_err = ag_check_scope(req.access, args.project_id)
+            if !scope_err.is_empty() {
+                return ag_reply_error(mut s, req.session, call.id, scope_err)
+            }
+            if !args.width.is_finite() || !args.height.is_finite() || !args.offset_x.is_finite() || !args.offset_y.is_finite() {
+                return ag_reply_error(mut s, req.session, call.id, "Tile width, height and offsets must be finite numbers.")
+            }
+            std.json.encode<AgResponse>(AgResponse { kind: "need_project", session: state })
+        }
         "validate_action" => {
             if !ag_check_keys(call.arguments_raw, ["project_id", "action"]) {
                 return ag_reply_error(mut s, req.session, call.id, "Unknown argument in validate_action.")
@@ -846,6 +896,35 @@ priv fn ag_handle_call_execute(
                 csv,
             }
             ag_reply_structured<AgCsvOut>(mut s, req.session, call.id, out)
+        }
+        "tile_layout" => {
+            let args = std.json.decode_bytes<AgTileLayoutArgs>(call.arguments_raw) catch {
+                std.json.Bad => return ag_reply_error(mut s, req.session, call.id, "Invalid arguments for tile_layout."),
+            }
+            let scope_err = ag_check_scope(req.access, args.project_id)
+            if !scope_err.is_empty() {
+                return ag_reply_error(mut s, req.session, call.id, scope_err)
+            }
+            if !args.width.is_finite() || !args.height.is_finite() || !args.offset_x.is_finite() || !args.offset_y.is_finite() {
+                return ag_reply_error(mut s, req.session, call.id, "Tile width, height and offsets must be finite numbers.")
+            }
+            let a = plan.Action { op: "tiles", id: args.mark_id }
+            a.fields.insert("width", std.json.encode<f64>(args.width))
+            a.fields.insert("height", std.json.encode<f64>(args.height))
+            a.fields.insert("offsetX", std.json.encode<f64>(args.offset_x))
+            a.fields.insert("offsetY", std.json.encode<f64>(args.offset_y))
+            let layout = plan.tile_layout(req.project, a)
+            let out = AgTileLayoutOut {
+                project_id: req.access.project_id.clone(),
+                rev: req.rev,
+                mark_id: args.mark_id,
+                width: args.width,
+                height: args.height,
+                offset_x: args.offset_x,
+                offset_y: args.offset_y,
+                layout,
+            }
+            ag_reply_structured<AgTileLayoutOut>(mut s, req.session, call.id, out)
         }
         "validate_action" => {
             let args = std.json.decode_bytes<AgValidateArgs>(call.arguments_raw) catch {

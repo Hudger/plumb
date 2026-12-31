@@ -17,6 +17,7 @@ const api = Object.freeze({
   info: () => ipcRenderer.invoke('plumb:info'),
   pdf: () => ipcRenderer.invoke('plumb:pdf'),
   assist: (task, text) => ipcRenderer.invoke('plumb:assist', task, text),
+  sharing: (op, id, rev) => ipcRenderer.invoke('plumb:sharing', op, id, rev),
 });
 
 contextBridge.exposeInMainWorld('plumb', api);

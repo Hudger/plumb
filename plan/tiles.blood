@@ -1,0 +1,350 @@
+namespace plan
+
+// Tile grid layout for one area mark. Polygon vertices and the returned cell
+// rectangles are raw sheet coordinates; tile sizes and offsets are project
+// units. Duplicates from repetitions, slope correction and material waste are
+// deliberately not applied here.
+
+priv const T_EPS: f64 = 1e-9
+priv const T_MAX_VERTS: u64 = 512
+priv const T_MAX_HOLES: u64 = 32
+priv const T_MAX_CELLS: u64 = 20000
+priv const T_MAX_SIZE: f64 = 1000000000.0
+priv const T_MAX_OFFSET: f64 = 1000000000.0
+priv const T_MAX_INDEX: f64 = 1000000000000.0
+
+@derive(Copy, std.Json)
+pub struct TileCell {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub cut: bool,
+}
+
+@derive(std.Json)
+pub struct TileLayout {
+    pub error: str,
+    pub whole: u64,
+    pub cut: u64,
+    pub area: f64,
+    pub cells: Vec<TileCell>,
+}
+
+priv fn tl_error(message: str) -> TileLayout {
+    TileLayout {
+        error: message.clone(),
+        whole: 0,
+        cut: 0,
+        area: 0.0,
+        cells: Vec.new<TileCell>(),
+    }
+}
+
+priv fn tl_text(a: Action, key: str) -> str {
+    if !a.fields.contains(key) { return "" }
+    let raw = a.fields.get(key) catch { NotFound => return "" }
+    raw.trim()
+}
+
+priv fn tl_required(a: Action, key: str) -> Option<f64> {
+    if !a.fields.contains(key) { return .None }
+    let text = tl_text(a, key)
+    if text.is_empty() { return .None }
+    let n = std.num.parse_f64(text) catch { std.Malformed => return .None }
+    if !n.is_finite() { return .None }
+    .Some(n)
+}
+
+priv fn tl_optional_offset(a: Action, key: str) -> Option<f64> {
+    if !a.fields.contains(key) { return .Some(0.0) }
+    let text = tl_text(a, key)
+    if text.is_empty() { return .Some(0.0) }
+    let n = std.num.parse_f64(text) catch { std.Malformed => return .None }
+    if !n.is_finite() { return .None }
+    .Some(n)
+}
+
+/// Whether a boundary segment enters the open interior of a grid cell.
+/// Boundaries that only lie on or touch a cell edge must not count.
+priv fn tl_segment_enters(a: Point, b: Point, x0: f64, y0: f64, x1: f64, y1: f64) -> bool {
+    let left = x0 + T_EPS
+    let right = x1 - T_EPS
+    let top = y0 + T_EPS
+    let bottom = y1 - T_EPS
+    if left >= right || top >= bottom { return false }
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let lo: f64 = 0.0
+    let hi: f64 = 1.0
+    if std.f64.abs(dx) <= T_EPS {
+        if a.x <= left || a.x >= right { return false }
+    } else {
+        let t1 = (left - a.x) / dx
+        let t2 = (right - a.x) / dx
+        let low = std.f64.min(t1, t2)
+        let high = std.f64.max(t1, t2)
+        if low > lo { lo = low }
+        if high < hi { hi = high }
+        if lo >= hi { return false }
+    }
+    if std.f64.abs(dy) <= T_EPS {
+        if a.y <= top || a.y >= bottom { return false }
+    } else {
+        let t1 = (top - a.y) / dy
+        let t2 = (bottom - a.y) / dy
+        let low = std.f64.min(t1, t2)
+        let high = std.f64.max(t1, t2)
+        if low > lo { lo = low }
+        if high < hi { hi = high }
+        if lo >= hi { return false }
+    }
+    hi - lo > 0.000000000001
+}
+
+priv fn tl_boundary_enters(rings: Vec<Vec<Point>>, x0: f64, y0: f64, x1: f64, y1: f64) -> bool {
+    for ring in rings {
+        let n = ring.len()
+        for i in 0..n {
+            let j = if i + 1 == n { 0 } else { i + 1 }
+            if tl_segment_enters(ring[i], ring[j], x0, y0, x1, y1) { return true }
+        }
+    }
+    false
+}
+
+priv fn tl_center_inside(rings: Vec<Vec<Point>>, center: Point) -> bool {
+    if rings.is_empty() { return false }
+    if !contains_point(rings[0], center) { return false }
+    for i in 1..rings.len() {
+        if contains_point(rings[i], center) { return false }
+    }
+    true
+}
+
+priv fn tl_orient(a: Point, b: Point, c: Point) -> f64 {
+    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+}
+
+priv fn tl_on_segment(a: Point, b: Point, p: Point) -> bool {
+    if std.f64.abs(tl_orient(a, b, p)) > T_EPS { return false }
+    let minx = std.f64.min(a.x, b.x) - T_EPS
+    let maxx = std.f64.max(a.x, b.x) + T_EPS
+    let miny = std.f64.min(a.y, b.y) - T_EPS
+    let maxy = std.f64.max(a.y, b.y) + T_EPS
+    p.x >= minx && p.x <= maxx && p.y >= miny && p.y <= maxy
+}
+
+priv fn tl_segments_touch(a: Point, b: Point, c: Point, d: Point) -> bool {
+    let o1 = tl_orient(a, b, c)
+    let o2 = tl_orient(a, b, d)
+    let o3 = tl_orient(c, d, a)
+    let o4 = tl_orient(c, d, b)
+    let cross1 = (o1 > T_EPS && o2 < -T_EPS) || (o1 < -T_EPS && o2 > T_EPS)
+    let cross2 = (o3 > T_EPS && o4 < -T_EPS) || (o3 < -T_EPS && o4 > T_EPS)
+    if cross1 && cross2 { return true }
+    tl_on_segment(a, b, c) || tl_on_segment(a, b, d) ||
+        tl_on_segment(c, d, a) || tl_on_segment(c, d, b)
+}
+
+priv fn tl_polygon_edges_touch(a: Vec<Point>, b: Vec<Point>) -> bool {
+    if a.len() < 2 || b.len() < 2 { return false }
+    for i in 0..a.len() {
+        let j = if i + 1 == a.len() { 0 } else { i + 1 }
+        for k in 0..b.len() {
+            let l = if k + 1 == b.len() { 0 } else { k + 1 }
+            if tl_segments_touch(a[i], a[j], b[k], b[l]) { return true }
+        }
+    }
+    false
+}
+
+priv fn tl_check_holes(poly: Vec<Point>, holes: Vec<Vec<Point>>) -> bool {
+    for h in 0..holes.len() {
+        if holes[h].len() < 3 || !valid_polygon(holes[h]) { return false }
+        if !(polygon_area(holes[h]) > T_EPS) { return false }
+        for v in 0..holes[h].len() {
+            if !contains_point(poly, holes[h][v]) { return false }
+        }
+        if tl_polygon_edges_touch(poly, holes[h]) { return false }
+    }
+    for i in 0..holes.len() {
+        for j in i + 1..holes.len() {
+            if tl_polygon_edges_touch(holes[i], holes[j]) { return false }
+            if contains_point(holes[i], holes[j][0]) || contains_point(holes[j], holes[i][0]) { return false }
+        }
+    }
+    true
+}
+
+priv fn tl_local_ring(points: Vec<Point>, scale: f64, min_x: f64, min_y: f64, off_x: f64, off_y: f64) -> Vec<Point> {
+    let out: Vec<Point> = []
+    for p in points {
+        out.push(Point {
+            x: (p.x - min_x) * scale - off_x,
+            y: (p.y - min_y) * scale - off_y,
+        })
+    }
+    out
+}
+
+/// Lay out a rectangular tile grid over an area mark. All failures return a
+/// non-empty error and leave whole, cut, area and cells cleared.
+pub fn tile_layout(p: Project, a: Action) -> TileLayout {
+    if a.id == 0 { return tl_error("Choose an area mark.") }
+    let found: Option<u64> = .None
+    for i in 0..p.marks.len() {
+        if p.marks[i].id == a.id && found.is_none() { found = .Some(i) }
+    }
+    let idx = match found {
+        .Some(i) => i,
+        .None => return tl_error("Area mark not found."),
+    }
+    let mark = p.marks[idx]
+    if mark.kind != "area" { return tl_error("Tile layout needs an area mark.") }
+
+    for c in p.conditions {
+        if c.id != mark.condition { continue }
+        if !c.slope.is_finite() { return tl_error("Invalid condition slope.") }
+        if c.slope != 0.0 { return tl_error("Pitched areas are not supported.") }
+    }
+
+    let page_found: Option<u64> = .None
+    for i in 0..p.sheets.len() {
+        if p.sheets[i].id == mark.sheet && page_found.is_none() { page_found = .Some(i) }
+    }
+    let page_idx = match page_found {
+        .Some(i) => i,
+        .None => return tl_error("Sheet not found."),
+    }
+    let scale = p.sheets[page_idx].scale
+    if !scale.is_finite() || scale <= 0.0 || scale > 100.0 {
+        return tl_error("Sheet needs a valid scale.")
+    }
+
+    let width = match tl_required(a, "width") {
+        .Some(v) => v,
+        .None => return tl_error("Enter a positive tile width."),
+    }
+    let height = match tl_required(a, "height") {
+        .Some(v) => v,
+        .None => return tl_error("Enter a positive tile height."),
+    }
+    if width <= T_EPS * 2.0 || height <= T_EPS * 2.0 || width > T_MAX_SIZE || height > T_MAX_SIZE {
+        return tl_error("Enter a positive tile size.")
+    }
+    let offset_x = match tl_optional_offset(a, "offsetX") {
+        .Some(v) => v,
+        .None => return tl_error("Enter a finite tile offset."),
+    }
+    let offset_y = match tl_optional_offset(a, "offsetY") {
+        .Some(v) => v,
+        .None => return tl_error("Enter a finite tile offset."),
+    }
+    if std.f64.abs(offset_x) > T_MAX_OFFSET || std.f64.abs(offset_y) > T_MAX_OFFSET {
+        return tl_error("Tile offset is too large.")
+    }
+
+    if mark.points.len() < 3 { return tl_error("Area needs at least three points.") }
+    if mark.points.len() > T_MAX_VERTS { return tl_error("Area is too complex.") }
+    if mark.holes.len() > T_MAX_HOLES { return tl_error("Area has too many openings.") }
+    let total_verts: u64 = mark.points.len()
+    for hole in mark.holes {
+        total_verts += hole.len()
+        if total_verts > T_MAX_VERTS { return tl_error("Area is too complex.") }
+    }
+    if !valid_polygon(mark.points) { return tl_error("Area polygon is invalid.") }
+    if !mark.holes.is_empty() && !tl_check_holes(mark.points, mark.holes) {
+        return tl_error("Area openings are invalid.")
+    }
+
+    let min_rx = mark.points[0].x
+    let max_rx = mark.points[0].x
+    let min_ry = mark.points[0].y
+    let max_ry = mark.points[0].y
+    for pt in mark.points {
+        if pt.x < min_rx { min_rx = pt.x }
+        if pt.x > max_rx { max_rx = pt.x }
+        if pt.y < min_ry { min_ry = pt.y }
+        if pt.y > max_ry { max_ry = pt.y }
+    }
+    let extent_x = (max_rx - min_rx) * scale
+    let extent_y = (max_ry - min_ry) * scale
+    if !extent_x.is_finite() || !extent_y.is_finite() || extent_x <= T_EPS || extent_y <= T_EPS {
+        return tl_error("Area bounds are invalid.")
+    }
+
+    let net_raw: f64 = polygon_area(mark.points)
+    for hole in mark.holes {
+        net_raw -= polygon_area(hole)
+    }
+    if !net_raw.is_finite() || net_raw <= 0.0 { return tl_error("Area has no tilable surface.") }
+    let area = net_raw * scale * scale
+    if !area.is_finite() || area <= 0.0 { return tl_error("Area has no tilable surface.") }
+
+    let i_lo_f = std.f64.floor(-offset_x / width)
+    let i_hi_f = std.f64.ceil((extent_x - offset_x) / width) - 1.0
+    let j_lo_f = std.f64.floor(-offset_y / height)
+    let j_hi_f = std.f64.ceil((extent_y - offset_y) / height) - 1.0
+    if !i_lo_f.is_finite() || !i_hi_f.is_finite() || !j_lo_f.is_finite() || !j_hi_f.is_finite() {
+        return tl_error("Tile grid is invalid.")
+    }
+    if std.f64.abs(i_lo_f) > T_MAX_INDEX || std.f64.abs(i_hi_f) > T_MAX_INDEX ||
+       std.f64.abs(j_lo_f) > T_MAX_INDEX || std.f64.abs(j_hi_f) > T_MAX_INDEX {
+        return tl_error("Tile offset is too large for this tile size.")
+    }
+    let cols_f = i_hi_f - i_lo_f + 1.0
+    let rows_f = j_hi_f - j_lo_f + 1.0
+    if cols_f <= 0.0 || rows_f <= 0.0 || !cols_f.is_finite() || !rows_f.is_finite() {
+        return tl_error("Tile grid is invalid.")
+    }
+    let limit = T_MAX_CELLS.to_f64()
+    if cols_f > limit || rows_f > limit || cols_f * rows_f > limit {
+        return tl_error("Tile grid is too large.")
+    }
+    let cols = cols_f.to_u64()
+    let rows = rows_f.to_u64()
+    let i_lo = i_lo_f.to_i64()
+    let j_lo = j_lo_f.to_i64()
+
+    let rings: Vec<Vec<Point>> = []
+    rings.push(tl_local_ring(mark.points, scale, min_rx, min_ry, offset_x, offset_y))
+    for hole in mark.holes {
+        rings.push(tl_local_ring(hole, scale, min_rx, min_ry, offset_x, offset_y))
+    }
+
+    let raw_w = width / scale
+    let raw_h = height / scale
+    let raw_origin_x = min_rx + offset_x / scale
+    let raw_origin_y = min_ry + offset_y / scale
+    let cells: Vec<TileCell> = []
+    let whole: u64 = 0
+    let cut: u64 = 0
+    for row in 0..rows {
+        let j = j_lo + row.to_i64()
+        let y0 = j.to_f64() * height
+        let y1 = y0 + height
+        for col in 0..cols {
+            let i = i_lo + col.to_i64()
+            let x0 = i.to_f64() * width
+            let x1 = x0 + width
+            let is_cut = tl_boundary_enters(rings, x0, y0, x1, y1)
+            let is_whole = false
+            if !is_cut {
+                let center = Point { x: x0 + width * 0.5, y: y0 + height * 0.5 }
+                if tl_center_inside(rings, center) { is_whole = true }
+            }
+            if is_cut || is_whole {
+                cells.push(TileCell {
+                    x: raw_origin_x + i.to_f64() * raw_w,
+                    y: raw_origin_y + j.to_f64() * raw_h,
+                    w: raw_w,
+                    h: raw_h,
+                    cut: is_cut,
+                })
+                if is_cut { cut += 1 } else { whole += 1 }
+            }
+        }
+    }
+    TileLayout { error: "", whole, cut, area, cells }
+}

@@ -1,0 +1,118 @@
+namespace plan
+
+// Drawing coordinates are pixels. Only absorb tiny endpoint rounding differences.
+priv const JOIN_ENDPOINT_TOLERANCE: f64 = 0.01
+
+priv fn join_same_attributes(a: Mark, b: Mark) -> bool {
+    if a.condition != b.condition || a.kind != b.kind || a.parent != b.parent { return false }
+    if a.area != b.area || a.text != b.text { return false }
+    if a.repeat != b.repeat || a.deduct != b.deduct || a.target != b.target { return false }
+    true
+}
+
+priv fn join_path_problem(p: Project, index: u64) -> str {
+    let id = p.marks[index].id
+    if p.marks[index].kind != "line" { return "join requires two line measurements" }
+    if p.marks[index].parent != 0 { return "mark ${id} is attached to a host" }
+    if !p.marks[index].holes.is_empty() { return "line mark ${id} cannot have openings" }
+    if p.marks[index].points.len() < 2 { return "mark ${id} is not a valid line path" }
+    for pt in p.marks[index].points {
+        if !pt.x.is_finite() || !pt.y.is_finite() { return "mark ${id} has invalid points" }
+    }
+    let .Some(ci) = edit_find_condition(p, p.marks[index].condition) else {
+        return "condition ${p.marks[index].condition} not found"
+    }
+    if p.conditions[ci].locked { return "condition ${p.conditions[ci].id} is locked" }
+    if p.conditions[ci].hidden { return "condition ${p.conditions[ci].id} is hidden" }
+    if p.conditions[ci].kind != "line" { return "condition ${p.conditions[ci].id} is not a line condition" }
+    for child in p.marks {
+        if child.parent == id { return "mark ${id} has attachments" }
+    }
+    ""
+}
+
+/// Join two compatible line measurements at their closest endpoints.
+/// The first selected id survives, the second is removed, and the shared
+/// endpoint is kept once. Every failure leaves the project unchanged.
+pub fn join_paths(mut p: Project, a: Action) -> str {
+    let draft = p.clone()
+    if draft.locked { return "This project is locked." }
+    if a.ids.len() != 2 { return "join requires exactly two selected marks" }
+    if a.ids[0] == a.ids[1] { return "join selection contains a duplicate mark" }
+    let first_id = a.ids[0]
+    let second_id = a.ids[1]
+    let .Some(first) = edit_find_mark(draft, first_id) else {
+        return "join selection is stale: mark ${first_id} not found"
+    }
+    let .Some(second) = edit_find_mark(draft, second_id) else {
+        return "join selection is stale: mark ${second_id} not found"
+    }
+    let first_problem = join_path_problem(draft, first)
+    if !first_problem.is_empty() { return first_problem }
+    let second_problem = join_path_problem(draft, second)
+    if !second_problem.is_empty() { return second_problem }
+
+    let first_mark = draft.marks[first].clone()
+    let second_mark = draft.marks[second].clone()
+    if first_mark.sheet != second_mark.sheet || first_mark.bid != second_mark.bid {
+        return "join requires the same sheet and bid"
+    }
+    if !join_same_attributes(first_mark, second_mark) {
+        return "join requires identical measurement attributes"
+    }
+
+    let first_points = first_mark.points.clone()
+    let second_points = second_mark.points.clone()
+    let first_last = first_points.len() - 1
+    let second_last = second_points.len() - 1
+    let end_start = distance(first_points[first_last], second_points[0])
+    let end_end = distance(first_points[first_last], second_points[second_last])
+    let start_start = distance(first_points[0], second_points[0])
+    let start_end = distance(first_points[0], second_points[second_last])
+    let best = end_start
+    let reverse_first = false
+    let reverse_second = false
+    if end_end < best {
+        best = end_end
+        reverse_second = true
+    }
+    if start_start < best {
+        best = start_start
+        reverse_first = true
+        reverse_second = false
+    }
+    if start_end < best {
+        best = start_end
+        reverse_first = true
+        reverse_second = true
+    }
+    if !best.is_finite() || best > JOIN_ENDPOINT_TOLERANCE {
+        return "join endpoints have a gap"
+    }
+
+    if reverse_first { first_points.reverse() }
+    if reverse_second { second_points.reverse() }
+    let joined: Vec<Point> = []
+    let i: u64 = 0
+    while i < first_points.len() {
+        joined.push(first_points[i])
+        i += 1
+    }
+    let j: u64 = 1
+    while j < second_points.len() {
+        joined.push(second_points[j])
+        j += 1
+    }
+
+    draft.marks[first].points = joined
+    let old = draft.marks
+    let kept: Vec<Mark> = []
+    for mark in move old {
+        if mark.id != second_id { kept.push(move mark) }
+    }
+    draft.marks = kept
+    let invalid = validate(draft)
+    if !invalid.is_empty() { return invalid }
+    p = move draft
+    ""
+}

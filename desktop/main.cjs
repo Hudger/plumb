@@ -7,6 +7,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { app, BrowserWindow, dialog, ipcMain, protocol, session } = require('electron');
 const { openStore } = require('./store.cjs');
+const { createShare } = require('./share.cjs');
 
 const APP_SCHEME = 'plumb';
 const APP_HOST = 'app';
@@ -128,6 +129,8 @@ let enginePromise = null;
 let assistSeq = 0;
 let activeAssist = null;
 let ipcRegistered = false;
+let sharingBusy = false;
+let navigationGeneration = 0;
 
 function isPlainObject(value) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
@@ -722,15 +725,112 @@ function assertTrustedSender(event) {
   }
 }
 
-function registerIpcHandler(channel, fn) {
+function registerIpcHandler(channel, fn, includeEvent = false) {
   ipcMain.handle(channel, async (event, ...args) => {
     assertTrustedSender(event);
     try {
-      return await fn(...args);
+      return await (includeEvent ? fn(event, ...args) : fn(...args));
     } catch (err) {
       throw toSafeError(err);
     }
   });
+}
+
+async function handleSharing(event, op, id, rev) {
+  if (!['info', 'publish', 'join', 'sync', 'fork'].includes(op)) {
+    throw new Error('Invalid sharing operation');
+  }
+  if (sharingBusy) throw new Error('A sharing operation is already in progress');
+  sharingBusy = true;
+  const win = mainWindow;
+  const ses = appSession;
+  const currentStore = store;
+  const generation = navigationGeneration;
+  const guard = () => {
+    assertTrustedSender(event);
+    if (mainWindow !== win || appSession !== ses || !win || win.isDestroyed() ||
+        win.webContents.session !== ses || store !== currentStore || !currentStore ||
+        navigationGeneration !== generation) {
+      throw new Error('Sharing operation cancelled');
+    }
+  };
+  const checkRevision = () => {
+    guard();
+    if ((op === 'publish' || op === 'sync') && currentStore.read(id).rev !== rev) {
+      throw new Error('Stale revision');
+    }
+  };
+  try {
+    guard();
+    const run = await loadEngine();
+    guard();
+    const guardedStore = {
+      read: (...args) => { guard(); return currentStore.read(...args); },
+      publishAtRevision: (...args) => { guard(); return currentStore.publishAtRevision(...args); },
+      asset: (...args) => { guard(); return currentStore.asset(...args); },
+      create: (...args) => { guard(); return currentStore.create(...args); },
+      save: (...args) => { checkRevision(); return currentStore.save(...args); },
+    };
+    const sharing = createShare({
+      store: guardedStore,
+      userData: app.getPath('userData'),
+      validate: async (project) => {
+        const validated = await validateWithEngine(project);
+        checkRevision();
+        return validated;
+      },
+      decide: (local, remote) => {
+        checkRevision();
+        return run({ action: { op: 'sync-choice', id: Number(local), sheet: Number(remote) } }).body;
+      },
+    });
+    if (op === 'info') {
+      const result = await sharing.info(id);
+      guard();
+      return result;
+    }
+    let directory;
+    if (op === 'publish' || op === 'join') {
+      const selection = await dialog.showOpenDialog(win, {
+        title: op === 'publish' ? 'Choose a folder to publish this job' : 'Choose a shared job folder',
+        properties: op === 'publish' ? ['openDirectory', 'createDirectory'] : ['openDirectory'],
+      });
+      guard();
+      if (selection.canceled || selection.filePaths.length !== 1) return null;
+      directory = selection.filePaths[0];
+    }
+    if (op === 'publish' || op === 'sync') {
+      checkRevision();
+      if (op === 'sync') {
+        const info = await sharing.info(id);
+        checkRevision();
+        if (!info) throw new Error('Project is not shared');
+        directory = info.directory;
+      }
+      const confirmation = await dialog.showMessageBox(win, {
+        type: 'warning',
+        title: op === 'publish' ? 'Publish full job?' : 'Sync full job?',
+        message: op === 'publish' ? 'Publish the full job to this folder?' : 'Sync the full job with this folder?',
+        detail: `Folder: ${directory}\n\nThe full job, including drawings and project details, may be shared with anyone who can access this folder. Only use a trusted, coherent folder that supports hard links.`,
+        buttons: ['Cancel', op === 'publish' ? 'Publish' : 'Sync'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      });
+      guard();
+      if (confirmation.response !== 1) return null;
+      checkRevision();
+    }
+    let result;
+    if (op === 'publish') result = await sharing.publish(id, rev, directory);
+    else if (op === 'join') result = await sharing.join(directory);
+    else if (op === 'sync') result = await sharing.sync(id, rev);
+    else result = await sharing.fork(id);
+    guard();
+    return result;
+  } finally {
+    sharingBusy = false;
+  }
 }
 
 function registerIpcHandlers() {
@@ -767,6 +867,7 @@ function registerIpcHandlers() {
     guide: resolveGuideExecutable() !== null,
   }));
   registerIpcHandler('plumb:assist', (task, text) => runAssist(task, text));
+  registerIpcHandler('plumb:sharing', handleSharing, true);
 }
 
 function configureSession(ses) {
@@ -867,6 +968,9 @@ function createWindow() {
   });
 
   mainWindow = win;
+  win.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => {
+    if (isMainFrame) navigationGeneration += 1;
+  });
   win.once('ready-to-show', () => {
     if (!win.isDestroyed()) {
       win.show();

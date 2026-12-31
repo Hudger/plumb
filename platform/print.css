@@ -4,6 +4,15 @@
   :root{color-scheme:light!important;--ink:#18161d!important;--muted:#48454e!important;--surface:white!important;--bg:white!important;--soft:#f6f6f5!important;--line:#ccc!important}
   *{print-color-adjust:exact}
   .mast,.toolbar,.rail,.status,.inspect,#toast,#modal,#preview{display:none!important}
-  #paper{position:relative!important;transform:none!important;margin:auto;width:min(100%,calc(90vh * var(--ratio)))!important;aspect-ratio:var(--ratio);height:auto!important;box-shadow:none!important}
-  #base{position:absolute!important;display:block;object-fit:fill}
+  /* #paper keeps the original sheet aspect (so #base and #drawing stay
+     registered); --proj-fit-w/--proj-fit-h, set by canvas.mjs from the
+     projected bounds, shrink it just enough that the deskewed/flipped
+     corners below still fit the printable area. */
+  #paper{position:relative!important;overflow:visible!important;transform:none!important;margin:auto;width:min(calc(100% * var(--proj-fit-w,1)),calc(90vh * var(--ratio) * var(--proj-fit-h,1)))!important;aspect-ratio:var(--ratio);height:auto!important;box-shadow:none!important}
+  /* Replay the display projection on every sheet layer. Positive
+     --proj-angle is clockwise, matching canvas.mjs/projection.mjs. */
+  #base,#compare,#drawing{transform:rotate(var(--proj-angle,0deg)) scale(var(--proj-sx,1),var(--proj-sy,1));transform-origin:center}
+  /* Brightness/contrast/invert CSS filter, or 'none' when the base src
+     is already a baked bitonal rendition. */
+  #base{position:absolute!important;display:block;object-fit:fill;filter:var(--proj-filter,none)}
 }

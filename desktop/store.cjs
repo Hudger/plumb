@@ -725,6 +725,18 @@ function openStore(dbPath, options) {
     };
   }
 
+  // Fence the final synchronous publication against other SQLite writers.
+  // Build and fsync the staged file before taking this short reservation.
+  function publishAtRevision(id, rev, commit) {
+    assertRevision(rev);
+    return withWriteTx(() => {
+      const row = requireProject(id);
+      if (row.archived === 1) throw new Error('Project is archived');
+      if (row.rev !== rev) throw new Error('Stale revision');
+      commit();
+    });
+  }
+
   function asset(id, key) {
     ensureOpen();
     assertNonEmptyString(id, 'project id', MAX_KEY_LENGTH);
@@ -992,6 +1004,7 @@ function openStore(dbPath, options) {
     list,
     create,
     read,
+    publishAtRevision,
     asset,
     save,
     archive,
