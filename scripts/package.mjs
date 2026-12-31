@@ -45,6 +45,7 @@ export const FIRST_PARTY_FILES = Object.freeze([
 export const TARGET_ASSETS = Object.freeze([
   'target/plumb.wasm',
   'target/manrope.woff2',
+  'target/manrope-semibold.woff2',
   'target/notices.txt',
   'target/sample-ground.png',
   'target/sample-revision.png',

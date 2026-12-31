@@ -15,7 +15,8 @@ for(const name of ['ground','revision','detail']){
   const image=new Resvg(readFileSync(`assets/sample-${name}.svg`),{fitTo:{mode:'width',value:3000},font:{defaultFontFamily:'Arial'}})
   writeFileSync(out+`sample-${name}.png`,image.render().asPng())
 }
-copyFileSync('node_modules/@fontsource-variable/manrope/files/manrope-latin-wght-normal.woff2',out+'manrope.woff2')
+copyFileSync('node_modules/@fontsource/manrope/files/manrope-latin-500-normal.woff2',out+'manrope.woff2')
+copyFileSync('node_modules/@fontsource/manrope/files/manrope-latin-600-normal.woff2',out+'manrope-semibold.woff2')
 const notices=['lucide','@fontsource-variable/manrope','pdfjs-dist','utif','pako','@napi-rs/canvas','@resvg/resvg-js'].map(name=>`${name}\n${readFileSync(`node_modules/${name}/LICENSE`,'utf8')}`)
 writeFileSync(out+'notices.txt',notices.join('\n\n'))
 if(!process.argv.includes('--assets')&&!process.argv.includes('--engine')){

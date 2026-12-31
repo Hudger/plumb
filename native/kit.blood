@@ -23,7 +23,7 @@ fn button(mut v: ui.View<Msg>, s: State, key: str, label: str, op: str, id: u64 
     let align: ui.TextAlign = if wide && !primary { .Left } else { .Center }
     let style = v.style(ui.Style {
         color:.Some(color(s,fg)), bg:.Some(bg), radius:7.0, focus_for:v.scope_id().child(key)
-        font:ui.Font.aligned(13.0,ui.FACE_SEMIBOLD,align), pad:ui.Insets.xy(10.0,5.0)
+        font:ui.Font.aligned(13.0,ui.FACE_USER+1u8,align), pad:ui.Insets.xy(10.0,5.0)
         hover_bg:.Some(color(s,if primary {"accentHover"} else {"hover"})), pressed_bg:.Some(color(s,if primary {"accentPress"} else {"soft"}))
     })
     let w: ui.Sizing = if wide { .Fill } else { .Hug }

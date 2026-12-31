@@ -59,6 +59,7 @@ pub fn main() -> u8 {
             } else { ui.app.Runner.open<ui.app.Main,Msg>() }
             defer r.close()
             let _ = r.font(ui.FACE_USER,"target/manrope.woff2",0u8)
+            let _ = r.font(ui.FACE_USER+1u8,"target/manrope-semibold.woff2",0u8)
             let step = 0u64
             let redraw = true
             r.set_idle_wait_ms(if qa || smoke { 24u64 } else { 250u64 })
