@@ -1,0 +1,116 @@
+namespace site
+
+priv fn page() -> str {
+    web.page(web.Head {
+        title: "Plumb · Construction takeoff and estimating"
+        description: "Open-source desktop software for construction estimators. Measure plans, trace quantities and price a bid on your own computer."
+        styles: ["site.css"]
+        icon: "drafting-compass.svg"
+    }) { v =>
+        let brand = loom_draft.icon("drafting-compass")
+        let out = loom_draft.icon("arrow-up-right")
+        let down = loom_draft.icon("arrow-down")
+        let repo = "https://github.com/Hudger/plumb"
+        v.html(web.Html.trusted("""
+<header id="top">
+  <a class="brand" href="#top">$brand Plumb</a>
+  <nav aria-label="Main">
+    <a href="#tour">Product tour</a>
+    <a href="$repo#readme">GitHub $out</a>
+    <a class="button" href="#install">Get Plumb $down</a>
+  </nav>
+</header>
+<main>
+  <section class="intro">
+    <h1>Measure plans.<br><em>Price the work.</em></h1>
+    <div>
+      <p>Open-source construction takeoff for Mac, Windows and Linux. Trace every quantity back to the drawing and keep your estimates on your computer.</p>
+      <a class="button" href="#install">Get Plumb $down</a>
+    </div>
+  </section>
+  <section id="tour" aria-label="Product tour">
+    <fieldset>
+      <legend class="hidden">Explore Juniper House, the sample project</legend>
+      <span class="project">Juniper House</span>
+      <label><input type="radio" name="view" checked value="takeoff">Takeoff</label>
+      <label><input type="radio" name="view" value="summary">Summary</label>
+      <label><input type="radio" name="view" value="overlay">Revisions</label>
+      <label><input type="radio" name="view" value="estimate">Estimate</label>
+      <div class="plates" aria-live="polite">
+"""))
+        plate(mut v, "takeoff", "Ground floor plan with flooring areas, a cabinet run and six door counts", "Measure the ground floor.", "Calibrate the sheet against a known distance. Trace the oak flooring, draw a line along the cabinets and count the interior doors.")
+        plate(mut v, "summary", "White oak quantities broken down by room with a Trace control for each mark", "Check the oak flooring.", "Expand White oak in Summary. Of the 480.8 ft² measured, 129.92 ft² comes from Dining. Select Trace to see the room on the plan.")
+        plate(mut v, "overlay", "A102 kitchen extension shown in blue over the original ground floor plan", "Spot the kitchen extension.", "Overlay sheet A102 on A101. The new kitchen wall appears in blue. Switch between sheets to check the original footprint.")
+        plate(mut v, "estimate", "Juniper House estimate showing material, labor, markup and tax for a total of 18,670.59 dollars", "Allow for waste.", "Adjust the flooring waste allowance. The material order grows while labor stays tied to the measured area. Check markup and tax before exporting the bid.")
+        v.html(web.Html.trusted("""
+      </div>
+    </fieldset>
+  </section>
+  <section class="rows">
+    <h2>On the job</h2>
+    <div>
+      <details>
+        <summary>Bring in your own plans</summary>
+        <p>Start a new project in feet or meters. Import a multipage PDF, TIFF or raster image. Search PDF text and verify the scale on each sheet before measuring.</p>
+      </details>
+      <details>
+        <summary>Separate the bid options</summary>
+        <p>Keep base work, alternates and change orders separate. Check for missing rates, review the accepted scope and compare quantities between saved revisions.</p>
+      </details>
+      <details>
+        <summary>Hand off the estimate</summary>
+        <p>Export a marked plan or estimate as a PDF, save quantities as CSV or share a .plumb package that opens as a separate project. Keep the original drawings for dimensional checks.</p>
+      </details>
+      <details>
+        <summary>Connect a local agent</summary>
+        <p>Give an agent read-only access to one project for an hour through the local MCP server. Revoke access at any time. Optional AI helpers can spot scope questions in the text you choose to share.</p>
+        <a href="$repo/blob/main/docs/agents.md">Agent guide $out</a>
+      </details>
+    </div>
+  </section>
+  <section id="install" class="rows">
+    <div>
+      <h2>Get Plumb</h2>
+      <p>Build the desktop app from source. You’ll need Blood 0.0.26, Clang, wasm-ld, Git and Node.js 24 or newer.</p>
+      <a class="button" href="$repo#readme">Source on GitHub $out</a>
+    </div>
+    <div>
+      <pre><code>git clone https://github.com/Hudger/plumb.git
+cd plumb
+blood pkg fetch
+npm ci
+npm run build
+npm start</code></pre>
+      <p>Plumb opens Juniper House, a sample job you can edit without an account. Choose <strong>Plumb → New project</strong> to start your own.</p>
+    </div>
+  </section>
+</main>
+<footer>
+  <a class="brand" href="#top">$brand Plumb</a>
+  <a href="$repo/blob/main/LICENSE">MIT license $out</a>
+</footer>
+"""))
+    }
+}
+
+priv fn plate(mut v: web.View<()>, name: str, alt: str, title: str, caption: str) {
+    let expand = loom_draft.icon("expand")
+    v.el("figure") { f =>
+        f.attr("class",name)
+        f.el("a") { link =>
+            link.attr("href","$name.png")
+            link.attr("aria-label","Open full image: $alt")
+            link.html(web.Html.trusted("<img src='$name.png' width='1500' height='980' alt='${web.escape_html(alt)}'><span>$expand Full size</span>"))
+        }
+        f.el("figcaption") { c =>
+            c.el("h2") { h => h.text(title) }
+            c.el("p") { p => p.text(caption) }
+        }
+    }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        std.sys.write_text("target/site/index.html",page())?
+    }
+}

@@ -1,4 +1,4 @@
 Workspace {
     toolchain: "0.0.26"
-    members: ["plan", "desk", "loom_draft"]
+    members: ["plan", "desk", "loom_draft", "site"]
 }

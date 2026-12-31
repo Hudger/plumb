@@ -1,0 +1,142 @@
+@font-face {
+  font-family: Manrope;
+  src: url(manrope.woff2) format("woff2");
+  font-weight: 200 800;
+  font-display: swap;
+}
+* { box-sizing: border-box }
+html { scroll-padding-top: 1rem }
+body {
+  margin: auto;
+  width: min(88%, 1260px);
+  background: var(--soft);
+  color: var(--ink);
+  font: 510 1rem/1.6 Manrope, sans-serif;
+}
+a, summary, label { cursor: pointer; transition: color .15s, background .15s }
+a {
+  color: inherit;
+  display: inline-flex;
+  align-items: center;
+  gap: .45em;
+  min-height: 44px;
+  text-decoration: none;
+  font-weight: 680;
+}
+a:hover, summary:hover, label:hover, details[open] summary { color: var(--accentText) }
+:focus-visible, label:has(:focus-visible) { outline: 3px solid var(--focus); outline-offset: 4px }
+::selection { color: var(--onAccent); background: var(--accent) }
+.glyph { width: 1.2em; height: 1.2em; background: currentColor; flex-shrink: 0 }
+header, footer, nav, fieldset, summary { display: flex; align-items: center }
+header, footer, summary { justify-content: space-between }
+header, footer { padding-block: 22px; font-size: .91rem }
+header { border-bottom: 1px solid var(--edge) }
+nav { gap: clamp(16px, 3vw, 44px) }
+.brand { font: bold 2rem Georgia, serif; letter-spacing: -.055em; gap: .25em }
+.brand i { color: var(--accent); width: 1em }
+.button {
+  padding: .75em 1.3em;
+  gap: 1em;
+  border-radius: var(--radius);
+  background: var(--accent);
+  color: var(--onAccent);
+}
+.button:hover { color: var(--onAccent); background: var(--accentHover) }
+.button:active { background: var(--accentPress) }
+.button i { transition: transform .2s }
+.button:hover i[data-icon=arrow-down] { transform: translateY(2px) }
+header .button { background: var(--ink) }
+.intro, figcaption, .rows { display: grid; grid-template-columns: 57% 1fr; align-items: center }
+.intro { padding: clamp(52px, 5.2vw, 82px) 0 }
+h1, h2 { font: 400 clamp(4rem, 8.25vw, 7.5rem)/.91 Georgia, "Times New Roman", serif; margin: 0; letter-spacing: -.065em }
+em { color: var(--accentText) }
+h2 { font-size: clamp(2.75rem, 5.5vw, 5rem); line-height: 1.05; letter-spacing: -.055em }
+p { margin: 0; color: var(--muted); text-wrap: pretty }
+.intro p { font-size: clamp(1rem, 1.44vw, 1.31rem); line-height: 1.52; max-width: 37ch; color: var(--ink) }
+p + .button { margin-top: 1.55rem }
+fieldset {
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  flex-wrap: wrap;
+  gap: 0 clamp(16px, 2.5vw, 36px);
+  font-size: .93rem;
+}
+.hidden, input { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; margin: 0 }
+.project { font: italic 1.45rem Georgia, serif; letter-spacing: -.035em; margin-right: auto; display: flex; align-items: center; gap: 18px }
+.project::after {
+  content: "";
+  width: clamp(48px, 16vw, 260px);
+  height: 10px;
+  background: repeating-linear-gradient(90deg, var(--edge) 0 1px, transparent 1px 8px);
+}
+label { display: grid; align-content: center; position: relative; min-height: 54px; color: var(--muted); font-weight: 680 }
+label:has(:checked) { color: var(--accentText) }
+label:has(:checked)::after { position: absolute; content: ""; inset: auto 0 -1px; height: 3px; background: var(--accent) }
+.plates { flex: 1 0 100%; min-width: 0; border-top: 1px solid var(--edge); padding-top: 20px }
+figure { display: none; margin: 0 }
+fieldset:has([value=takeoff]:checked) .takeoff,
+fieldset:has([value=summary]:checked) .summary,
+fieldset:has([value=overlay]:checked) .overlay,
+fieldset:has([value=estimate]:checked) .estimate { display: block }
+figure a {
+  position: relative;
+  width: 100%;
+  display: block;
+  cursor: zoom-in;
+  border-radius: 12px;
+  box-shadow: 0 0 0 1px var(--edge), 0 16px 48px -18px #21183e33;
+}
+img { display: block; width: 100%; height: auto; border-radius: inherit }
+figure span { display: flex; align-items: center; gap: .5em; position: absolute; top: calc(100% + 30px); right: 0; font-size: .85rem }
+figcaption { padding: 72px 0; align-items: start; font-size: 1.1rem }
+figcaption h2 { font-size: clamp(2.2rem, 3.8vw, 3.6rem) }
+.rows { padding: clamp(48px, 7vw, 100px) 0; border-top: 1px solid var(--edge); align-items: start; grid-template-columns: 45% 55% }
+.rows > div { min-width: 0 }
+summary { min-height: 72px; gap: 1em; font-size: clamp(1rem, 1.65vw, 1.4rem); font-weight: 640; letter-spacing: -.035em; list-style: none }
+summary::-webkit-details-marker { display: none }
+summary::after { content: "+"; color: var(--accentText); font: 1.7rem Manrope, sans-serif }
+details[open] summary::after { content: "−" }
+details + details { border-top: 1px solid var(--edge) }
+details[open] { padding-bottom: 24px }
+details p { max-width: 52ch }
+details a { margin-top: 8px }
+#install { border-bottom: 1px solid var(--edge) }
+#install h2 + p { max-width: min(35ch, 90%); margin-top: 24px }
+pre { font: 1rem/1.8 monospace; background: var(--ink); color: var(--bg); padding: clamp(18px, 3vw, 40px); border-radius: 12px; margin: 0 0 20px; white-space: pre-wrap; overflow-wrap: anywhere }
+@media (max-width: 860px) {
+  .intro, figcaption, .rows { grid-template-columns: 1fr; gap: 28px }
+  .intro p { max-width: 48ch }
+  h1 { font-size: clamp(3rem, 13.3vw, 6rem) }
+  .project { display: none }
+  fieldset { justify-content: space-between; gap: 0 }
+  figcaption { gap: 16px; padding: 64px 0 48px }
+  #install h2 + p { max-width: 48ch }
+}
+@media (max-width: 600px) {
+  body { width: 90% }
+  header { padding-block: 14px; font-size: .83rem }
+  nav a:first-child { display: none }
+  .brand { font-size: 1.6rem }
+  header .button { padding-inline: .9em; gap: .5em }
+  .intro { padding: 42px 0 28px; gap: 22px }
+  h1 { font-size: 14vw }
+  p + .button { margin-top: 18px }
+  fieldset { font-size: clamp(.76rem, 3.5vw, .95rem) }
+  label { min-height: 44px }
+  .plates { padding-top: 14px }
+  figure span { top: calc(100% + 16px) }
+  pre { font-size: .88rem }
+}
+@media (max-width: 360px) {
+  nav a:not(.button) { display: none }
+}
+@media (prefers-reduced-motion: no-preference) {
+  html { scroll-behavior: smooth }
+  @keyframes reveal { from { opacity: .55 } }
+  figure { animation: reveal .2s ease-out }
+}
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important }
+}
