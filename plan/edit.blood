@@ -1,0 +1,1172 @@
+namespace plan
+
+// Private geometry and mark helpers used by edit.
+
+priv fn edit_eps() -> f64 {
+    0.000000001
+}
+
+priv fn edit_same_point(a: Point, b: Point) -> bool {
+    distance(a, b) <= edit_eps()
+}
+
+priv fn edit_orient(a: Point, b: Point, c: Point) -> f64 {
+    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+}
+
+priv fn edit_point_on_segment(a: Point, b: Point, p: Point) -> bool {
+    if std.f64.abs(edit_orient(a, b, p)) > edit_eps() {
+        return false
+    }
+    let minx = if a.x < b.x { a.x } else { b.x }
+    let maxx = if a.x > b.x { a.x } else { b.x }
+    let miny = if a.y < b.y { a.y } else { b.y }
+    let maxy = if a.y > b.y { a.y } else { b.y }
+    p.x >= minx - edit_eps() && p.x <= maxx + edit_eps() && p.y >= miny - edit_eps() && p.y <= maxy + edit_eps()
+}
+
+priv fn edit_segments_touch(a: Point, b: Point, c: Point, d: Point) -> bool {
+    let o1 = edit_orient(a, b, c)
+    let o2 = edit_orient(a, b, d)
+    let o3 = edit_orient(c, d, a)
+    let o4 = edit_orient(c, d, b)
+    let cross1 = (o1 > edit_eps() && o2 < -edit_eps()) || (o1 < -edit_eps() && o2 > edit_eps())
+    let cross2 = (o3 > edit_eps() && o4 < -edit_eps()) || (o3 < -edit_eps() && o4 > edit_eps())
+    if cross1 && cross2 {
+        return true
+    }
+    edit_point_on_segment(a, b, c) || edit_point_on_segment(a, b, d) || edit_point_on_segment(c, d, a) || edit_point_on_segment(c, d, b)
+}
+
+priv fn edit_polygon_edges_touch(a: Vec<Point>, b: Vec<Point>) -> bool {
+    if a.len() < 2 || b.len() < 2 {
+        return false
+    }
+    let i: u64 = 0
+    while i < a.len() {
+        let ai = a[i]
+        let aj = a[if i + 1 == a.len() { 0 } else { i + 1 }]
+        let j: u64 = 0
+        while j < b.len() {
+            let bj = b[j]
+            let bk = b[if j + 1 == b.len() { 0 } else { j + 1 }]
+            if edit_segments_touch(ai, aj, bj, bk) {
+                return true
+            }
+            j += 1
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn edit_check_area(poly: Vec<Point>) -> str {
+    if poly.len() < 3 {
+        return "area needs at least three points"
+    }
+    if !valid_polygon(poly) {
+        return "area is not a valid polygon"
+    }
+    if std.f64.abs(polygon_area(poly)) <= edit_eps() {
+        return "area has no area"
+    }
+    ""
+}
+
+priv fn edit_check_holes(poly: Vec<Point>, holes: Vec<Vec<Point>>) -> str {
+    let h: u64 = 0
+    while h < holes.len() {
+        if holes[h].len() < 3 {
+            return "hole needs at least three points"
+        }
+        if !valid_polygon(holes[h]) {
+            return "hole is not a valid polygon"
+        }
+        if std.f64.abs(polygon_area(holes[h])) <= edit_eps() {
+            return "hole has no area"
+        }
+        let v: u64 = 0
+        while v < holes[h].len() {
+            if !contains_point(poly, holes[h][v]) {
+                return "hole is outside the area"
+            }
+            v += 1
+        }
+        if edit_polygon_edges_touch(poly, holes[h]) {
+            return "hole touches or crosses the area boundary"
+        }
+        h += 1
+    }
+    let i: u64 = 0
+    while i < holes.len() {
+        let j = i + 1
+        while j < holes.len() {
+            if edit_polygon_edges_touch(holes[i], holes[j]) {
+                return "holes cross each other"
+            }
+            if contains_point(holes[i], holes[j][0]) || contains_point(holes[j], holes[i][0]) {
+                return "holes overlap each other"
+            }
+            j += 1
+        }
+        i += 1
+    }
+    ""
+}
+
+priv fn edit_shape_error(kind: str, points: Vec<Point>) -> str {
+    let n = points.len()
+    if kind == "area" || kind == "zone" {
+        return edit_check_area(points)
+    }
+    if kind == "line" || kind == "ink" {
+        if n < 2 {
+            return "line needs at least two points"
+        }
+        return ""
+    }
+    if kind == "count" || kind == "attachment" || kind == "note" || kind == "link" {
+        if n != 1 {
+            return "mark needs exactly one point"
+        }
+        return ""
+    }
+    if kind == "dimension" || kind == "arrow" || kind == "highlight" || kind == "cloud" || kind == "rectangle" || kind == "oval" || kind == "callout" {
+        if n != 2 {
+            return "mark needs exactly two points"
+        }
+        return ""
+    }
+    if n == 0 {
+        return "mark needs at least one point"
+    }
+    ""
+}
+
+priv fn edit_drop_consecutive(points: Vec<Point>) -> Vec<Point> {
+    let out: Vec<Point> = []
+    let i: u64 = 0
+    while i < points.len() {
+        if out.len() == 0 || !edit_same_point(out[out.len() - 1], points[i]) {
+            out.push(points[i])
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn edit_drop_ring_duplicate(points: Vec<Point>) -> Vec<Point> {
+    let dedup = edit_drop_consecutive(points)
+    if dedup.len() <= 1 {
+        return dedup
+    }
+    let last = dedup.len() - 1
+    if !edit_same_point(dedup[0], dedup[last]) {
+        return dedup
+    }
+    let out: Vec<Point> = []
+    let i: u64 = 0
+    while i < last {
+        out.push(dedup[i])
+        i += 1
+    }
+    out
+}
+
+priv fn edit_is_collinear(a: Point, b: Point, c: Point) -> bool {
+    let cr = edit_orient(a, b, c)
+    let len = distance(a, c)
+    if std.f64.abs(cr) > edit_eps() * (1.0 + len) {
+        return false
+    }
+    let dot = (b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y)
+    dot >= 0.0
+}
+
+priv fn edit_remove_collinear_ring(points: Vec<Point>) -> Vec<Point> {
+    let cur = edit_drop_ring_duplicate(points)
+    let changed = true
+    while changed && cur.len() > 3 {
+        changed = false
+        let next: Vec<Point> = []
+        let n = cur.len()
+        let i: u64 = 0
+        while i < n {
+            let prev = cur[if i == 0 { n - 1 } else { i - 1 }]
+            let p = cur[i]
+            let nxt = cur[if i + 1 == n { 0 } else { i + 1 }]
+            if edit_is_collinear(prev, p, nxt) {
+                changed = true
+            } else {
+                next.push(p)
+            }
+            i += 1
+        }
+        if next.len() >= 3 {
+            cur = next
+        } else {
+            changed = false
+        }
+    }
+    cur
+}
+
+priv fn edit_remove_collinear_line(points: Vec<Point>) -> Vec<Point> {
+    let cur = edit_drop_consecutive(points)
+    let changed = true
+    while changed && cur.len() > 2 {
+        changed = false
+        let next: Vec<Point> = []
+        let n = cur.len()
+        next.push(cur[0])
+        let i: u64 = 1
+        while i + 1 < n {
+            if edit_is_collinear(cur[i - 1], cur[i], cur[i + 1]) {
+                changed = true
+            } else {
+                next.push(cur[i])
+            }
+            i += 1
+        }
+        next.push(cur[n - 1])
+        cur = next
+    }
+    cur
+}
+
+priv fn edit_add_ring_point(mut points: Vec<Point>, p: Point) {
+    if points.len() == 0 || !edit_same_point(points[points.len() - 1], p) {
+        points.push(p)
+    }
+}
+
+priv fn edit_clip_halfplane(poly: Vec<Point>, c0: Point, c1: Point, keep_positive: bool) -> Vec<Point> {
+    let out: Vec<Point> = []
+    if poly.len() < 3 {
+        return out
+    }
+    let n = poly.len()
+    let i: u64 = 0
+    while i < n {
+        let prev = poly[if i == 0 { n - 1 } else { i - 1 }]
+        let cur = poly[i]
+        let sp = edit_orient(c0, c1, prev)
+        let sc = edit_orient(c0, c1, cur)
+        let pin = if keep_positive { sp >= -edit_eps() } else { sp <= edit_eps() }
+        let cin = if keep_positive { sc >= -edit_eps() } else { sc <= edit_eps() }
+        if cin {
+            if !pin {
+                let denom = sp - sc
+                if std.f64.abs(denom) > edit_eps() {
+                    let t = sp / denom
+                    let q = Point { x: prev.x + (cur.x - prev.x) * t, y: prev.y + (cur.y - prev.y) * t }
+                    edit_add_ring_point(mut out, q)
+                }
+            }
+            edit_add_ring_point(mut out, cur)
+        } else if pin {
+            let denom = sp - sc
+            if std.f64.abs(denom) > edit_eps() {
+                let t = sp / denom
+                let q = Point { x: prev.x + (cur.x - prev.x) * t, y: prev.y + (cur.y - prev.y) * t }
+                edit_add_ring_point(mut out, q)
+            }
+        }
+        i += 1
+    }
+    edit_drop_ring_duplicate(out)
+}
+
+priv fn edit_nearest_on_segment(a: Point, b: Point, p: Point) -> Point {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let len2 = dx * dx + dy * dy
+    if len2 <= edit_eps() * edit_eps() {
+        return a
+    }
+    let t0 = ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2
+    let t = if t0 < 0.0 { 0.0 } else if t0 > 1.0 { 1.0 } else { t0 }
+    Point { x: a.x + t * dx, y: a.y + t * dy }
+}
+
+priv fn edit_find_mark(p: Project, id: u64) -> Option<u64> {
+    let i: u64 = 0
+    while i < p.marks.len() {
+        if p.marks[i].id == id {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn edit_find_condition(p: Project, id: u64) -> Option<u64> {
+    let i: u64 = 0
+    while i < p.conditions.len() {
+        if p.conditions[i].id == id {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn edit_sheet_exists(p: Project, id: u64) -> bool {
+    let i: u64 = 0
+    while i < p.sheets.len() {
+        if p.sheets[i].id == id {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn edit_condition_locked(p: Project, cid: u64) -> bool {
+    if cid == 0 {
+        return false
+    }
+    let .Some(ci) = edit_find_condition(p, cid) else {
+        return false
+    }
+    p.conditions[ci].locked
+}
+
+priv fn edit_contains_id(ids: Vec<u64>, id: u64) -> bool {
+    let i: u64 = 0
+    while i < ids.len() {
+        if ids[i] == id {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn edit_action_targets(a: Action) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    if a.ids.len() > 0 {
+        let i: u64 = 0
+        while i < a.ids.len() {
+            if !edit_contains_id(ids, a.ids[i]) {
+                ids.push(a.ids[i])
+            }
+            i += 1
+        }
+    } else if a.id != 0 {
+        ids.push(a.id)
+    }
+    ids
+}
+
+priv fn edit_expand_attachments(p: Project, roots: Vec<u64>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let r: u64 = 0
+    while r < roots.len() {
+        if !edit_contains_id(out, roots[r]) {
+            out.push(roots[r])
+        }
+        r += 1
+    }
+    let cursor: u64 = 0
+    while cursor < out.len() {
+        let host = out[cursor]
+        let i: u64 = 0
+        while i < p.marks.len() {
+            if p.marks[i].parent == host && !edit_contains_id(out, p.marks[i].id) {
+                out.push(p.marks[i].id)
+            }
+            i += 1
+        }
+        cursor += 1
+    }
+    out
+}
+
+priv fn edit_check_targets(p: Project, ids: Vec<u64>) -> str {
+    if ids.len() == 0 {
+        return "no mark selected"
+    }
+    let i: u64 = 0
+    while i < ids.len() {
+        let .Some(idx) = edit_find_mark(p, ids[i]) else {
+            return "mark ${ids[i]} not found"
+        }
+        if edit_condition_locked(p, p.marks[idx].condition) {
+            return "condition ${p.marks[idx].condition} is locked"
+        }
+        i += 1
+    }
+    ""
+}
+
+priv fn edit_offset_points(points: Vec<Point>, dx: f64, dy: f64) -> Vec<Point> {
+    let out: Vec<Point> = []
+    let i: u64 = 0
+    while i < points.len() {
+        let p = points[i]
+        out.push(Point { x: p.x + dx, y: p.y + dy })
+        i += 1
+    }
+    out
+}
+
+priv fn edit_offset_holes(holes: Vec<Vec<Point>>, dx: f64, dy: f64) -> Vec<Vec<Point>> {
+    let out: Vec<Vec<Point>> = []
+    let i: u64 = 0
+    while i < holes.len() {
+        out.push(edit_offset_points(holes[i], dx, dy))
+        i += 1
+    }
+    out
+}
+
+priv fn edit_parse_positive_u64(s: str) -> Option<u64> {
+    let text = s.trim()
+    if text.len() == 0 {
+        return .None
+    }
+    let value: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b < 48 || b > 57 {
+            return .None
+        }
+        let d = b.to_u64() - 48
+        if value > (std.u64.MAX - d) / 10 {
+            return .None
+        }
+        value = value * 10 + d
+        i += 1
+    }
+    if value == 0 {
+        return .None
+    }
+    .Some(value)
+}
+
+priv fn edit_copy_points(points: Vec<Point>) -> Vec<Point> {
+    let out: Vec<Point> = []
+    let i: u64 = 0
+    while i < points.len() {
+        out.push(points[i])
+        i += 1
+    }
+    out
+}
+
+priv fn edit_parse_bool_field(s: str) -> Option<bool> {
+    let text = s.trim()
+    if std.text.eq_ignore_ascii_case(text, "true") || std.text.eq_ignore_ascii_case(text, "1") || std.text.eq_ignore_ascii_case(text, "yes") || std.text.eq_ignore_ascii_case(text, "on") {
+        return .Some(true)
+    }
+    if std.text.eq_ignore_ascii_case(text, "false") || std.text.eq_ignore_ascii_case(text, "0") || std.text.eq_ignore_ascii_case(text, "no") || std.text.eq_ignore_ascii_case(text, "off") {
+        return .Some(false)
+    }
+    .None
+}
+
+// Split result records keep the geometry logic separate from project mutation.
+
+struct EditLineCut {
+    first: Vec<Point> = [],
+    second: Vec<Point> = [],
+    error: str = "",
+}
+
+struct EditAreaCut {
+    first: Vec<Point> = [],
+    second: Vec<Point> = [],
+    first_holes: Vec<Vec<Point>> = [],
+    second_holes: Vec<Vec<Point>> = [],
+    error: str = "",
+}
+
+priv fn edit_split_line_geometry(points: Vec<Point>, pick: Point) -> EditLineCut {
+    let res = EditLineCut { }
+    if points.len() < 2 {
+        res.error = "line needs at least two points"
+        return res
+    }
+    let has = false
+    let best_d = 0.0
+    let best_q = pick
+    let best_seg = 0
+    let i: u64 = 0
+    while i + 1 < points.len() {
+        let a = points[i]
+        let b = points[i + 1]
+        if !edit_same_point(a, b) {
+            let q = edit_nearest_on_segment(a, b, pick)
+            let d = distance(pick, q)
+            if !has || d < best_d {
+                has = true
+                best_d = d
+                best_q = q
+                best_seg = i
+            }
+        }
+        i += 1
+    }
+    if !has {
+        res.error = "line has no segments to split"
+        return res
+    }
+    if edit_same_point(best_q, points[0]) || edit_same_point(best_q, points[points.len() - 1]) {
+        res.error = "split point is at a line endpoint"
+        return res
+    }
+    let vertex: Option<u64> = .None
+    let v: u64 = 0
+    while v < points.len() {
+        if edit_same_point(points[v], best_q) && vertex is .None {
+            vertex = .Some(v)
+        }
+        v += 1
+    }
+    let first: Vec<Point> = []
+    let second: Vec<Point> = []
+    if vertex is .Some(k) {
+        let j: u64 = 0
+        while j <= k {
+            first.push(points[j])
+            j += 1
+        }
+        let j2 = k
+        while j2 < points.len() {
+            second.push(points[j2])
+            j2 += 1
+        }
+    } else {
+        let j: u64 = 0
+        while j <= best_seg {
+            first.push(points[j])
+            j += 1
+        }
+        first.push(best_q)
+        second.push(best_q)
+        let j2 = best_seg + 1
+        while j2 < points.len() {
+            second.push(points[j2])
+            j2 += 1
+        }
+    }
+    if first.len() < 2 || second.len() < 2 {
+        res.error = "split would create an empty line"
+        return res
+    }
+    res.first = first
+    res.second = second
+    res
+}
+
+priv fn edit_split_area_geometry(poly: Vec<Point>, holes: Vec<Vec<Point>>, c0: Point, c1: Point) -> EditAreaCut {
+    let res = EditAreaCut { }
+    let left = edit_clip_halfplane(poly, c0, c1, true)
+    let right = edit_clip_halfplane(poly, c0, c1, false)
+    let left_err = edit_check_area(left)
+    let right_err = edit_check_area(right)
+    if left_err != "" || right_err != "" {
+        res.error = "cut does not split the area"
+        return res
+    }
+    let original_area = polygon_area(poly)
+    let total = polygon_area(left) + polygon_area(right)
+    let tol = 0.001 * (1.0 + original_area)
+    if std.f64.abs(total - original_area) > tol {
+        res.error = "cut does not split the area cleanly"
+        return res
+    }
+    let lh: Vec<Vec<Point>> = []
+    let rh: Vec<Vec<Point>> = []
+    let h: u64 = 0
+    while h < holes.len() {
+        let pos = false
+        let neg = false
+        let on = false
+        let v: u64 = 0
+        while v < holes[h].len() {
+            let s = edit_orient(c0, c1, holes[h][v])
+            if s > edit_eps() {
+                pos = true
+            } else if s < -edit_eps() {
+                neg = true
+            } else {
+                on = true
+            }
+            v += 1
+        }
+        if on || (pos && neg) {
+            res.error = "cut crosses a hole"
+            return res
+        }
+        if pos {
+            lh.push(holes[h].clone())
+        } else if neg {
+            rh.push(holes[h].clone())
+        } else {
+            res.error = "cut crosses a hole"
+            return res
+        }
+        h += 1
+    }
+    let left_check = edit_check_holes(left, lh)
+    if left_check != "" {
+        res.error = "cut would corrupt a hole"
+        return res
+    }
+    let right_check = edit_check_holes(right, rh)
+    if right_check != "" {
+        res.error = "cut would corrupt a hole"
+        return res
+    }
+    let want_left = true
+    let found = false
+    let p: u64 = 0
+    while p < poly.len() && !found {
+        let s = edit_orient(c0, c1, poly[p])
+        if s > edit_eps() {
+            want_left = true
+            found = true
+        } else if s < -edit_eps() {
+            want_left = false
+            found = true
+        }
+        p += 1
+    }
+    if !found {
+        res.error = "cut does not split the area"
+        return res
+    }
+    if want_left {
+        res.first = left
+        res.second = right
+        res.first_holes = lh
+        res.second_holes = rh
+    } else {
+        res.first = right
+        res.second = left
+        res.first_holes = rh
+        res.second_holes = lh
+    }
+    res
+}
+
+// Operations.
+
+priv fn edit_move(mut p: Project, a: Action) -> str {
+    if a.points.len() == 0 {
+        return "move requires a delta point"
+    }
+    let delta = a.points[0]
+    let roots = edit_action_targets(a)
+    let nodes = edit_expand_attachments(p, roots)
+    let err = edit_check_targets(p, nodes)
+    if err != "" {
+        return err
+    }
+    let r: u64 = 0
+    while r < roots.len() {
+        let .Some(idx) = edit_find_mark(p, roots[r]) else {
+            return "mark ${roots[r]} not found"
+        }
+        if p.marks[idx].points.len() == 0 {
+            return "mark ${roots[r]} has no points to move"
+        }
+        r += 1
+    }
+    let i: u64 = 0
+    while i < nodes.len() {
+        let .Some(idx) = edit_find_mark(p, nodes[i]) else {
+            return "mark ${nodes[i]} not found"
+        }
+        let new_points = edit_offset_points(p.marks[idx].points, delta.x, delta.y)
+        let new_holes = edit_offset_holes(p.marks[idx].holes, delta.x, delta.y)
+        p.marks[idx].points = new_points
+        p.marks[idx].holes = new_holes
+        i += 1
+    }
+    ""
+}
+
+priv fn edit_vertices(mut p: Project, a: Action) -> str {
+    let roots = edit_action_targets(a)
+    let err = edit_check_targets(p, roots)
+    if err != "" {
+        return err
+    }
+    if a.points.len() == 0 {
+        return "vertices requires at least one point"
+    }
+    let proposed = edit_copy_points(a.points)
+    let i: u64 = 0
+    while i < roots.len() {
+        let .Some(idx) = edit_find_mark(p, roots[i]) else {
+            return "mark ${roots[i]} not found"
+        }
+        let kind = p.marks[idx].kind.clone()
+        let shape_err = edit_shape_error(kind, proposed)
+        if shape_err != "" {
+            return "mark ${roots[i]}: ${shape_err}"
+        }
+        if kind == "area" || kind == "zone" {
+            let hole_err = edit_check_holes(proposed, p.marks[idx].holes)
+            if hole_err != "" {
+                return "mark ${roots[i]}: ${hole_err}"
+            }
+        }
+        i += 1
+    }
+    let i2: u64 = 0
+    while i2 < roots.len() {
+        let .Some(idx) = edit_find_mark(p, roots[i2]) else {
+            return "mark ${roots[i2]} not found"
+        }
+        p.marks[idx].points = edit_copy_points(proposed)
+        i2 += 1
+    }
+    ""
+}
+
+priv fn edit_delete(mut p: Project, a: Action) -> str {
+    let roots = edit_action_targets(a)
+    let nodes = edit_expand_attachments(p, roots)
+    let err = edit_check_targets(p, nodes)
+    if err != "" {
+        return err
+    }
+    let old = p.marks
+    let kept: Vec<Mark> = []
+    for m in move old {
+        if !edit_contains_id(nodes, m.id) {
+            kept.push(move m)
+        }
+    }
+    p.marks = kept
+    ""
+}
+
+priv fn edit_duplicate(mut p: Project, a: Action) -> str {
+    let delta = if a.points.len() > 0 { a.points[0] } else { Point { x: 12.0, y: 12.0 } }
+    let roots = edit_action_targets(a)
+    let nodes = edit_expand_attachments(p, roots)
+    let err = edit_check_targets(p, nodes)
+    if err != "" {
+        return err
+    }
+    if a.sheet != 0 && !edit_sheet_exists(p, a.sheet) {
+        return "sheet ${a.sheet} not found"
+    }
+    let mapping = Map.new<u64, u64>()
+    let i: u64 = 0
+    while i < nodes.len() {
+        let new_id = p.next
+        p.next = p.next + 1
+        mapping.insert(nodes[i], new_id)
+        i += 1
+    }
+    let i2: u64 = 0
+    while i2 < nodes.len() {
+        let old_id = nodes[i2]
+        let .Some(new_id) = mapping.lookup(old_id) else {
+            return "mark ${old_id} not found"
+        }
+        let .Some(src) = edit_find_mark(p, old_id) else {
+            return "mark ${old_id} not found"
+        }
+        let src_sheet = p.marks[src].sheet
+        let dst_sheet = if a.sheet != 0 { a.sheet } else { src_sheet }
+        let old_parent = p.marks[src].parent
+        let new_parent = mapping.lookup(old_parent) ?? old_parent
+        let copy = Mark {
+            id: new_id,
+            sheet: dst_sheet,
+            condition: p.marks[src].condition,
+            kind: p.marks[src].kind.clone(),
+            points: edit_offset_points(p.marks[src].points, delta.x, delta.y),
+            holes: edit_offset_holes(p.marks[src].holes, delta.x, delta.y),
+            parent: new_parent,
+            area: p.marks[src].area.clone(),
+            text: p.marks[src].text.clone(),
+            repeat: p.marks[src].repeat,
+            deduct: p.marks[src].deduct,
+            bid: p.marks[src].bid,
+            target: p.marks[src].target,
+        }
+        p.marks.push(move copy)
+        i2 += 1
+    }
+    ""
+}
+
+priv fn edit_reassign(mut p: Project, a: Action) -> str {
+    if a.condition == 0 {
+        return "reassign requires a condition"
+    }
+    let .Some(new_ci) = edit_find_condition(p, a.condition) else {
+        return "condition ${a.condition} not found"
+    }
+    if p.conditions[new_ci].locked {
+        return "condition ${a.condition} is locked"
+    }
+    let new_kind = p.conditions[new_ci].kind.clone()
+    let roots = edit_action_targets(a)
+    let err = edit_check_targets(p, roots)
+    if err != "" {
+        return err
+    }
+    let i: u64 = 0
+    while i < roots.len() {
+        let .Some(idx) = edit_find_mark(p, roots[i]) else {
+            return "mark ${roots[i]} not found"
+        }
+        let mark_kind = p.marks[idx].kind.clone()
+        let old_cid = p.marks[idx].condition
+        let old_ci = edit_find_condition(p, old_cid)
+        if old_ci is .Some(oi) {
+            let old_kind = p.conditions[oi].kind.clone()
+            if old_kind != "" && old_kind != new_kind {
+                return "condition ${a.condition} has kind ${new_kind}, mark ${roots[i]} needs ${old_kind}"
+            }
+        }
+        if mark_kind != "" && mark_kind != new_kind {
+            return "condition ${a.condition} has kind ${new_kind}, mark ${roots[i]} needs ${mark_kind}"
+        }
+        i += 1
+    }
+    let i2: u64 = 0
+    while i2 < roots.len() {
+        let .Some(idx) = edit_find_mark(p, roots[i2]) else {
+            return "mark ${roots[i2]} not found"
+        }
+        p.marks[idx].condition = a.condition
+        i2 += 1
+    }
+    ""
+}
+
+priv fn edit_split(mut p: Project, a: Action) -> str {
+    let roots = edit_action_targets(a)
+    let err = edit_check_targets(p, roots)
+    if err != "" {
+        return err
+    }
+    let i: u64 = 0
+    while i < roots.len() {
+        let .Some(idx) = edit_find_mark(p, roots[i]) else {
+            return "mark ${roots[i]} not found"
+        }
+        let kind = p.marks[idx].kind.clone()
+        let is_line = kind == "line" || kind == "ink"
+        let is_poly = kind == "area" || kind == "zone"
+        if is_line {
+            if a.points.len() == 0 {
+                return "split line requires a pick point"
+            }
+            let cut = edit_split_line_geometry(p.marks[idx].points.clone(), a.points[0])
+            if cut.error != "" {
+                return cut.error
+            }
+        } else if is_poly {
+            if a.points.len() < 2 {
+                return "split area requires a cut line"
+            }
+            let c0 = a.points[0]
+            let c1 = a.points[1]
+            if edit_same_point(c0, c1) {
+                return "split area requires a nonzero cut line"
+            }
+            let poly = p.marks[idx].points.clone()
+            let poly_err = edit_check_area(poly)
+            if poly_err != "" {
+                return poly_err
+            }
+            let cut = edit_split_area_geometry(poly, p.marks[idx].holes.clone(), c0, c1)
+            if cut.error != "" {
+                return cut.error
+            }
+        } else {
+            return "split only supports line and area marks"
+        }
+        i += 1
+    }
+    let i2: u64 = 0
+    while i2 < roots.len() {
+        let .Some(idx) = edit_find_mark(p, roots[i2]) else {
+            return "mark ${roots[i2]} not found"
+        }
+        let kind = p.marks[idx].kind.clone()
+        let src_sheet = p.marks[idx].sheet
+        let src_condition = p.marks[idx].condition
+        let src_area = p.marks[idx].area.clone()
+        let src_text = p.marks[idx].text.clone()
+        let src_repeat = p.marks[idx].repeat
+        let src_deduct = p.marks[idx].deduct
+        let src_bid = p.marks[idx].bid
+        let src_parent = p.marks[idx].parent
+        let src_target = p.marks[idx].target
+        if kind == "line" || kind == "ink" {
+            let cut = edit_split_line_geometry(p.marks[idx].points.clone(), a.points[0])
+            if cut.error != "" {
+                return cut.error
+            }
+            let new_id = p.next
+            p.next = p.next + 1
+            let new_points = cut.second
+            let first_points = cut.first
+            let new_holes = p.marks[idx].holes.clone()
+            let copy = Mark {
+                id: new_id,
+                sheet: src_sheet,
+                condition: src_condition,
+                kind: kind.clone(),
+                points: new_points,
+                holes: new_holes,
+                parent: src_parent,
+                area: src_area,
+                text: src_text,
+                repeat: src_repeat,
+                deduct: src_deduct,
+                bid: src_bid,
+                target: src_target,
+            }
+            p.marks[idx].points = first_points
+            p.marks.push(move copy)
+        } else {
+            let c0 = a.points[0]
+            let c1 = a.points[1]
+            let cut = edit_split_area_geometry(p.marks[idx].points.clone(), p.marks[idx].holes.clone(), c0, c1)
+            if cut.error != "" {
+                return cut.error
+            }
+            let new_id = p.next
+            p.next = p.next + 1
+            let new_points = cut.second
+            let new_holes = cut.second_holes
+            let first_points = cut.first
+            let first_holes = cut.first_holes
+            let copy = Mark {
+                id: new_id,
+                sheet: src_sheet,
+                condition: src_condition,
+                kind: kind.clone(),
+                points: new_points,
+                holes: new_holes,
+                parent: src_parent,
+                area: src_area,
+                text: src_text,
+                repeat: src_repeat,
+                deduct: src_deduct,
+                bid: src_bid,
+                target: src_target,
+            }
+            p.marks[idx].points = first_points
+            p.marks[idx].holes = first_holes
+            p.marks.push(move copy)
+        }
+        i2 += 1
+    }
+    ""
+}
+
+priv fn edit_simplify(mut p: Project, a: Action) -> str {
+    let roots = edit_action_targets(a)
+    let err = edit_check_targets(p, roots)
+    if err != "" {
+        return err
+    }
+    let i: u64 = 0
+    while i < roots.len() {
+        let .Some(idx) = edit_find_mark(p, roots[i]) else {
+            return "mark ${roots[i]} not found"
+        }
+        let kind = p.marks[idx].kind.clone()
+        if kind == "area" || kind == "zone" {
+            let new_poly = edit_remove_collinear_ring(p.marks[idx].points.clone())
+            let poly_err = edit_shape_error(kind, new_poly)
+            if poly_err != "" {
+                return "simplify would corrupt mark ${roots[i]}: ${poly_err}"
+            }
+            let old_holes = p.marks[idx].holes.clone()
+            let new_holes: Vec<Vec<Point>> = []
+            let h: u64 = 0
+            while h < old_holes.len() {
+                let nh = edit_remove_collinear_ring(old_holes[h].clone())
+                if nh.len() < 3 {
+                    return "simplify would corrupt a hole on mark ${roots[i]}"
+                }
+                new_holes.push(nh)
+                h += 1
+            }
+            let hole_err = edit_check_holes(new_poly, new_holes)
+            if hole_err != "" {
+                return "simplify would corrupt a hole on mark ${roots[i]}: ${hole_err}"
+            }
+        } else {
+            let new_points = if kind == "line" || kind == "ink" { edit_remove_collinear_line(p.marks[idx].points.clone()) } else { edit_drop_consecutive(p.marks[idx].points.clone()) }
+            let shape_err = edit_shape_error(kind, new_points)
+            if shape_err != "" {
+                return "simplify would corrupt mark ${roots[i]}: ${shape_err}"
+            }
+        }
+        i += 1
+    }
+    let i2: u64 = 0
+    while i2 < roots.len() {
+        let .Some(idx) = edit_find_mark(p, roots[i2]) else {
+            return "mark ${roots[i2]} not found"
+        }
+        let kind = p.marks[idx].kind.clone()
+        if kind == "area" || kind == "zone" {
+            let new_poly = edit_remove_collinear_ring(p.marks[idx].points.clone())
+            let old_holes = p.marks[idx].holes.clone()
+            let new_holes: Vec<Vec<Point>> = []
+            let h: u64 = 0
+            while h < old_holes.len() {
+                new_holes.push(edit_remove_collinear_ring(old_holes[h].clone()))
+                h += 1
+            }
+            p.marks[idx].points = new_poly
+            p.marks[idx].holes = new_holes
+        } else if kind == "line" || kind == "ink" {
+            p.marks[idx].points = edit_remove_collinear_line(p.marks[idx].points.clone())
+        } else {
+            p.marks[idx].points = edit_drop_consecutive(p.marks[idx].points.clone())
+        }
+        i2 += 1
+    }
+    ""
+}
+
+priv fn edit_backout(mut p: Project, a: Action) -> str {
+    let roots = edit_action_targets(a)
+    let err = edit_check_targets(p, roots)
+    if err != "" {
+        return err
+    }
+    let hole = a.points.clone()
+    let i: u64 = 0
+    while i < roots.len() {
+        let .Some(idx) = edit_find_mark(p, roots[i]) else {
+            return "mark ${roots[i]} not found"
+        }
+        if p.marks[idx].kind != "area" {
+            return "backout requires an area mark: ${roots[i]}"
+        }
+        let poly = p.marks[idx].points.clone()
+        let poly_err = edit_check_area(poly)
+        if poly_err != "" {
+            return "mark ${roots[i]}: ${poly_err}"
+        }
+        let trial = p.marks[idx].holes.clone()
+        trial.push(hole.clone())
+        let hole_err = edit_check_holes(poly, trial)
+        if hole_err != "" {
+            return "cannot back out mark ${roots[i]}: ${hole_err}"
+        }
+        i += 1
+    }
+    let i2: u64 = 0
+    while i2 < roots.len() {
+        let .Some(idx) = edit_find_mark(p, roots[i2]) else {
+            return "mark ${roots[i2]} not found"
+        }
+        p.marks[idx].holes.push(hole.clone())
+        i2 += 1
+    }
+    ""
+}
+
+priv fn edit_assign(mut p: Project, a: Action) -> str {
+    let roots = edit_action_targets(a)
+    let err = edit_check_targets(p, roots)
+    if err != "" {
+        return err
+    }
+    if a.fields.len() == 0 {
+        return "assign requires at least one field"
+    }
+    let has_area = false
+    let new_area = ""
+    let has_text = false
+    let new_text = ""
+    let has_repeat = false
+    let new_repeat: u64 = 1
+    let has_deduct = false
+    let new_deduct = false
+    for (key, value) in a.fields.entries() {
+        if key == "area" {
+            has_area = true
+            new_area = value.clone()
+        } else if key == "text" {
+            has_text = true
+            new_text = value.clone()
+        } else if key == "repeat" {
+            let .Some(n) = edit_parse_positive_u64(value) else {
+                return "repeat must be a positive integer"
+            }
+            has_repeat = true
+            new_repeat = n
+        } else if key == "deduct" {
+            let .Some(b) = edit_parse_bool_field(value) else {
+                return "deduct must be true or false"
+            }
+            has_deduct = true
+            new_deduct = b
+        } else {
+            return "unknown assign field: ${key}"
+        }
+    }
+    let i: u64 = 0
+    while i < roots.len() {
+        let .Some(idx) = edit_find_mark(p, roots[i]) else {
+            return "mark ${roots[i]} not found"
+        }
+        if has_area {
+            p.marks[idx].area = new_area.clone()
+        }
+        if has_text {
+            p.marks[idx].text = new_text.clone()
+        }
+        if has_repeat {
+            p.marks[idx].repeat = new_repeat
+        }
+        if has_deduct {
+            p.marks[idx].deduct = new_deduct
+        }
+        i += 1
+    }
+    ""
+}
+
+pub fn edit(mut p: Project, a: Action) -> str {
+    if a.op == "move" {
+        return edit_move(mut p, a)
+    }
+    if a.op == "vertices" {
+        return edit_vertices(mut p, a)
+    }
+    if a.op == "delete" {
+        return edit_delete(mut p, a)
+    }
+    if a.op == "duplicate" {
+        return edit_duplicate(mut p, a)
+    }
+    if a.op == "reassign" {
+        return edit_reassign(mut p, a)
+    }
+    if a.op == "split" {
+        return edit_split(mut p, a)
+    }
+    if a.op == "simplify" {
+        return edit_simplify(mut p, a)
+    }
+    if a.op == "backout" {
+        return edit_backout(mut p, a)
+    }
+    if a.op == "assign" {
+        return edit_assign(mut p, a)
+    }
+    "unknown operation: ${a.op}"
+}

@@ -1,0 +1,36 @@
+namespace loom_draft
+
+/// Icons are local assets keyed by developer-owned names.
+pub fn icon(name: str) -> str {
+    if name.is_empty() { return "" }
+    "<i aria-hidden='true' class='glyph' data-icon='${html.escape_attr(name)}'></i>"
+}
+
+pub fn button(action: str, title: str, glyph: str = "", css: str = "", id: u64 = 0, compact: bool = false) -> str {
+    let label = html.escape_attr(title)
+    let caption = if compact { "" } else { "<span>${html.escape_text(title)}</span>" }
+    "<button type='button' class='${html.escape_attr(css)}' data-action='${html.escape_attr(action)}' data-id='$id' title='$label' aria-label='$label'>${icon(glyph)}$caption</button>"
+}
+
+pub fn input(key: str, label: str, value: str, kind: str = "text") -> str {
+    let extra = if kind == "number" { "step='any'" } else { "" }
+    "<label>${html.escape_text(label)}<input name='${html.escape_attr(key)}' type='$kind' value='${html.escape_attr(value)}' $extra></label>"
+}
+
+pub fn option(value: str, title: str, current: str) -> str {
+    let selected = if current == value { "selected" } else { "" }
+    "<option value='${html.escape_attr(value)}' $selected>${html.escape_text(title)}</option>"
+}
+
+pub fn select(key: str, label: str, choices: str) -> str {
+    "<label>${html.escape_text(label)}<select name='${html.escape_attr(key)}'>$choices</select></label>"
+}
+
+pub fn segment(mut v: web.View<()>, label: str, action: str, active: bool) {
+    v.el("button") { v =>
+        v.attr("type","button")
+        v.attr("data-action",action)
+        if active { v.attr("aria-current","page") }
+        v.text(label)
+    }
+}

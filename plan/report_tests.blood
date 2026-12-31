@@ -1,0 +1,317 @@
+namespace plan
+
+priv fn rt_sheet(id: u64, verified: bool, repeat: u64, scale: f64) -> Sheet {
+    Sheet {
+        id: id, name: "Plan ${id}", asset: "sheet-${id}.pdf",
+        width: 100.0, height: 100.0, scale: scale, verified: verified, repeat: repeat,
+    }
+}
+
+priv fn rt_count(id: u64, condition: u64, sheet: u64, repeat: u64, bid: u64, area: str, deduct: bool) -> Mark {
+    Mark {
+        id: id, sheet: sheet, condition: condition, kind: "count",
+        points: [Point { x: 10.0, y: 10.0 }], repeat: repeat, bid: bid, area: area.clone(), deduct: deduct,
+    }
+}
+
+priv fn rt_project() -> Project {
+    Project {
+        name: "Report test",
+        markup: 10.0,
+        tax: 5.0,
+        sheets: [
+            rt_sheet(101, true, 2, 1.0),
+            rt_sheet(102, false, 1, 1.0),
+        ],
+        conditions: [
+            Condition { id: 1, name: "Doors", kind: "count", color: "#111111", code: "C1", waste: 10.0, material: 1000, labor: 250, sub: 100 },
+            Condition { id: 2, name: "Trim", kind: "count", color: "#222222", code: "C2", material: 200, labor: 100 },
+            Condition { id: 3, name: "Empty", kind: "count", color: "#333333", code: "C3" },
+        ],
+        marks: [
+            rt_count(1, 1, 101, 2, 0, "Kitchen", false),
+            rt_count(2, 1, 101, 1, 0, "Kitchen", false),
+            rt_count(3, 1, 101, 1, 0, "Kitchen", true),
+            rt_count(4, 2, 101, 1, 0, "", false),
+            Mark { id: 5, sheet: 101, condition: 0, kind: "note", points: [Point { x: 10.0, y: 10.0 }, Point { x: 20.0, y: 20.0 }], text: "not measured" },
+            rt_count(6, 1, 102, 1, 0, "Lobby", false),
+            rt_count(7, 2, 101, 1, 5, "Roof", false),
+            rt_count(8, 2, 101, 1, 6, "Roof", false),
+        ],
+        bids: [
+            Bid { id: 5, name: "Alt", kind: "alternate", accepted: true },
+            Bid { id: 6, name: "Change", kind: "change", accepted: false },
+        ],
+    }
+}
+
+priv fn rt_rows(text: str) -> Vec<Vec<str>> fails { csv.Error } {
+    let data = std.bytes.of_str(text)
+    let opts = csv.Options.rfc4180()
+    let rows: Vec<Vec<str>> = []
+    csv.for_each_record(data, opts, { _row, rec =>
+        let cells: Vec<str> = []
+        for i in 0..rec.len() {
+            let cell = std.text.from_utf8_lossy(rec.field(i))
+            cells.push(cell)
+        }
+        rows.push(cells)
+    })?
+    rows
+}
+
+test "report groups base quantities and totals" {
+    let r = report(rt_project(), 0, 0, "")
+    assert r.lines.len() == 3
+    assert r.readings.len() == 5
+    assert r.lines[0].condition == 1
+    assert r.lines[0].qty == 5.0
+    assert r.lines[0].order == 5.5
+    assert r.lines[0].material == 5500
+    assert r.lines[0].labor == 1250
+    assert r.lines[0].sub == 500
+    assert r.lines[0].total == 7250
+    assert r.lines[0].marks.len() == 4
+    assert r.lines[1].condition == 2
+    assert r.lines[1].qty == 2.0
+    assert r.lines[1].material == 400
+    assert r.lines[1].labor == 200
+    assert r.lines[1].sub == 0
+    assert r.lines[1].total == 600
+    assert r.lines[2].condition == 3
+    assert r.lines[2].qty == 0.0
+    assert r.lines[2].total == 0
+    assert r.subtotal == 7850
+    assert r.markup == 785
+    assert r.tax == 432
+    assert r.total == 9067
+    assert r.issues.contains("Sheet 102 (Plan 102) has unverified calibration.")
+    assert r.issues.contains("Condition 3 (Empty) is empty.")
+    assert !r.issues.contains("Condition 1 (Doors) is unpriced.")
+}
+
+test "report filters sheet and area exactly" {
+    let sheet_only = report(rt_project(), 101, 0, "")
+    assert sheet_only.readings.len() == 4
+    assert sheet_only.lines[0].qty == 4.0
+    assert sheet_only.lines[0].order == 4.4
+    assert sheet_only.lines[0].material == 4400
+    assert sheet_only.lines[0].labor == 1000
+    assert sheet_only.lines[0].sub == 400
+    assert sheet_only.lines[0].total == 5800
+    assert sheet_only.lines[1].total == 600
+    assert sheet_only.subtotal == 6400
+    assert sheet_only.markup == 640
+    assert sheet_only.tax == 352
+    assert sheet_only.total == 7392
+    assert !sheet_only.issues.contains("Sheet 102 (Plan 102) has unverified calibration.")
+
+    let kitchen = report(rt_project(), 101, 0, "Kitchen")
+    assert kitchen.readings.len() == 3
+    assert kitchen.lines[0].qty == 4.0
+    assert kitchen.lines[0].total == 5800
+    assert kitchen.lines[1].qty == 0.0
+    assert kitchen.lines[1].marks.is_empty()
+    assert kitchen.subtotal == 5800
+    assert kitchen.markup == 580
+    assert kitchen.tax == 319
+    assert kitchen.total == 6699
+
+    let miss = report(rt_project(), 101, 0, "kitchen")
+    assert miss.readings.len() == 0
+    assert miss.subtotal == 0
+    assert miss.issues.contains("Report is empty: no measured quantities.")
+}
+
+test "report filters bids exactly and accepted includes base" {
+    let exact = report(rt_project(), 101, 5, "")
+    assert exact.readings.len() == 1
+    assert exact.lines[0].qty == 0.0
+    assert exact.lines[1].qty == 2.0
+    assert exact.lines[1].total == 600
+    assert exact.subtotal == 600
+    assert exact.markup == 60
+    assert exact.tax == 33
+    assert exact.total == 693
+
+    let accepted = report(rt_project(), 0, ACCEPTED_BID, "")
+    assert accepted.readings.len() == 6
+    assert accepted.lines[0].qty == 5.0
+    assert accepted.lines[1].qty == 4.0
+    assert accepted.lines[1].total == 1200
+    assert accepted.subtotal == 8450
+    assert accepted.markup == 845
+    assert accepted.tax == 465
+    assert accepted.total == 9760
+
+    let missing = report(rt_project(), 101, 77, "")
+    assert missing.readings.len() == 0
+    assert missing.subtotal == 0
+    assert missing.total == 0
+}
+
+test "report keeps zero priced lines and reports checks" {
+    let p = Project {
+        sheets: [rt_sheet(1, true, 1, 1.0)],
+        conditions: [
+            Condition { id: 1, name: "Zero", kind: "count", color: "#111111" },
+        ],
+        marks: [
+            rt_count(1, 1, 1, 2, 0, "", false),
+        ],
+    }
+    let r = report(p, 0, 0, "")
+    assert r.lines.len() == 1
+    assert r.lines[0].qty == 2.0
+    assert r.lines[0].material == 0
+    assert r.lines[0].labor == 0
+    assert r.lines[0].sub == 0
+    assert r.lines[0].total == 0
+    assert r.readings.len() == 1
+    assert r.issues.contains("Condition 1 (Zero) is unpriced.")
+    assert r.subtotal == 0
+    assert r.markup == 0
+    assert r.tax == 0
+    assert r.total == 0
+
+    let empty = report(Project {}, 0, 0, "")
+    assert empty.lines.is_empty()
+    assert empty.readings.is_empty()
+    assert empty.subtotal == 0
+    assert empty.issues.contains("Report is empty: no measured quantities.")
+}
+
+test "report flags unverified calibration and reading warnings" {
+    let p = Project {
+        sheets: [rt_sheet(1, false, 1, 0.0)],
+        conditions: [
+            Condition { id: 1, name: "Wall", kind: "line", color: "#111111", material: 100 },
+        ],
+        marks: [
+            Mark {
+                id: 1, sheet: 1, condition: 1, kind: "line",
+                points: [Point { x: 10.0, y: 10.0 }, Point { x: 20.0, y: 10.0 }],
+                area: "Room",
+            },
+        ],
+    }
+    let r = report(p, 0, 0, "")
+    assert r.readings.len() == 1
+    let warning = r.readings[0].warning.clone()
+    assert !warning.is_empty()
+    assert r.issues.contains(warning)
+    assert r.issues.contains("Sheet 1 (Plan 1) has unverified calibration.")
+}
+
+test "report arithmetic stays bounded" {
+    let p = Project {
+        markup: std.f64.INFINITY,
+        tax: 1.0e300,
+        sheets: [rt_sheet(1, true, 10000, 1.0)],
+        conditions: [
+            Condition {
+                id: 1, name: "Huge", kind: "count", color: "#111111",
+                waste: std.f64.INFINITY,
+                material: std.u64.MAX, labor: std.u64.MAX, sub: std.u64.MAX,
+            },
+        ],
+        marks: [
+            rt_count(1, 1, 1, 10000, 0, "", false),
+        ],
+    }
+    let r = report(p, 0, 0, "")
+    assert r.readings.len() == 1
+    assert r.readings[0].qty.is_finite()
+    assert r.lines[0].qty.is_finite()
+    assert r.lines[0].order.is_finite()
+    assert r.lines[0].qty <= 1_000_000_000_000_000.0
+    assert r.lines[0].material.abs() <= 1_000_000_000_000_000_000
+    assert r.lines[0].total.abs() <= 1_000_000_000_000_000_000
+    assert r.subtotal.abs() <= 1_000_000_000_000_000_000
+    assert r.markup.abs() <= 1_000_000_000_000_000_000
+    assert r.tax.abs() <= 1_000_000_000_000_000_000
+    assert r.total.abs() <= 1_000_000_000_000_000_000
+
+    let weird = Project {
+        markup: std.f64.NAN,
+        tax: -50.0,
+        sheets: [rt_sheet(1, true, 1, 1.0)],
+        conditions: [
+            Condition { id: 1, name: "Weird", kind: "count", color: "#111111", waste: std.f64.NAN, material: 100 },
+        ],
+        marks: [
+            rt_count(1, 1, 1, 1, 0, "", false),
+        ],
+    }
+    let w = report(weird, 0, 0, "")
+    assert w.lines[0].qty == 1.0
+    assert w.lines[0].order == 1.0
+    assert w.lines[0].material == 100
+    assert w.markup == 0
+    assert w.tax == 0
+    assert w.total == 100
+}
+
+test "report csv is formula safe and parseable" {
+    let p = Project {
+        sheets: [rt_sheet(1, true, 1, 1.0)],
+        conditions: [
+            Condition { id: 1, name: "=HYPERLINK(\"http://x\",\"bad\")", kind: "count", color: "#111111", code: "  =SUM(A1)", material: 100 },
+            Condition { id: 2, name: "@cmd", kind: "count", color: "#222222", code: "a,b\"c", material: 100 },
+        ],
+        marks: [
+            rt_count(1, 1, 1, 1, 0, "", false),
+            rt_count(2, 2, 1, 1, 0, "", false),
+        ],
+    }
+    let r = report(p, 0, 0, "")
+    let text = export_csv(p, r)
+    let rows = rt_rows(text)?
+    assert rows.len() == 7
+    assert rows[0][0] == "condition"
+    assert rows[1].len() == 12
+    assert rows[1][1] == "'  =SUM(A1)"
+    assert rows[1][2] == "'=HYPERLINK(\"http://x\",\"bad\")"
+    assert rows[2][1] == "a,b\"c"
+    assert rows[2][2] == "'@cmd"
+    assert rows[3][0] == "Subtotal"
+    assert rows[4][0] == "Markup"
+    assert rows[5][0] == "Tax"
+    assert rows[6][0] == "Total"
+    assert rows[6][10] == "$2.00"
+    for row in rows {
+        for cell in row {
+            if !cell.is_empty() {
+                let b = cell.byte(0)
+                assert b != 61u8 && b != 43u8 && b != 45u8 && b != 64u8 && b != 9u8 && b != 10u8 && b != 13u8
+            }
+        }
+    }
+    assert csv.count_rows(std.bytes.of_str(text), csv.Options.rfc4180())? == 7
+}
+
+test "report number and money formatting" {
+    assert number(12.0) == "12"
+    assert number(12.5) == "12.5"
+    assert number(12.345) == "12.35"
+    assert number(1.005) == "1.01"
+    assert number(-12.345) == "-12.35"
+    assert number(0.004) == "0"
+    assert number(-0.004) == "0"
+    assert number(-0.0) == "0"
+    assert number(0.30000000000000004) == "0.3"
+    assert number(1000.0) == "1000"
+    assert number(std.f64.NAN) == "NaN"
+    assert number(std.f64.INFINITY) == "inf"
+    assert number(std.f64.NEG_INFINITY) == "-inf"
+    assert number(1.0e20) == "1e20"
+    assert money(0) == "$0.00"
+    assert money(5) == "$0.05"
+    assert money(50) == "$0.50"
+    assert money(12345) == "$123.45"
+    assert money(-12345) == "-$123.45"
+    assert money(-5) == "-$0.05"
+    assert money(100000) == "$1,000.00"
+    assert money(std.i64.MIN) == "-$92,233,720,368,547,758.08"
+    assert money(std.i64.MAX) == "$92,233,720,368,547,758.07"
+}

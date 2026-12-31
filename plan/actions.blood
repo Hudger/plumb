@@ -1,0 +1,255 @@
+namespace plan
+
+/// A rate template contains no customer data, sheets, measurements or approvals.
+pub fn rate_template(source: Project) -> Project {
+    let draft = Project { unit:source.unit.clone(), markup:source.markup, tax:source.tax, name:"New project" }
+    for item in source.conditions {
+        let c = item.clone()
+        c.id = draft.next
+        c.hidden = false
+        c.locked = false
+        draft.next += 1
+        draft.conditions.push(move c)
+    }
+    draft
+}
+
+priv fn field(a: Action, key: str, fallback: str = "") -> str {
+    (a.fields.get(key) ?? fallback.clone()).trim()
+}
+
+priv fn real(a: Action, key: str, fallback: f64 = 0.0) -> f64 {
+    if !a.fields.contains(key) { return fallback }
+    let text = field(a,key)
+    if text.is_empty() { return 0.0 }
+    let n = std.num.parse_f64(text) catch { std.Malformed => return -1.0e20 }
+    if n.is_finite() { n } else { -1.0e20 }
+}
+
+priv fn whole(a: Action, key: str, fallback: u64 = 0) -> u64 {
+    if !a.fields.contains(key) { return fallback }
+    std.num.parse_u64(field(a,key)) catch { std.Malformed => 1000000000, std.Overflow => 1000000000 }
+}
+
+priv fn cents(a: Action, key: str, fallback: u64) -> u64 {
+    let n = real(a,key,fallback.to_f64()/100.0)
+    if n < 0.0 || n > 1000000.0 { return 100000001 }
+    (n*100.0).round().to_u64()
+}
+
+priv fn project_settings(mut p: Project, a: Action) -> str {
+    p.name = field(a,"name",p.name)
+    p.client = field(a,"client",p.client)
+    p.number = field(a,"number",p.number)
+    p.estimator = field(a,"estimator",p.estimator)
+    p.due = field(a,"due",p.due)
+    p.notes = field(a,"notes",p.notes)
+    p.status = field(a,"status",p.status)
+    p.markup = real(a,"markup",p.markup)
+    p.tax = real(a,"tax",p.tax)
+    let unit = field(a,"unit",p.unit)
+    if unit != p.unit && (!p.marks.is_empty() || !p.conditions.is_empty() || !p.sheets.is_empty()) {
+        return "Set project units before adding sheets or conditions."
+    }
+    p.unit = unit
+    ""
+}
+
+priv fn condition_settings(mut p: Project, a: Action) -> str {
+    if a.id == 0 {
+        p.conditions.push(Condition { id:p.next, name:"", kind:"line", color:"#7342f4" })
+        p.next += 1
+    }
+    for c in mut p.conditions {
+        if c.id != (if a.id == 0 { p.next - 1 } else { a.id }) { continue }
+        if a.op == "visibility" {
+            c.hidden = !c.hidden
+            return ""
+        }
+        if a.op == "freeze" {
+            c.locked = !c.locked
+            return ""
+        }
+        if c.locked { return "Unlock the condition first." }
+        let kind = field(a,"kind",c.kind)
+        if c.kind != kind {
+            for m in p.marks {
+                if m.condition == c.id { return "A measured condition cannot change drawing type." }
+            }
+        }
+        c.kind = kind
+        c.name = field(a,"name",c.name)
+        c.layer = field(a,"layer",c.layer)
+        c.code = field(a,"code",c.code)
+        c.color = field(a,"color",c.color)
+        c.height = real(a,"height",c.height)
+        c.depth = real(a,"depth",c.depth)
+        c.width = real(a,"width",c.width)
+        c.slope = real(a,"slope",c.slope)
+        c.waste = real(a,"waste",c.waste)
+        c.material = cents(a,"material",c.material)
+        c.labor = cents(a,"labor",c.labor)
+        c.sub = cents(a,"sub",c.sub)
+        c.basis = field(a,"basis",c.basis)
+        return ""
+    }
+    "Condition not found."
+}
+
+priv fn sheet_settings(mut p: Project, a: Action) -> str {
+    if a.op == "sheet" && a.fields.contains("position") {
+        let pos = whole(a,"position")
+        if pos < 1 || pos > p.sheets.len() { return "Enter a sheet position within the plan set." }
+        let at = p.sheets.len()
+        for i in 0..p.sheets.len() {
+            if p.sheets[i].id == a.sheet { at = i }
+        }
+        if at == p.sheets.len() { return "Sheet not found." }
+        if at != pos-1 {
+            let page = p.sheets[at].clone()
+            while at > pos-1 {
+                p.sheets[at] = p.sheets[at-1].clone()
+                at -= 1
+            }
+            while at < pos-1 {
+                p.sheets[at] = p.sheets[at+1].clone()
+                at += 1
+            }
+            p.sheets[at] = move page
+        }
+    }
+    if a.op == "add-sheet" {
+        if p.sheets.len() >= 2000 { return "Start another project for additional pages." }
+        p.sheets.push(Sheet {
+            id:p.next, name:field(a,"name"), asset:field(a,"asset"), width:real(a,"width"),
+            height:real(a,"height"), ppi:real(a,"ppi"), folder:field(a,"folder")
+        })
+        p.next += 1
+        return ""
+    }
+    for page in mut p.sheets {
+        if page.id != a.sheet { continue }
+        if a.op == "scale" {
+            let ratio = real(a,"scale")
+            if a.fields.contains("preset") {
+                if page.ppi <= 0.0 { return "Use a known distance on this sheet." }
+                let factor = if p.unit == "m" { 0.0254 } else { 1.0 / 12.0 }
+                ratio = real(a,"preset") * factor / page.ppi
+            }
+            if a.points.len() == 2 {
+                let span = distance(a.points[0],a.points[1])
+                if span < 0.01 { return "Choose two distinct points." }
+                ratio = real(a,"distance") / span
+            }
+            if ratio <= 0.0 || ratio > 100.0 { return "Enter a positive scale in project units." }
+            page.scale = ratio
+            page.verified = field(a,"verified") == "yes"
+        } else {
+            page.name = field(a,"name",page.name)
+            page.folder = field(a,"folder",page.folder)
+            page.repeat = whole(a,"repeat",page.repeat)
+            page.rotation = whole(a,"rotation",page.rotation)
+            page.overlay = whole(a,"overlay",page.overlay)
+            page.dx = real(a,"dx",page.dx)
+            page.dy = real(a,"dy",page.dy)
+            page.angle = real(a,"angle",page.angle)
+            page.zoom = real(a,"zoom",page.zoom)
+        }
+        return ""
+    }
+    "Sheet not found."
+}
+
+priv fn draw_mark(mut p: Project, a: Action) -> str {
+    let kind = field(a,"kind")
+    if a.condition != 0 {
+        for c in p.conditions {
+            if c.id != a.condition { continue }
+            if c.locked || c.hidden { return "Choose a visible, unlocked condition." }
+            kind = c.kind.clone()
+        }
+    }
+    let points = a.points.clone()
+    if a.op == "arc" {
+        if kind != "line" { return "Choose a line condition first." }
+        points = curved_run(a.points)
+        if points.is_empty() { return "Choose three distinct points along the curve." }
+    }
+    if a.op == "circle" {
+        if kind != "area" { return "Choose an area condition first." }
+        points = circle_area(a.points)
+        if points.is_empty() { return "Choose the center and a point on the edge." }
+    }
+    p.marks.push(Mark {
+        id:p.next, sheet:a.sheet, condition:a.condition, parent:a.parent, kind:kind.clone(),
+        points, bid:a.bid, text:field(a,"text"), area:field(a,"area"),
+        repeat:whole(a,"repeat",1), deduct:field(a,"deduct") == "yes", target:whole(a,"target")
+    })
+    p.next += 1
+    ""
+}
+
+priv fn change(mut p: Project, a: Action) -> str {
+    if a.op == "unlock" {
+        p.locked = false
+        return ""
+    }
+    if p.locked { return "This project is locked." }
+    match a.op {
+        "project" => project_settings(mut p,a),
+        "lock" => {
+            p.locked = true
+            ""
+        },
+        "bid" => {
+            if a.id == 0 {
+                p.bids.push(Bid { id:p.next, name:"", kind:"alternate" })
+                p.next += 1
+            }
+            for b in mut p.bids {
+                if b.id != (if a.id == 0 { p.next-1 } else { a.id }) { continue }
+                b.name = field(a,"name",b.name)
+                b.kind = field(a,"kind",b.kind)
+                if a.fields.contains("accepted") { b.accepted = field(a,"accepted") == "yes" }
+                return ""
+            }
+            "Option not found."
+        },
+        "condition" | "visibility" | "freeze" => condition_settings(mut p,a),
+        "sheet" | "add-sheet" | "scale" => sheet_settings(mut p,a),
+        "draw" | "arc" | "circle" => draw_mark(mut p,a),
+        "layer" => {
+            let layer = field(a,"layer")
+            for c in mut p.conditions {
+                if c.layer == layer { c.hidden = field(a,"hidden") == "yes" }
+            }
+            ""
+        },
+        "place-assembly" => place_assembly(mut p,a),
+        "counts" => {
+            if a.points.is_empty() || a.points.len() > 500 { return "Select 1–500 symbols." }
+            for c in p.conditions {
+                if c.id != a.condition { continue }
+                if c.kind != "count" || c.locked || c.hidden { return "Choose an unlocked, visible count condition." }
+                for pt in a.points {
+                    p.marks.push(Mark { id:p.next, sheet:a.sheet, condition:c.id, bid:a.bid, kind:"count", points:[pt] })
+                    p.next += 1
+                }
+                return ""
+            }
+            "Choose a count condition."
+        },
+        "move" | "vertices" | "delete" | "duplicate" | "reassign" | "split" | "simplify" | "backout" | "assign" => edit(mut p,a),
+        _ => "Unknown operation."
+    }
+}
+
+/// Use the returned document only on success. Failed mutations never replace the original.
+pub fn apply(mut p: Project, a: Action) -> str {
+    let draft = p.clone()
+    let problem = change(mut draft,a)
+    if !problem.is_empty() { return problem }
+    let invalid = validate(draft)
+    if invalid.is_empty() { p = move draft }
+    invalid
+}

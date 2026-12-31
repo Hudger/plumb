@@ -1,0 +1,1216 @@
+// platform/canvas.mjs
+//
+// Thin pointer + viewport binding for the Plumb takeoff canvas.
+//
+// Ownership: this module owns ONLY pointer/viewport behaviour inside #stage
+// plus the #zoom / #hint status text. No model commands, forms, key-shortcut
+// dispatch or validation live here; those belong to the host, which drives
+// this binding through send() actions and the returned API.
+//
+// The host calls bindCanvas() once per redraw, after the fresh markup is in
+// the document. The previous binding's AbortSignal fires before replacement,
+// so every listener registered with { signal } is released and every stale
+// async continuation must bail out before touching the DOM.
+//
+// Expected markup (from desk/shell.blood, owned by the host):
+//   #stage (tabindex, aria-label) > #paper (inline W/H) >
+//     img#base, canvas#compare, svg#drawing > g#preview
+//   #zoom (button), #hint (role=status) live in the footer chrome.
+//
+// Arguments:
+//   page    Sheet being drawn (width/height/asset/rotation/overlay/dx/dy/...)
+//   project Latest project (marks/sheets for snap + vertex edits)
+//   view    View (tool, selected, ...); view.tool selects the gesture
+//   camera  Mutable shared object per sheet; persists pan/zoom/rotation/mode
+//   signal  AbortSignal; fires before the next bind replaces this one
+//   send    (action) -> void; host callback for model actions
+//   asset   (key) -> Promise<{src, words, text}>; resolves plan artwork
+//
+// send() actions emitted:
+//   { op: 'select', id }                  pick a mark (0 clears)
+//   { op: 'move', id, points: [{x,y}] }   delta in sheet units
+//   { op: 'vertices', id, points }        full replacement points
+//   { op: 'complete', points }            new drawing of any kind
+//   { op: 'error', text }                 user-facing failure note
+//
+// Returns { zoom(factor), fit(), focus(x,y), finish(), cancel(), back(),
+// compare(mode) }. cancel()/back() return true when they consumed the key.
+// compare(mode) takes 'base' | 'both' | 'revision' and returns the mode.
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const ACCENT = '#7342f4';
+const MIN_K = 0.05;
+const MAX_K = 24;
+const SAMPLE_KEYS = ['sample-floor-plan', 'sample-site-plan'];
+
+// Interesting region for the bundled samples (sheet units).
+const SAMPLE_CX = 480;
+const SAMPLE_CY = 310;
+const SAMPLE_W = 609;
+const SAMPLE_H = 426;
+
+const SINGLE_TOOLS = ['count', 'attachment', 'note', 'link', 'place-assembly'];
+const TWO_TOOLS = [
+  'circle',
+  'symbols',
+  'group',
+  'scale',
+  'dimension',
+  'arrow',
+  'highlight',
+  'cloud',
+  'rectangle',
+  'oval',
+  'callout',
+  'split',
+];
+const FREE_TOOLS = ['ink'];
+const CLOSED_TOOLS = ['area', 'zone', 'backout'];
+const OPEN_TOOLS = ['line','arc'];
+// Chrome actions owned by the host; never start a draft for these.
+const NEUTRAL_TOOLS = ['markup', 'compare', 'find', 'review-symbols'];
+
+function normTool(raw) {
+  const s = String(raw || 'select').toLowerCase();
+  const cut = s.lastIndexOf(':');
+  const tail = cut >= 0 ? s.slice(cut + 1) : s;
+  return tail || 'select';
+}
+
+function inList(list, value) {
+  return list.indexOf(value) >= 0;
+}
+
+function isDrawTool(tool) {
+  return (
+    inList(SINGLE_TOOLS, tool) ||
+    inList(TWO_TOOLS, tool) ||
+    inList(FREE_TOOLS, tool) ||
+    inList(CLOSED_TOOLS, tool) ||
+    inList(OPEN_TOOLS, tool)
+  );
+}
+
+function clamp(v, lo, hi) {
+  if (!Number.isFinite(v)) return lo;
+  return Math.min(hi, Math.max(lo, v));
+}
+
+function round2(v) {
+  return Math.round(v * 100) / 100;
+}
+
+function cleanPoints(points, W, H) {
+  return points.map((p) => ({
+    x: round2(clamp(p.x, 0, W)),
+    y: round2(clamp(p.y, 0, H)),
+  }));
+}
+
+function dist(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+function svgEl(name, attrs) {
+  const node = document.createElementNS(SVG_NS, name);
+  const keys = Object.keys(attrs || {});
+  for (let i = 0; i < keys.length; i += 1) {
+    node.setAttribute(keys[i], attrs[keys[i]]);
+  }
+  return node;
+}
+
+function stubApi(camera) {
+  const mode = camera && typeof camera.mode === 'string' ? camera.mode : 'base';
+  const k = camera && Number.isFinite(camera.k) ? camera.k : 1;
+  return {
+    zoom() { return k; },
+    fit() { return false; },
+    focus() { return false; },
+    finish() { return false; },
+    cancel() { return false; },
+    back() { return false; },
+    compare() { return mode; },
+  };
+}
+
+function loadImage(src) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.decoding = 'async';
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('image failed to load'));
+    img.src = src;
+  });
+}
+
+export function bindCanvas(args) {
+  const opts = args || {};
+  const page = opts.page;
+  const project = opts.project;
+  const view = opts.view;
+  const camera = opts.camera;
+  const signal = opts.signal;
+  const send = opts.send;
+  const asset = opts.asset;
+  if (!page || !camera || typeof send !== 'function') {
+    return stubApi(camera);
+  }
+  const W = Number(page.width);
+  const H = Number(page.height);
+  if (!Number.isFinite(W) || !Number.isFinite(H) || W < 1 || H < 1) {
+    return stubApi(camera);
+  }
+
+  const stage = document.getElementById('stage');
+  const paper = document.getElementById('paper');
+  const base = document.getElementById('base');
+  const svg = document.getElementById('drawing');
+  const preview = document.getElementById('preview');
+  const compareCanvas = document.getElementById('compare');
+  const zoomEl = document.getElementById('zoom');
+  const hintEl = document.getElementById('hint');
+  if (!stage || !paper || !svg) {
+    return stubApi(camera);
+  }
+
+  const fail = (text) => {
+    try {
+      send({ op: 'error', text });
+    } catch (ignore) {
+      // Host callback must never break the binding.
+    }
+  };
+
+  const tool = normTool(view && view.tool);
+  const selectedId = view && Number(view.selected) > 0 ? Number(view.selected) : 0;
+
+  // ---- camera (persisted per sheet by the host) ----
+  if (!Number.isFinite(camera.rot) || camera._knownRot !== page.rotation) {
+    camera.rot = Number(page.rotation) || 0;
+    camera._knownRot = camera.rot;
+  }
+  if (camera.mode !== 'base' && camera.mode !== 'both' && camera.mode !== 'revision') {
+    camera.mode = Number(page.overlay) > 0 ? 'both' : 'base';
+  }
+  const rotDeg = () => camera.rot || 0;
+  const cx = W / 2;
+  const cy = H / 2;
+  const angleOf = () => (rotDeg() * Math.PI) / 180;
+  const swapped = () => ((((rotDeg() % 180) + 180) % 180 + 180) % 180) === 90;
+
+  // ---- required inline geometry (visual language stays in host CSS) ----
+  stage.style.position = 'relative';
+  stage.style.overflow = 'hidden';
+  stage.style.touchAction = 'none';
+  paper.style.position = 'absolute';
+  paper.style.top = '0';
+  paper.style.left = '0';
+  paper.style.transformOrigin = '0 0';
+  if (base) {
+    base.style.position = 'absolute';
+    base.style.top = '0';
+    base.style.left = '0';
+    base.style.width = '100%';
+    base.style.height = '100%';
+    base.style.pointerEvents = 'none';
+  }
+  svg.style.position = 'absolute';
+  svg.style.top = '0';
+  svg.style.left = '0';
+  svg.style.width = '100%';
+  svg.style.height = '100%';
+  svg.style.touchAction = 'none';
+  if (compareCanvas) {
+    compareCanvas.style.position = 'absolute';
+    compareCanvas.style.top = '0';
+    compareCanvas.style.left = '0';
+    compareCanvas.style.width = '100%';
+    compareCanvas.style.height = '100%';
+    compareCanvas.style.pointerEvents = 'none';
+  }
+  if (preview) {
+    preview.setAttribute('aria-hidden', 'true');
+    preview.style.pointerEvents = 'none';
+  }
+
+  const setHint = (text) => {
+    if (hintEl && hintEl.textContent !== text) hintEl.textContent = text;
+  };
+  const setZoomLabel = () => {
+    if (zoomEl) {
+      const label = Math.round((camera.k || 1) * 100) + '%';
+      if (zoomEl.textContent !== label) zoomEl.textContent = label;
+    }
+  };
+
+  function apply() {
+    paper.style.transform =
+      'translate(' + camera.x + 'px, ' + camera.y + 'px) scale(' + camera.k +
+      ') translate(' + cx + 'px, ' + cy + 'px) rotate(' + rotDeg() +
+      'deg) translate(' + -cx + 'px, ' + -cy + 'px)';
+    setZoomLabel();
+  }
+
+  // Sheet <-> stage (CSS px inside #stage) through the paper transform.
+  function stageToSheet(sx, sy) {
+    const a = angleOf();
+    const cos = Math.cos(a);
+    const sin = Math.sin(a);
+    const mx = (sx - camera.x) / camera.k;
+    const my = (sy - camera.y) / camera.k;
+    const dx = mx - cx;
+    const dy = my - cy;
+    return {
+      x: dx * cos + dy * sin + cx,
+      y: -dx * sin + dy * cos + cy,
+    };
+  }
+
+  function sheetToStage(p) {
+    const a = angleOf();
+    const cos = Math.cos(a);
+    const sin = Math.sin(a);
+    const mx = (p.x - cx) * cos - (p.y - cy) * sin + cx;
+    const my = (p.x - cx) * sin + (p.y - cy) * cos + cy;
+    return { x: camera.x + camera.k * mx, y: camera.y + camera.k * my };
+  }
+
+  function clientToSheet(clientX, clientY) {
+    const rect = stage.getBoundingClientRect();
+    return stageToSheet(clientX - rect.left, clientY - rect.top);
+  }
+
+  function stageSize() {
+    return { w: stage.clientWidth, h: stage.clientHeight };
+  }
+
+  function fitView() {
+    const size = stageSize();
+    if (!(size.w > 0 && size.h > 0)) return false;
+    const bw = swapped() ? H : W;
+    const bh = swapped() ? W : H;
+    camera.k = clamp(Math.min(size.w / bw, size.h / bh) * 0.98, MIN_K, MAX_K);
+    camera.x = size.w / 2 - camera.k * cx;
+    camera.y = size.h / 2 - camera.k * cy;
+    camera._init = true;
+    apply();
+    return true;
+  }
+
+  function sampleView() {
+    const size = stageSize();
+    if (!(size.w > 0 && size.h > 0)) return false;
+    camera.k = clamp(Math.min(size.w / SAMPLE_W, size.h / SAMPLE_H), MIN_K, MAX_K);
+    camera.x = size.w / 2 - camera.k * SAMPLE_CX;
+    camera.y = size.h / 2 - camera.k * SAMPLE_CY;
+    camera._init = true;
+    apply();
+    return true;
+  }
+
+  function ensureInitialView() {
+    if (camera._init && Number.isFinite(camera.k)) {
+      apply();
+      return;
+    }
+    if (SAMPLE_KEYS.indexOf(page.asset) >= 0) {
+      if (sampleView()) return;
+    }
+    if (fitView()) return;
+    camera.k = camera.k && camera.k > 0 ? camera.k : 1;
+    camera.x = Number.isFinite(camera.x) ? camera.x : 0;
+    camera.y = Number.isFinite(camera.y) ? camera.y : 0;
+    apply();
+  }
+
+  function zoomAt(factor, sx, sy) {
+    if (!Number.isFinite(factor) || factor <= 0) return camera.k;
+    const before = stageToSheet(sx, sy);
+    const k2 = clamp(camera.k * factor, MIN_K, MAX_K);
+    if (k2 === camera.k) return camera.k;
+    const a = angleOf();
+    const cos = Math.cos(a);
+    const sin = Math.sin(a);
+    const mx = (before.x - cx) * cos - (before.y - cy) * sin + cx;
+    const my = (before.x - cx) * sin + (before.y - cy) * cos + cy;
+    camera.k = k2;
+    camera.x = sx - k2 * mx;
+    camera.y = sy - k2 * my;
+    apply();
+    return camera.k;
+  }
+
+  // ---- hints ----
+  function hintFor(count) {
+    if (tool === 'select') {
+      if (selectedId) return 'Mark ' + selectedId + ' selected. Drag to move, or drag a handle to reshape.';
+      return 'Click a mark to select. Drag to move. Drag a handle to reshape.';
+    }
+    if (tool === 'pan') return 'Drag to pan. Scroll to zoom. Fit restores the sheet.';
+    if (tool === 'line') {
+      return count > 0
+        ? 'Line: ' + count + ' points. Click to add, double-click or Enter to finish.'
+        : 'Click to start the line. Double-click or Enter finishes.';
+    }
+    if (tool === 'area' || tool === 'zone' || tool === 'backout') {
+      return count > 0
+        ? 'Shape: ' + count + ' points. Click to add, double-click or Enter to close.'
+        : 'Click points around the shape. Double-click or Enter closes it.';
+    }
+    if (tool === 'count') return 'Click to place a count.';
+    if (tool === 'arc') return 'Click the start, a point on the curve, then the end.';
+    if (tool === 'circle') return 'Click the center, then a point on the edge.';
+    if (tool === 'symbols') return 'Click opposite corners around one symbol, leaving a narrow margin.';
+    if (tool === 'review-symbols') return 'Toggle matches to include or exclude them. Space + drag to pan.';
+    if (tool === 'group') return 'Click opposite corners around the work to repeat.';
+    if (tool === 'place-assembly') return 'Click to place the top left of the group. Esc to finish.';
+    if (tool === 'attachment') return 'Click its line or area to place an opening.';
+    if (tool === 'note' || tool === 'link') return 'Click to place.';
+    if (tool === 'scale') {
+      return count > 0 ? 'Click the second calibration point.' : 'Click two points, then enter the distance.';
+    }
+    if (tool === 'split') {
+      return count > 0
+        ? 'Click the second cut point. Enter after one point splits a line.'
+        : 'Click two points across the mark. Enter after one point splits a line.';
+    }
+    if (tool === 'ink') return 'Drag to draw a stroke.';
+    if (inList(TWO_TOOLS, tool)) {
+      return count > 0 ? 'Click the second point.' : 'Click two points.';
+    }
+    if (inList(NEUTRAL_TOOLS, tool)) return 'Choose a tool to draw or measure.';
+    return 'Click points, Enter finishes, Esc cancels.';
+  }
+
+  const refreshHint = (count) => setHint(hintFor(count));
+
+  // ---- snap + angle ----
+  function sheetVertices(excludeId, excludeIndex) {
+    const out = [];
+    const marks = (project && project.marks) || [];
+    for (let m = 0; m < marks.length; m += 1) {
+      const mark = marks[m];
+      if (!mark || mark.sheet !== page.id || !Array.isArray(mark.points)) continue;
+      for (let i = 0; i < mark.points.length; i += 1) {
+        if (mark.id === excludeId && i === excludeIndex) continue;
+        const p = mark.points[i];
+        if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) out.push(p);
+      }
+    }
+    return out;
+  }
+
+  function snapPoint(p, excludeId, excludeIndex) {
+    const tol = 12 / camera.k;
+    const tol2 = tol * tol;
+    let best = null;
+    let bestD = tol2;
+    const verts = sheetVertices(excludeId, excludeIndex);
+    for (let i = 0; i < verts.length; i += 1) {
+      const q = verts[i];
+      const d2 = (q.x - p.x) * (q.x - p.x) + (q.y - p.y) * (q.y - p.y);
+      if (d2 <= bestD) {
+        bestD = d2;
+        best = q;
+      }
+    }
+    return best ? { x: best.x, y: best.y } : p;
+  }
+
+  function constrainAngle(p, from, shift) {
+    if (!shift || !from) return p;
+    const dx = p.x - from.x;
+    const dy = p.y - from.y;
+    const len = Math.hypot(dx, dy);
+    if (!(len > 0)) return p;
+    const step = Math.PI / 4;
+    const snapped = Math.round(Math.atan2(dy, dx) / step) * step;
+    return {
+      x: from.x + len * Math.cos(snapped),
+      y: from.y + len * Math.sin(snapped),
+    };
+  }
+
+  // ---- preview (g#preview only; never touches mark nodes) ----
+  function clearPreview() {
+    if (preview) preview.replaceChildren();
+  }
+
+  function renderPreview(draft, cursorPt) {
+    if (!preview) return;
+    preview.replaceChildren();
+    if (!draft || draft.length === 0) return;
+    const wLine = 2.5 / camera.k;
+    const dotR = 5 / camera.k;
+    const pts = (list) => list.map((p) => round2(p.x) + ',' + round2(p.y)).join(' ');
+    if (inList(CLOSED_TOOLS, tool) && draft.length >= 3) {
+      preview.appendChild(
+        svgEl('polygon', {
+          points: pts(draft),
+          fill: ACCENT,
+          'fill-opacity': '0.12',
+          stroke: ACCENT,
+          'stroke-width': String(wLine),
+          'stroke-dasharray': 8 / camera.k + ' ' + 5 / camera.k,
+        }),
+      );
+    }
+    const linePts = cursorPt && !inList(FREE_TOOLS, tool) && !inList(SINGLE_TOOLS, tool)
+      ? draft.concat([cursorPt])
+      : draft;
+    if ((tool === 'group' || tool === 'symbols') && linePts.length === 2) {
+      const [a,b] = linePts;
+      linePts.splice(1,1,{x:b.x,y:a.y},b,{x:a.x,y:b.y},a);
+    }
+    preview.appendChild(
+      svgEl('polyline', {
+        points: pts(linePts),
+        fill: 'none',
+        stroke: ACCENT,
+        'stroke-width': String(wLine),
+        'stroke-linecap': 'round',
+        'stroke-linejoin': 'round',
+      }),
+    );
+    for (let i = 0; i < draft.length; i += 1) {
+      preview.appendChild(
+        svgEl('circle', {
+          cx: String(round2(draft[i].x)),
+          cy: String(round2(draft[i].y)),
+          r: String(dotR),
+          fill: '#ffffff',
+          stroke: ACCENT,
+          'stroke-width': String(1.8 / camera.k),
+        }),
+      );
+    }
+  }
+
+  // ---- base artwork ----
+  const epoch = { value: 0 };
+  const alive = (my) => !(signal && signal.aborted) && my === epoch.value;
+
+  function markById(id) {
+    const marks = (project && project.marks) || [];
+    for (let i = 0; i < marks.length; i += 1) {
+      if (marks[i] && marks[i].id === id && marks[i].sheet === page.id) return marks[i];
+    }
+    return null;
+  }
+
+  function markGroup(node) {
+    if (!node || !node.closest) return null;
+    return node.closest('[data-mark]');
+  }
+
+  function finishDraft() {
+    if (inList(SINGLE_TOOLS, tool) || inList(NEUTRAL_TOOLS, tool)) return false;
+    if (inList(FREE_TOOLS, tool)) return false;
+    if (inList(TWO_TOOLS, tool)) {
+      if (draft.length === 0) return false;
+      if (draft.length === 1 && tool !== 'split') {
+        fail('Click a second point.');
+        refreshHint(draft.length);
+        return true;
+      }
+      const points = cleanPoints(draft.slice(0, 2), W, H);
+      draft = [];
+      cursor = null;
+      clearPreview();
+      try {
+        send({ op: 'complete', points });
+      } catch (ignore) {
+        // Host owns delivery; a throw must not strand the gesture.
+      }
+      refreshHint(0);
+      return true;
+    }
+    const need = inList(CLOSED_TOOLS, tool) ? 3 : 2;
+    if (draft.length === 0) return false;
+    if (draft.length < need) {
+      fail(
+        inList(CLOSED_TOOLS, tool)
+          ? 'Add at least three points to close the shape.'
+          : 'Add at least two points.',
+      );
+      refreshHint(draft.length);
+      return true;
+    }
+    const points = cleanPoints(draft.slice(), W, H);
+    draft = [];
+    cursor = null;
+    clearPreview();
+    try {
+      send({ op: 'complete', points });
+    } catch (ignore) {
+      // Host owns delivery; a throw must not strand the gesture.
+    }
+    refreshHint(0);
+    return true;
+  }
+
+  async function updateBase() {
+    // The sheet loads once per binding. A revision request must not cancel it.
+    if (!base || typeof asset !== 'function') return;
+    if (!page.asset) return;
+    setHint('Loading plan…');
+    try {
+      const result = await asset(page.asset);
+      if (signal?.aborted) return;
+      if (result && typeof result.src === 'string' && result.src) {
+        base.src = result.src;
+      } else throw new Error('Missing sheet');
+      refreshHint(draft.length);
+    } catch (ignore) {
+      if (signal?.aborted) return;
+      fail('Could not load the plan image.');
+      setHint('Plan image failed to load.');
+    }
+  }
+
+  if (base && typeof asset === 'function' && page.asset) {
+    base.addEventListener(
+      'error',
+      () => {
+        if (signal && signal.aborted) return;
+        fail('Could not load the plan image.');
+        setHint('Plan image failed to load.');
+      },
+      { signal },
+    );
+  }
+
+  // ---- revision compare (red deletions / blue additions) ----
+  function overlaySheet() {
+    if (!Number(page.overlay)) return null;
+    const sheets = (project && project.sheets) || [];
+    for (let i = 0; i < sheets.length; i += 1) {
+      if (sheets[i] && sheets[i].id === page.overlay) return sheets[i];
+    }
+    return null;
+  }
+
+  function setCompareVisible(visible) {
+    if (!compareCanvas) return;
+    compareCanvas.hidden = !visible;
+    if (base) base.style.visibility = visible && camera.mode === 'revision' ? 'hidden' : '';
+  }
+
+  async function updateCompare() {
+    const my = (epoch.value += 1);
+    const other = overlaySheet();
+    if (!compareCanvas || !other) {
+      setCompareVisible(false);
+      return;
+    }
+    if (!other.asset || typeof asset !== 'function') {
+      setCompareVisible(false);
+      if (Number(page.overlay)) fail('Revision artwork is missing.');
+      return;
+    }
+    try {
+      const pair = await Promise.all([asset(page.asset), asset(other.asset)]);
+      if (!alive(my)) return;
+      const baseRes = pair[0];
+      const revRes = pair[1];
+      if (!baseRes || !baseRes.src || !revRes || !revRes.src) {
+        throw new Error('missing artwork');
+      }
+      const loaded = await Promise.all([loadImage(baseRes.src), loadImage(revRes.src)]);
+      if (!alive(my)) return;
+      const baseImg = loaded[0];
+      const revImg = loaded[1];
+
+      const pixels = W * H;
+      const S = pixels > 2000000 ? Math.sqrt(2000000 / pixels) : 1;
+      const cw = Math.max(1, Math.round(W * S));
+      const ch = Math.max(1, Math.round(H * S));
+
+      const make = () => {
+        const c = document.createElement('canvas');
+        c.width = cw;
+        c.height = ch;
+        return c;
+      };
+      const baseC = make();
+      const bctx = baseC.getContext('2d', { willReadFrequently: true });
+      if (!bctx) throw new Error('no 2d context');
+      bctx.fillStyle = '#ffffff';
+      bctx.fillRect(0, 0, cw, ch);
+      bctx.drawImage(baseImg, 0, 0, cw, ch);
+
+      const revC = make();
+      const rctx = revC.getContext('2d');
+      if (!rctx) throw new Error('no 2d context');
+      rctx.fillStyle = '#ffffff';
+      rctx.fillRect(0, 0, cw, ch);
+      rctx.drawImage(revImg, 0, 0, cw, ch);
+
+      // Revision alignment: scale + rotate about the sheet center, then offset.
+      const z = Number(page.zoom) > 0 ? Number(page.zoom) : 1;
+      const a = ((Number(page.angle) || 0) * Math.PI) / 180;
+      const cos = Math.cos(a);
+      const sin = Math.sin(a);
+      const rcx = S * cx;
+      const rcy = S * cy;
+      const tx = S * (cx + (Number(page.dx) || 0)) - (z * cos * rcx - z * sin * rcy);
+      const ty = S * (cy + (Number(page.dy) || 0)) - (z * sin * rcx + z * cos * rcy);
+      const aligned = make();
+      const actx = aligned.getContext('2d');
+      if (!actx) throw new Error('no 2d context');
+      actx.fillStyle = '#ffffff';
+      actx.fillRect(0, 0, cw, ch);
+      actx.setTransform(z * cos, z * sin, -z * sin, z * cos, tx, ty);
+      actx.imageSmoothingEnabled = true;
+      actx.drawImage(revC, 0, 0, cw, ch);
+      actx.setTransform(1, 0, 0, 1, 0, 0);
+
+      compareCanvas.width = cw;
+      compareCanvas.height = ch;
+      const cctx = compareCanvas.getContext('2d');
+      if (!cctx) throw new Error('no 2d context');
+
+      if (camera.mode === 'revision') {
+        cctx.drawImage(aligned, 0, 0);
+      } else if (camera.mode === 'both') {
+        const baseData = bctx.getImageData(0, 0, cw, ch);
+        const revData = actx.getImageData(0, 0, cw, ch);
+        const bd = baseData.data;
+        const rd = revData.data;
+        const out = cctx.createImageData(cw, ch);
+        const od = out.data;
+        for (let i = 0; i < bd.length; i += 4) {
+          const bl = 0.299 * bd[i] + 0.587 * bd[i + 1] + 0.114 * bd[i + 2];
+          const rl = 0.299 * rd[i] + 0.587 * rd[i + 1] + 0.114 * rd[i + 2];
+          const bInk = bl < 205;
+          const rInk = rl < 205;
+          if (bInk && !rInk) {
+            od[i] = 200;
+            od[i + 1] = 30;
+            od[i + 2] = 30;
+            od[i + 3] = 255;
+          } else if (rInk && !bInk) {
+            od[i] = 30;
+            od[i + 1] = 80;
+            od[i + 2] = 220;
+            od[i + 3] = 255;
+          } else {
+            od[i + 3] = 0;
+          }
+        }
+        cctx.clearRect(0, 0, cw, ch);
+        cctx.putImageData(out, 0, 0);
+      }
+      if (!alive(my)) return;
+      setCompareVisible(camera.mode !== 'base');
+    } catch (ignore) {
+      if (!alive(my)) return;
+      setCompareVisible(false);
+      fail('Could not compare revisions.');
+    }
+  }
+
+  // ---- gesture state ----
+  let draft = [];
+  let cursor = null;
+  let suppressClick = false;
+  let spaceHeld = false;
+  let panDrag = null;
+  let moveDrag = null;
+  let vertexDrag = null;
+  let inkStroke = null;
+  let downAt = null;
+
+  const onOpts = { signal };
+
+  // ---- wheel: cursor-centered zoom ----
+  stage.addEventListener(
+    'wheel',
+    (e) => {
+      e.preventDefault();
+      const rect = stage.getBoundingClientRect();
+      const unit = e.deltaMode === 1 ? 0.05 : 0.0015;
+      zoomAt(Math.exp(-e.deltaY * unit), e.clientX - rect.left, e.clientY - rect.top);
+    },
+    { signal, passive: false },
+  );
+
+  // ---- space-pan (window-scoped, released on abort) ----
+  window.addEventListener(
+    'keydown',
+    (e) => {
+      if (signal && signal.aborted) return;
+      if (e.code !== 'Space') return;
+      const t = e.target;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) {
+        return;
+      }
+      if (t !== stage && t !== document.body && (!t || !stage.contains(t))) return;
+      if (spaceHeld) {
+        e.preventDefault();
+        return;
+      }
+      spaceHeld = true;
+      stage.style.cursor = 'grab';
+      e.preventDefault();
+    },
+    onOpts,
+  );
+  window.addEventListener(
+    'keyup',
+    (e) => {
+      if (e.code !== 'Space') return;
+      spaceHeld = false;
+      if (!panDrag) {
+        stage.style.cursor = tool === 'pan' ? 'grab' : isDrawTool(tool) ? 'crosshair' : 'default';
+      }
+    },
+    onOpts,
+  );
+
+  stage.style.cursor = tool === 'pan' ? 'grab' : isDrawTool(tool) ? 'crosshair' : 'default';
+
+  const wantPan = (e) => tool === 'pan' || spaceHeld || e.button === 1;
+
+  // ---- pointer gestures on the drawing surface ----
+  svg.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (signal && signal.aborted) return;
+      if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 1) return;
+
+      // Middle-button or pan gesture always pans, in any tool.
+      if (wantPan(e) && (tool === 'pan' || spaceHeld || e.button === 1)) {
+        e.preventDefault();
+        panDrag = { id: e.pointerId, x: e.clientX, y: e.clientY };
+        stage.style.cursor = 'grabbing';
+        try {
+          svg.setPointerCapture(e.pointerId);
+        } catch (ignore) {
+          // Capture is best-effort.
+        }
+        return;
+      }
+      if (tool === 'pan' || inList(NEUTRAL_TOOLS, tool)) return;
+
+      if (tool === 'select') {
+        const hit = e.target && e.target.closest ? e.target.closest('[data-vertex]') : null;
+        const group = markGroup(e.target);
+        if (hit && group) {
+          const id = Number(group.getAttribute('data-mark'));
+          const index = Number(hit.getAttribute('data-vertex'));
+          const mark = markById(id);
+          if (!mark || !Array.isArray(mark.points)) return;
+          e.preventDefault();
+          vertexDrag = {
+            id: e.pointerId,
+            mark: id,
+            index,
+            orig: mark.points.map((p) => ({ x: p.x, y: p.y })),
+            moved: false,
+            startX: e.clientX,
+            startY: e.clientY,
+            current: null,
+          };
+          try {
+            svg.setPointerCapture(e.pointerId);
+          } catch (ignore) {
+            // Capture is best-effort.
+          }
+          return;
+        }
+        if (group) {
+          const id = Number(group.getAttribute('data-mark'));
+          const mark = markById(id);
+          if (!mark) return;
+          e.preventDefault();
+          moveDrag = {
+            id: e.pointerId,
+            mark: id,
+            start: clientToSheet(e.clientX, e.clientY),
+            orig: mark.points.map((p) => ({ x: p.x, y: p.y })),
+            group,
+            moved: false,
+            delta: null,
+          };
+          try {
+            svg.setPointerCapture(e.pointerId);
+          } catch (ignore) {
+            // Capture is best-effort.
+          }
+          return;
+        }
+        downAt = { x: e.clientX, y: e.clientY };
+        return;
+      }
+
+      // Drawing tools: click-added points land on 'click' so keyboard and
+      // assistive-technology activation share one path. Freehand starts here.
+      if (inList(FREE_TOOLS, tool)) {
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        e.preventDefault();
+        const start = snapPoint(clientToSheet(e.clientX, e.clientY));
+        inkStroke = { id: e.pointerId, moved: false };
+        draft = cleanPoints([start], W, H);
+        try {
+          svg.setPointerCapture(e.pointerId);
+        } catch (ignore) {
+          // Capture is best-effort.
+        }
+        renderPreview(draft, null);
+        refreshHint(draft.length);
+      }
+    },
+    onOpts,
+  );
+
+  svg.addEventListener(
+    'pointermove',
+    (e) => {
+      if (signal && signal.aborted) return;
+      if (panDrag && e.pointerId === panDrag.id) {
+        camera.x += e.clientX - panDrag.x;
+        camera.y += e.clientY - panDrag.y;
+        panDrag.x = e.clientX;
+        panDrag.y = e.clientY;
+        suppressClick = true;
+        apply();
+        return;
+      }
+      if (vertexDrag && e.pointerId === vertexDrag.id) {
+        if (Math.hypot(e.clientX - vertexDrag.startX, e.clientY - vertexDrag.startY) > 4) {
+          vertexDrag.moved = true;
+          suppressClick = true;
+        }
+        if (!vertexDrag.moved) return;
+        const raw = clientToSheet(e.clientX, e.clientY);
+        const snapped = snapPoint(raw, vertexDrag.mark, vertexDrag.index);
+        const p = cleanPoints([snapped], W, H)[0];
+        vertexDrag.current = p;
+        // Move the handle chrome live; the fill redraws on host rerender.
+        const group = svg.querySelector('[data-mark="' + vertexDrag.mark + '"]');
+        if (group) {
+          const dots = group.querySelectorAll('[data-vertex="' + vertexDrag.index + '"]');
+          for (let i = 0; i < dots.length; i += 1) {
+            dots[i].setAttribute('cx', String(p.x));
+            dots[i].setAttribute('cy', String(p.y));
+          }
+          const next = dots.length ? dots[dots.length - 1].nextElementSibling : null;
+          if (next && next.classList && next.classList.contains('po-handle')) {
+            next.setAttribute('cx', String(p.x));
+            next.setAttribute('cy', String(p.y));
+          }
+          const shapes = group.querySelectorAll('polyline, polygon');
+          for (let s = 0; s < shapes.length; s += 1) {
+            const rawPts = shapes[s].getAttribute('points');
+            if (!rawPts) continue;
+            const pairs = rawPts.trim().split(/\s+/);
+            if (vertexDrag.index < 0 || vertexDrag.index >= pairs.length) continue;
+            pairs[vertexDrag.index] = p.x + ',' + p.y;
+            shapes[s].setAttribute('points', pairs.join(' '));
+          }
+        }
+        return;
+      }
+      if (moveDrag && e.pointerId === moveDrag.id) {
+        const cur = clientToSheet(e.clientX, e.clientY);
+        let dx = cur.x - moveDrag.start.x;
+        let dy = cur.y - moveDrag.start.y;
+        if (Math.abs(dx * camera.k) > 4 || Math.abs(dy * camera.k) > 4) {
+          moveDrag.moved = true;
+          suppressClick = true;
+        }
+        if (!moveDrag.moved) return;
+        // Clamp the delta so every point stays on the sheet.
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minY = Infinity;
+        let maxY = -Infinity;
+        for (let i = 0; i < moveDrag.orig.length; i += 1) {
+          const q = moveDrag.orig[i];
+          if (q.x < minX) minX = q.x;
+          if (q.x > maxX) maxX = q.x;
+          if (q.y < minY) minY = q.y;
+          if (q.y > maxY) maxY = q.y;
+        }
+        if (Number.isFinite(minX)) {
+          dx = clamp(dx, -minX, W - maxX);
+          dy = clamp(dy, -minY, H - maxY);
+        }
+        moveDrag.delta = { x: round2(dx), y: round2(dy) };
+        if (moveDrag.group) {
+          moveDrag.group.setAttribute('transform', 'translate(' + dx + ' ' + dy + ')');
+        }
+        return;
+      }
+      if (inkStroke && e.pointerId === inkStroke.id) {
+        const p = cleanPoints([clientToSheet(e.clientX, e.clientY)], W, H)[0];
+        const last = draft[draft.length - 1];
+        if (!last || dist(last, p) * camera.k >= 3) {
+          draft.push(p);
+          inkStroke.moved = true;
+          suppressClick = true;
+          renderPreview(draft, null);
+          refreshHint(draft.length);
+        }
+        return;
+      }
+      if (downAt) {
+        if (Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 6) {
+          suppressClick = true;
+        }
+      }
+      // Rubber band for click-added drafts.
+      if (draft.length > 0 && !inList(SINGLE_TOOLS, tool) && !inList(FREE_TOOLS, tool)) {
+        const raw = clientToSheet(e.clientX, e.clientY);
+        const snapped = snapPoint(raw);
+        const from = draft[draft.length - 1];
+        const next = cleanPoints([constrainAngle(snapped, from, e.shiftKey)], W, H)[0];
+        cursor = next;
+        renderPreview(draft, cursor);
+      }
+    },
+    onOpts,
+  );
+
+  function endPointer(e, cancelled) {
+    downAt = null;
+    if (panDrag && e.pointerId === panDrag.id) {
+      panDrag = null;
+      stage.style.cursor = tool === 'pan' || spaceHeld ? 'grab' : isDrawTool(tool) ? 'crosshair' : 'default';
+      return;
+    }
+    if (vertexDrag && e.pointerId === vertexDrag.id) {
+      const drag = vertexDrag;
+      vertexDrag = null;
+      if (cancelled || !drag.moved || !drag.current) return;
+      const next = drag.orig.map((p, i) => (
+        i === drag.index ? { x: drag.current.x, y: drag.current.y } : { x: p.x, y: p.y }
+      ));
+      try {
+        send({ op: 'vertices', id: drag.mark, points: cleanPoints(next, W, H) });
+      } catch (ignore) {
+        // Host owns delivery.
+      }
+      return;
+    }
+    if (moveDrag && e.pointerId === moveDrag.id) {
+      const drag = moveDrag;
+      moveDrag = null;
+      if (drag.group && drag.group.hasAttribute('transform')) {
+        drag.group.removeAttribute('transform');
+      }
+      if (cancelled) return;
+      if (drag.moved && drag.delta && (drag.delta.x !== 0 || drag.delta.y !== 0)) {
+        try {
+          send({ op: 'move', id: drag.mark, points: [drag.delta] });
+        } catch (ignore) {
+          // Host owns delivery.
+        }
+      } else if (!drag.moved && drag.mark !== selectedId) {
+        try {
+          send({ op: 'select', id: drag.mark });
+        } catch (ignore) {
+          // Host owns delivery.
+        }
+      }
+      return;
+    }
+    if (inkStroke && e.pointerId === inkStroke.id) {
+      const stroke = inkStroke;
+      inkStroke = null;
+      if (cancelled) {
+        draft = [];
+        clearPreview();
+        refreshHint(0);
+        return;
+      }
+      if (draft.length >= 2 && stroke.moved) {
+        const points = cleanPoints(draft.slice(), W, H);
+        draft = [];
+        clearPreview();
+        try {
+          send({ op: 'complete', points });
+        } catch (ignore) {
+          // Host owns delivery.
+        }
+        refreshHint(0);
+      } else {
+        draft = [];
+        clearPreview();
+        fail('Drag to draw a stroke.');
+        refreshHint(0);
+      }
+    }
+  }
+
+  svg.addEventListener('pointerup', (e) => endPointer(e, false), onOpts);
+  svg.addEventListener('pointercancel', (e) => endPointer(e, true), onOpts);
+
+  svg.addEventListener(
+    'click',
+    (e) => {
+      if (signal && signal.aborted) return;
+      if (suppressClick) {
+        suppressClick = false;
+        return;
+      }
+      if (e.button !== undefined && e.button !== 0) return;
+      if (tool === 'select') {
+        if (panDrag || moveDrag || vertexDrag) return;
+        const group = markGroup(e.target);
+        if (!group) {
+          if (selectedId !== 0) {
+            try {
+              send({ op: 'select', id: 0 });
+            } catch (ignore) {
+              // Host owns delivery.
+            }
+          }
+          return;
+        }
+        // Mark picks are sent on pointerup (click vs drag); nothing to do.
+        return;
+      }
+      if (tool === 'pan' || inList(NEUTRAL_TOOLS, tool)) return;
+      if (inList(FREE_TOOLS, tool)) return; // strokes complete on pointerup
+      if (inkStroke || moveDrag || vertexDrag || panDrag) return;
+      if (inList(SINGLE_TOOLS, tool)) {
+        const single = cleanPoints([snapPoint(clientToSheet(e.clientX, e.clientY))], W, H);
+        draft = [];
+        cursor = null;
+        clearPreview();
+        try {
+          send({ op: 'complete', points: single });
+        } catch (ignore) {
+          // Host owns delivery.
+        }
+        refreshHint(0);
+        return;
+      }
+      const raw = clientToSheet(e.clientX, e.clientY);
+      const snapped = snapPoint(raw);
+      const from = draft[draft.length - 1];
+      const p = cleanPoints([constrainAngle(snapped, from, e.shiftKey)], W, H)[0];
+      // Drop consecutive duplicates (second half of a double-click adds one).
+      const last = draft[draft.length - 1];
+      if (last && dist(last, p) < 0.01) return;
+      draft.push(p);
+      if ((inList(TWO_TOOLS, tool) && draft.length >= 2) || (tool === 'arc' && draft.length === 3)) {
+        const points = cleanPoints(draft, W, H);
+        draft = [];
+        cursor = null;
+        clearPreview();
+        try {
+          send({ op: 'complete', points });
+        } catch (ignore) {
+          // Host owns delivery.
+        }
+        refreshHint(0);
+        return;
+      }
+      renderPreview(draft, cursor);
+      refreshHint(draft.length);
+    },
+    onOpts,
+  );
+
+  svg.addEventListener(
+    'dblclick',
+    (e) => {
+      if (signal && signal.aborted) return;
+      if (tool === 'select' || tool === 'pan' || inList(NEUTRAL_TOOLS, tool)) return;
+      if (inList(FREE_TOOLS, tool) || inList(SINGLE_TOOLS, tool)) return;
+      if (draft.length === 0) return;
+      e.preventDefault();
+      suppressClick = true;
+      // The double-click lands two points; drop the echo before closing.
+      if (draft.length >= 2) {
+        const a = draft[draft.length - 1];
+        const b = draft[draft.length - 2];
+        if (dist(a, b) * camera.k < 12) draft.pop();
+      }
+      finishDraft();
+    },
+    onOpts,
+  );
+
+  // Middle-click autoscroll suppression.
+  svg.addEventListener(
+    'auxclick',
+    (e) => {
+      if (e.button === 1) e.preventDefault();
+    },
+    onOpts,
+  );
+
+  // ---- public API ----
+  ensureInitialView();
+  refreshHint(0);
+  updateBase();
+  updateCompare();
+
+  return {
+    zoom(factor) {
+      if (signal && signal.aborted) return camera.k;
+      if (!Number.isFinite(factor) || factor <= 0) return camera.k;
+      const size = stageSize();
+      return zoomAt(factor, size.w / 2, size.h / 2);
+    },
+    fit() {
+      if (signal && signal.aborted) return false;
+      return fitView();
+    },
+    focus(x, y) {
+      if (signal && signal.aborted) return false;
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+      const size = stageSize();
+      if (!(size.w > 0 && size.h > 0)) return false;
+      const p = { x: clamp(x, 0, W), y: clamp(y, 0, H) };
+      const a = angleOf();
+      const cos = Math.cos(a);
+      const sin = Math.sin(a);
+      const mx = (p.x - cx) * cos - (p.y - cy) * sin + cx;
+      const my = (p.x - cx) * sin + (p.y - cy) * cos + cy;
+      camera.x = size.w / 2 - camera.k * mx;
+      camera.y = size.h / 2 - camera.k * my;
+      apply();
+      return true;
+    },
+    finish() {
+      if (signal && signal.aborted) return false;
+      return finishDraft();
+    },
+    cancel() {
+      if (signal && signal.aborted) return true;
+      if (inkStroke || draft.length > 0) {
+        inkStroke = null;
+        draft = [];
+        cursor = null;
+        clearPreview();
+        refreshHint(0);
+        return true;
+      }
+      return false;
+    },
+    back() {
+      if (signal && signal.aborted) return true;
+      if (draft.length > 0) {
+        draft.pop();
+        renderPreview(draft, cursor);
+        refreshHint(draft.length);
+        return true;
+      }
+      return false;
+    },
+    compare(mode) {
+      if (mode !== 'base' && mode !== 'both' && mode !== 'revision') {
+        return camera.mode;
+      }
+      camera.mode = mode;
+      if (!(signal && signal.aborted)) updateCompare();
+      return camera.mode;
+    },
+  };
+}

@@ -1,0 +1,10 @@
+target/
+dist/
+node_modules/
+.blood/
+.env*
+*.db*
+*.sqlite*
+.DS_Store
+*.plumb
+!package-lock.json

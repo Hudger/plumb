@@ -1,0 +1,405 @@
+namespace plan
+
+// Reusable typical groups: place a selection from one source sheet onto a
+// destination sheet, preserving real-world dimensions across sheet scales.
+// Attachments follow their host automatically; ids and parent links are remapped.
+
+priv const AS_MAX_SELECTED: u64 = 100
+priv const AS_MAX_MARKS: u64 = 1000
+priv const AS_MAX_POINTS: u64 = 4096
+priv const AS_MAX_TOTAL_POINTS: u64 = 100000
+
+priv fn as_find_mark(p: Project, id: u64) -> Option<u64> {
+    let i: u64 = 0
+    while i < p.marks.len() {
+        if p.marks[i].id == id {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn as_find_page(p: Project, id: u64) -> Option<u64> {
+    if id == 0 {
+        return .None
+    }
+    let i: u64 = 0
+    while i < p.sheets.len() {
+        if p.sheets[i].id == id {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn as_pt_fits(pt: Point, width: f64, height: f64) -> bool {
+    pt.x.is_finite() && pt.y.is_finite() && pt.x >= 0.0 && pt.y >= 0.0 && pt.x <= width && pt.y <= height
+}
+
+priv fn as_pts_fit(points: Vec<Point>, width: f64, height: f64) -> bool {
+    for pt in points {
+        if !as_pt_fits(pt, width, height) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn as_holes_fit(holes: Vec<Vec<Point>>, width: f64, height: f64) -> bool {
+    for hole in holes {
+        if !as_pts_fit(hole, width, height) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn as_shape_problem(kind: str, points: Vec<Point>, holes: Vec<Vec<Point>>, id: u64) -> str {
+    let n = points.len()
+    if n > AS_MAX_POINTS {
+        return "Mark ${id} has too many points."
+    }
+    for pt in points {
+        if !pt.x.is_finite() || !pt.y.is_finite() {
+            return "Mark ${id} has an invalid point."
+        }
+    }
+    if kind == "area" {
+        if n < 3 || !valid_polygon(points) {
+            return "Mark ${id} is not a valid area."
+        }
+    } else if kind == "line" {
+        if n < 2 {
+            return "Mark ${id} needs at least two points."
+        }
+        for i in 1..n {
+            if distance(points[i - 1], points[i]) < 0.000001 {
+                return "Mark ${id} has repeated points."
+            }
+        }
+    } else if kind == "count" || kind == "attachment" {
+        if n != 1 {
+            return "Mark ${id} needs exactly one point."
+        }
+    } else {
+        return "Marks of kind ${kind} are not supported in an assembly."
+    }
+    if kind != "area" && holes.len() > 0 {
+        return "Only area marks may have openings in an assembly."
+    }
+    if kind == "area" && holes.len() > 0 {
+        for hole in holes {
+            if hole.len() > AS_MAX_POINTS {
+                return "Mark ${id} has too many opening points."
+            }
+            for pt in hole {
+                if !pt.x.is_finite() || !pt.y.is_finite() {
+                    return "Mark ${id} has an invalid opening point."
+                }
+            }
+        }
+        let problem = edit_check_holes(points, holes)
+        if !problem.is_empty() {
+            return "Mark ${id}: ${problem}"
+        }
+    }
+    ""
+}
+
+priv fn as_check_mark(p: Project, m: Mark, included: Map<u64, u64>, page_width: f64, page_height: f64) -> str {
+    let supported = m.kind == "area" || m.kind == "line" || m.kind == "count" || m.kind == "attachment"
+    if !supported {
+        if m.kind == "zone" {
+            return "Zones cannot be placed in an assembly."
+        }
+        return "Marks of kind ${m.kind} are not supported in an assembly."
+    }
+    let shape_err = as_shape_problem(m.kind, m.points, m.holes, m.id)
+    if !shape_err.is_empty() {
+        return shape_err
+    }
+    if !as_pts_fit(m.points, page_width, page_height) || !as_holes_fit(m.holes, page_width, page_height) {
+        return "Mark ${m.id} is outside its source sheet."
+    }
+    let found = false
+    for c in p.conditions {
+        if c.id != m.condition {
+            continue
+        }
+        found = true
+        if c.locked {
+            return "Condition ${c.id} is locked."
+        }
+        if c.kind != m.kind {
+            return "Condition ${c.id} does not match mark ${m.id}."
+        }
+    }
+    if !found {
+        return "Condition not found for mark ${m.id}."
+    }
+    if m.kind == "attachment" || m.parent != 0 {
+        if m.kind != "attachment" {
+            return "Only openings may have a host mark."
+        }
+        if m.parent == 0 || m.parent == m.id {
+            return "Opening ${m.id} is missing its host."
+        }
+        if !included.contains(m.parent) {
+            return "Opening ${m.id} is missing its host in the selection."
+        }
+        let .Some(hi) = as_find_mark(p, m.parent) else {
+            return "Opening ${m.id} is missing its host."
+        }
+        let host = p.marks[hi]
+        if host.sheet != m.sheet || host.bid != m.bid {
+            return "Opening ${m.id} has a host on another sheet or scope."
+        }
+        if host.kind != "line" && host.kind != "area" {
+            return "Opening ${m.id} needs a line or area host."
+        }
+    }
+    ""
+}
+
+priv fn as_scale_points(points: Vec<Point>, min_x: f64, min_y: f64, anchor: Point, ratio: f64) -> Vec<Point> {
+    let out: Vec<Point> = []
+    let i: u64 = 0
+    while i < points.len() {
+        let pt = points[i]
+        out.push(Point {
+            x: anchor.x + (pt.x - min_x) * ratio,
+            y: anchor.y + (pt.y - min_y) * ratio,
+        })
+        i += 1
+    }
+    out
+}
+
+priv fn as_scale_holes(holes: Vec<Vec<Point>>, min_x: f64, min_y: f64, anchor: Point, ratio: f64) -> Vec<Vec<Point>> {
+    let out: Vec<Vec<Point>> = []
+    let i: u64 = 0
+    while i < holes.len() {
+        out.push(as_scale_points(holes[i], min_x, min_y, anchor, ratio))
+        i += 1
+    }
+    out
+}
+
+/// Place selected marks and their attached children on another sheet as a
+/// reusable typical group. Returns an empty string on success. On rejection
+/// the project is left unchanged.
+pub fn place_assembly(mut p: Project, a: Action) -> str {
+    if p.locked {
+        return "This project is locked."
+    }
+    if a.ids.len() == 0 {
+        return "Select at least one mark."
+    }
+    if a.ids.len() > AS_MAX_SELECTED {
+        return "Select at most ${AS_MAX_SELECTED} marks for an assembly."
+    }
+    let nodes: Vec<u64> = []
+    let node_pos: Vec<u64> = []
+    let node_index: Map<u64, u64> = Map.new()
+    let source_id: u64 = 0
+    let r: u64 = 0
+    while r < a.ids.len() {
+        let id = a.ids[r]
+        if node_index.contains(id) {
+            return "Mark ${id} is selected more than once."
+        }
+        let .Some(mi) = as_find_mark(p, id) else {
+            return "Mark ${id} not found."
+        }
+        let sheet_id = p.marks[mi].sheet
+        if r == 0 {
+            source_id = sheet_id
+        } else if sheet_id != source_id {
+            return "Select marks from one sheet."
+        }
+        node_index.insert(id, mi)
+        nodes.push(id)
+        node_pos.push(mi)
+        r += 1
+    }
+    let .Some(source_index) = as_find_page(p, source_id) else {
+        return "Source sheet not found."
+    }
+    let source_scale = p.sheets[source_index].scale
+    let source_w = p.sheets[source_index].width
+    let source_h = p.sheets[source_index].height
+    if !source_scale.is_finite() || source_scale <= 0.0 || source_scale > 100.0 {
+        return "Source sheet is not scaled."
+    }
+    if !source_w.is_finite() || !source_h.is_finite() || source_w < 1.0 || source_h < 1.0 || source_w > 50000.0 || source_h > 50000.0 {
+        return "Source sheet is invalid."
+    }
+    let .Some(dest_index) = as_find_page(p, a.sheet) else {
+        return "Destination sheet not found."
+    }
+    let dest_id = p.sheets[dest_index].id
+    let dest_scale = p.sheets[dest_index].scale
+    let dest_w = p.sheets[dest_index].width
+    let dest_h = p.sheets[dest_index].height
+    if !dest_scale.is_finite() || dest_scale <= 0.0 || dest_scale > 100.0 {
+        return "Destination sheet is not scaled."
+    }
+    if !dest_w.is_finite() || !dest_h.is_finite() || dest_w < 1.0 || dest_h < 1.0 || dest_w > 50000.0 || dest_h > 50000.0 {
+        return "Destination sheet is invalid."
+    }
+
+    let cursor: u64 = 0
+    while cursor < nodes.len() {
+        let host = nodes[cursor]
+        let i: u64 = 0
+        while i < p.marks.len() {
+            let child_id = p.marks[i].id
+            if p.marks[i].parent == host && !node_index.contains(child_id) {
+                node_index.insert(child_id, i)
+                nodes.push(child_id)
+                node_pos.push(i)
+                if nodes.len() > AS_MAX_MARKS {
+                    return "Assembly contains too many marks."
+                }
+            }
+            i += 1
+        }
+        cursor += 1
+    }
+    let count = nodes.len()
+    if p.next == 0 || p.next >= 999999999 {
+        return "Unsupported project format."
+    }
+    if p.marks.len() + count > 50000 {
+        return "Project exceeds the document limit."
+    }
+    if count >= 999999999 - p.next {
+        return "Project exceeds the document limit."
+    }
+    let mapping: Map<u64, u64> = Map.new()
+    let k: u64 = 0
+    while k < count {
+        mapping.insert(nodes[k], p.next + k)
+        k += 1
+    }
+
+    let min_x: f64 = 0.0
+    let min_y: f64 = 0.0
+    let has_bbox = false
+    let total_points: u64 = 0
+    let v: u64 = 0
+    while v < count {
+        let mi = node_pos[v]
+        let m = p.marks[mi]
+        if m.sheet != source_id {
+            return "Select marks from one sheet."
+        }
+        let problem = as_check_mark(p, m, mapping, source_w, source_h)
+        if !problem.is_empty() {
+            return problem
+        }
+        for pt in m.points {
+            if total_points >= AS_MAX_TOTAL_POINTS {
+                return "Assembly has too many points."
+            }
+            total_points += 1
+            if !has_bbox {
+                min_x = pt.x
+                min_y = pt.y
+                has_bbox = true
+            } else {
+                if pt.x < min_x {
+                    min_x = pt.x
+                }
+                if pt.y < min_y {
+                    min_y = pt.y
+                }
+            }
+        }
+        for hole in m.holes {
+            for pt in hole {
+                if total_points >= AS_MAX_TOTAL_POINTS {
+                    return "Assembly has too many points."
+                }
+                total_points += 1
+                if !has_bbox {
+                    min_x = pt.x
+                    min_y = pt.y
+                    has_bbox = true
+                } else {
+                    if pt.x < min_x {
+                        min_x = pt.x
+                    }
+                    if pt.y < min_y {
+                        min_y = pt.y
+                    }
+                }
+            }
+        }
+        v += 1
+    }
+    if !has_bbox {
+        return "Selection has no geometry."
+    }
+    let ratio = source_scale / dest_scale
+    if !ratio.is_finite() || ratio <= 0.0 {
+        return "Assembly cannot be scaled to the destination sheet."
+    }
+    if a.points.len() == 0 {
+        return "Choose a placement point."
+    }
+    let anchor = a.points[0]
+    if !anchor.x.is_finite() || !anchor.y.is_finite() {
+        return "Choose a placement point."
+    }
+
+    let t: u64 = 0
+    while t < count {
+        let mi = node_pos[t]
+        let m = p.marks[mi]
+        let new_points = as_scale_points(m.points, min_x, min_y, anchor, ratio)
+        let new_holes = as_scale_holes(m.holes, min_x, min_y, anchor, ratio)
+        if !as_pts_fit(new_points, dest_w, dest_h) || !as_holes_fit(new_holes, dest_w, dest_h) {
+            return "Assembly does not fit on the destination sheet."
+        }
+        let shape_err = as_shape_problem(m.kind, new_points, new_holes, nodes[t])
+        if !shape_err.is_empty() {
+            return shape_err
+        }
+        t += 1
+    }
+
+    let w: u64 = 0
+    while w < count {
+        let mi = node_pos[w]
+        let old_parent = p.marks[mi].parent
+        let new_parent = if old_parent != 0 {
+            mapping.lookup(old_parent) ?? 0
+        } else {
+            0
+        }
+        let new_points = as_scale_points(p.marks[mi].points, min_x, min_y, anchor, ratio)
+        let new_holes = as_scale_holes(p.marks[mi].holes, min_x, min_y, anchor, ratio)
+        let copy = Mark {
+            id: p.next + w,
+            sheet: dest_id,
+            condition: p.marks[mi].condition,
+            kind: p.marks[mi].kind.clone(),
+            points: new_points,
+            holes: new_holes,
+            parent: new_parent,
+            area: p.marks[mi].area.clone(),
+            text: p.marks[mi].text.clone(),
+            repeat: p.marks[mi].repeat,
+            deduct: p.marks[mi].deduct,
+            bid: p.marks[mi].bid,
+            target: p.marks[mi].target,
+        }
+        p.marks.push(move copy)
+        w += 1
+    }
+    p.next = p.next + count
+    ""
+}

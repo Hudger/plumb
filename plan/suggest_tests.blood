@@ -1,0 +1,148 @@
+namespace plan
+
+priv fn st_near(a: f64, b: f64) -> bool {
+    std.f64.abs(a - b) < 0.0000001
+}
+
+test "suggest reads architectural title block and links" {
+    let text = "SHEET NO: A101\nSHEET TITLE: GROUND FLOOR PLAN\nSCALE: 1/4\" = 1'-0\"\nSEE A501 AND S-201. A501 IS A DETAIL."
+    let s = suggest(text, 96.0, "ft")
+    assert s.name == "A101 · GROUND FLOOR PLAN"
+    assert st_near(s.scale, 4.0 / 96.0)
+    assert s.label == "1/4\" = 1'-0\""
+    assert s.links == ["A501", "S-201"].to_vec()
+    // 96 pixels equal one paper inch and four project feet.
+    assert st_near(96.0 * s.scale, 4.0)
+}
+
+test "suggest converts scale to project meters per pixel" {
+    let a = suggest("A101\nSCALE 1/4\" = 1'-0\"", 96.0, "m")
+    assert st_near(a.scale, 1.2192 / 96.0)
+    let b = suggest("A102\nSCALE 1/4 inch = 1 foot", 96.0, "ft")
+    assert st_near(b.scale, 4.0 / 96.0)
+    let c = suggest("A103\nSCALE 3/8\" = 1'-0\"", 96.0, "ft")
+    assert st_near(c.scale, (8.0 / 3.0) / 96.0)
+    let d = suggest("A104\nSCALE 1 1/2\" = 1'-0\"", 96.0, "ft")
+    assert st_near(d.scale, (1.0 / 1.5) / 96.0)
+    let e = suggest("A105\nSCALE 1/2\" = 1'-0\"", 100.0, "ft")
+    assert st_near(e.scale, 0.02)
+    let f = suggest("A106\nSCALE 1/4\" = 1'-6\"", 96.0, "ft")
+    assert st_near(f.scale, 6.0 / 96.0)
+}
+
+test "suggest reads ratio scales in feet and meters" {
+    let m = suggest("A201\nSCALE 1:100", 100.0, "m")
+    assert st_near(m.scale, 0.0254)
+    assert m.label == "1:100"
+    let ft = suggest("A201\nSCALE 1:100", 100.0, "ft")
+    assert st_near(ft.scale, 2.54 / 0.3048 / 100.0)
+    let spaced = suggest("A202\nSCALE 1 : 50", 150.0, "m")
+    assert st_near(spaced.scale, 1.27 / 150.0)
+    let two_hundred = suggest("A203\n1:200", 200.0, "m")
+    assert st_near(two_hundred.scale, 0.0254)
+}
+
+test "suggest reads engineering scales" {
+    let ft = suggest("C101\nSCALE: 1\" = 20'", 72.0, "ft")
+    assert ft.name == "C101"
+    assert st_near(ft.scale, 20.0 / 72.0)
+    assert ft.label == "1\" = 20'"
+    let m = suggest("C102\nSCALE 1 inch = 20 ft", 100.0, "m")
+    assert st_near(m.scale, 6.096 / 100.0)
+    let hyphen = suggest("C103\n1\" = 20'-0\"", 100.0, "ft")
+    assert st_near(hyphen.scale, 20.0 / 100.0)
+}
+
+test "suggest marks ambiguous conflicting invalid and not to scale as zero" {
+    let conflict = suggest("A101\nSCALE 1/4\" = 1'-0\"\nSCALE 1/8\" = 1'-0\"", 96.0, "ft")
+    assert conflict.scale == 0.0
+    assert conflict.label == ""
+    assert conflict.name == "A101"
+    let ratio_conflict = suggest("A101\n1:100\n1:50", 100.0, "m")
+    assert ratio_conflict.scale == 0.0
+    let same = suggest("A101\nSCALE 1:100\nSCALE 1 : 100", 100.0, "m")
+    assert st_near(same.scale, 0.0254)
+    let equivalent = suggest("A101\n1/4\" = 1'-0\"\n1:48", 96.0, "ft")
+    assert st_near(equivalent.scale, 4.0 / 96.0)
+    let zero_ratio = suggest("A101\nSCALE 1:0", 100.0, "m")
+    assert zero_ratio.scale == 0.0
+    let zero_feet = suggest("A101\nSCALE 1/4\" = 0'", 96.0, "ft")
+    assert zero_feet.scale == 0.0
+    let zero_inch = suggest("A101\nSCALE 0\" = 1'-0\"", 96.0, "ft")
+    assert zero_inch.scale == 0.0
+    let bad_frac = suggest("A101\nSCALE 1/0\" = 1'-0\"", 96.0, "ft")
+    assert bad_frac.scale == 0.0
+    let huge = suggest("A101\n1:1000000", 100.0, "m")
+    assert huge.scale == 0.0
+    for text in ["A101 NTS", "A101 NOT TO SCALE", "A101 N.T.S. SCALE 1/4\" = 1'-0\""] {
+        let s = suggest(text, 96.0, "ft")
+        assert s.scale == 0.0
+        assert s.label == ""
+    }
+}
+
+test "suggest requires positive finite ppi and known units" {
+    let text = "A101\nSCALE 1/4\" = 1'-0\""
+    assert suggest(text, 0.0, "ft").scale == 0.0
+    assert suggest(text, -96.0, "ft").scale == 0.0
+    assert suggest(text, 96.0, "furlong").scale == 0.0
+    assert suggest(text, 96.0, "").scale == 0.0
+    assert st_near(suggest(text, 96.0, "ft").scale, 4.0 / 96.0)
+    assert st_near(suggest(text, 96.0, "M").scale, 1.2192 / 96.0)
+    assert st_near(suggest("A101\n1:100", 100.0, "cm").scale, 2.54)
+}
+
+test "suggest returns zero when no scale is present" {
+    let s = suggest("GROUND FLOOR PLAN\nA101\nDATE 2026-01-02", 96.0, "ft")
+    assert s.name == "A101 · GROUND FLOOR PLAN"
+    assert s.scale == 0.0
+    assert s.label == ""
+    assert s.links.is_empty()
+    let empty = suggest("", 96.0, "ft")
+    assert empty.name == ""
+    assert empty.scale == 0.0
+    assert empty.label == ""
+    assert empty.links.is_empty()
+}
+
+test "suggest picks labeled sheet number and adjacent title" {
+    let a = suggest("FIRST FLOOR PLAN\nSHEET NO: A-102\nSCALE 1/8\" = 1'-0\"", 96.0, "ft")
+    assert a.name == "A-102 · FIRST FLOOR PLAN"
+    assert st_near(a.scale, 8.0 / 96.0)
+    let b = suggest("DWG NO. S-201\nROOF FRAMING PLAN\nSCALE: 1\" = 20'", 72.0, "ft")
+    assert b.name == "S-201 · ROOF FRAMING PLAN"
+    let c = suggest("A101 GROUND FLOOR PLAN\nSCALE 1/4\" = 1'-0\"", 96.0, "ft")
+    assert c.name == "A101 · GROUND FLOOR PLAN"
+    let d = suggest("SHEET A102\nELEVATIONS\n1/4\" = 1'-0\"", 96.0, "ft")
+    assert d.name == "A102 · ELEVATIONS"
+}
+
+test "suggest ignores referenced codes when picking an unlabeled sheet" {
+    let s = suggest("GROUND FLOOR PLAN\nA101\nSCALE: 1/4\" = 1'-0\"\nSEE A501 AND A-501 FOR DETAILS", 96.0, "ft")
+    assert s.name == "A101 · GROUND FLOOR PLAN"
+    assert s.links == ["A501", "A-501"].to_vec()
+    let r = suggest("SEE A501\nSITE PLAN\nC101\nSCALE 1\" = 20'", 72.0, "ft")
+    assert r.name == "C101 · SITE PLAN"
+    assert r.links == ["A501"].to_vec()
+}
+
+test "suggest handles unicode scale punctuation and decimal codes" {
+    let s = suggest("A1.01\nGROUND FLOOR PLAN\nSCALE: 1¼\" = 1'-0\"", 96.0, "ft")
+    assert s.name == "A1.01 · GROUND FLOOR PLAN"
+    assert st_near(s.scale, (1.0 / 1.25) / 96.0)
+    let t = suggest("A1.01\nGROUND FLOOR PLAN\nSCALE: 1/4” = 1’-0”", 96.0, "ft")
+    assert t.name == "A1.01 · GROUND FLOOR PLAN"
+    assert st_near(t.scale, 4.0 / 96.0)
+}
+
+test "suggestion serializes to json" {
+    let s = suggest("SHEET NO: A101\nSHEET TITLE: GROUND FLOOR PLAN\nSCALE: 1/4\" = 1'-0\"\nSEE A501", 96.0, "ft")
+    let raw = std.json.encode(s)
+    let back = std.json.decode<Suggestion>(raw) catch {
+        std.json.Bad => Suggestion { name: "", scale: -1.0, label: "", links: [] },
+    }
+    assert back.name == "A101 · GROUND FLOOR PLAN"
+    assert st_near(back.scale, 4.0 / 96.0)
+    assert back.label == "1/4\" = 1'-0\""
+    assert back.links == ["A501"].to_vec()
+}

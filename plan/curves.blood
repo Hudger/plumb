@@ -1,0 +1,152 @@
+namespace plan
+
+// Circular geometry in drawing units. Returned polygons are unclosed.
+priv const CV_SIDES: u64 = 256
+priv const CV_COLLINEAR_EPS: f64 = 1e-12
+
+priv fn cv_finite(p: Point) -> bool {
+    p.x.is_finite() && p.y.is_finite()
+}
+
+priv fn cv_same(a: Point, b: Point) -> bool {
+    a.x == b.x && a.y == b.y
+}
+
+// Center and radius are normalized relative to origin by scale.
+priv fn cv_point_at(origin: Point, scale: f64, center_x: f64, center_y: f64, radius: f64, angle: f64) -> Point {
+    let x = center_x + radius * std.f64.cos(angle)
+    let y = center_y + radius * std.f64.sin(angle)
+    Point { x: origin.x + scale * x, y: origin.y + scale * y }
+}
+
+priv fn cv_segments(sweep: f64) -> u64 {
+    if !sweep.is_finite() { return 0 }
+    let ratio = std.f64.abs(sweep) / (std.f64.TAU / CV_SIDES.to_f64())
+    if !ratio.is_finite() { return 0 }
+    let count = std.f64.ceil(ratio).to_u64()
+    if count < 1 { return 1 }
+    if count > CV_SIDES { return CV_SIDES }
+    count
+}
+
+/// Tessellate the arc from points[0] through points[1] to points[2].
+/// All three inputs are retained exactly. Invalid or collinear input returns
+/// an empty vector; output is bounded to 513 vertices.
+pub fn curved_run(points: Vec<Point>) -> Vec<Point> {
+    if points.len() != 3 { return [] }
+    let a = points[0]
+    let b = points[1]
+    let c = points[2]
+    if !cv_finite(a) || !cv_finite(b) || !cv_finite(c) { return [] }
+    if cv_same(a, b) || cv_same(b, c) || cv_same(a, c) { return [] }
+
+    let b_x = b.x - a.x
+    let b_y = b.y - a.y
+    let c_x = c.x - a.x
+    let c_y = c.y - a.y
+    let scale = std.f64.max(
+        std.f64.max(std.f64.abs(b_x), std.f64.abs(b_y)),
+        std.f64.max(std.f64.abs(c_x), std.f64.abs(c_y)),
+    )
+    if !scale.is_finite() || scale <= 0.0 { return [] }
+    let bn_x = b_x / scale
+    let bn_y = b_y / scale
+    let cn_x = c_x / scale
+    let cn_y = c_y / scale
+    let cross = bn_x * cn_y - bn_y * cn_x
+    if !cross.is_finite() || std.f64.abs(cross) <= CV_COLLINEAR_EPS { return [] }
+
+    // Solve the two perpendicular-bisector equations in normalized space.
+    let determinant = 2.0 * cross
+    let b_squared = bn_x * bn_x + bn_y * bn_y
+    let c_squared = cn_x * cn_x + cn_y * cn_y
+    let center_x = (cn_y * b_squared - bn_y * c_squared) / determinant
+    let center_y = (bn_x * c_squared - cn_x * b_squared) / determinant
+    if !center_x.is_finite() || !center_y.is_finite() { return [] }
+    let radius_n = std.f64.hypot(center_x, center_y)
+    let radius = scale * radius_n
+    if !radius_n.is_finite() || radius_n <= 0.0 || !radius.is_finite() || radius <= 0.0 { return [] }
+
+    // Angles use normalized vectors, avoiding loss from a large drawing offset.
+    let a_x = -center_x
+    let a_y = -center_y
+    let bvx = bn_x - center_x
+    let bvy = bn_y - center_y
+    let cvx = cn_x - center_x
+    let cvy = cn_y - center_y
+    let b_radius = std.f64.hypot(bvx, bvy)
+    let c_radius = std.f64.hypot(cvx, cvy)
+    if !b_radius.is_finite() || b_radius <= 0.0 || !c_radius.is_finite() || c_radius <= 0.0 { return [] }
+    let start_angle = std.f64.atan2(a_y, a_x)
+    let middle_angle = std.f64.atan2(bvy, bvx)
+    let end_angle = std.f64.atan2(cvy, cvx)
+    if !start_angle.is_finite() || !middle_angle.is_finite() || !end_angle.is_finite() { return [] }
+
+    // Triangle orientation selects the arc containing the middle point.
+    let first_sweep: f64 = 0.0
+    let second_sweep: f64 = 0.0
+    if cross > 0.0 {
+        first_sweep = std.f64.rem_euclid(middle_angle - start_angle, std.f64.TAU)
+        second_sweep = std.f64.rem_euclid(end_angle - middle_angle, std.f64.TAU)
+    } else {
+        first_sweep = -std.f64.rem_euclid(start_angle - middle_angle, std.f64.TAU)
+        second_sweep = -std.f64.rem_euclid(middle_angle - end_angle, std.f64.TAU)
+    }
+    let sweep = first_sweep + second_sweep
+    if cross > 0.0 {
+        if first_sweep <= 0.0 || second_sweep <= 0.0 || sweep <= 0.0 || sweep >= std.f64.TAU { return [] }
+    } else {
+        if first_sweep >= 0.0 || second_sweep >= 0.0 || sweep >= 0.0 || sweep <= -std.f64.TAU { return [] }
+    }
+    let first_count = cv_segments(first_sweep)
+    let second_count = cv_segments(second_sweep)
+    if first_count == 0 || second_count == 0 { return [] }
+
+    let out: Vec<Point> = []
+    out.push(a)
+    for i in 1..first_count {
+        let t = i.to_f64() / first_count.to_f64()
+        let p = cv_point_at(a, scale, center_x, center_y, radius_n, start_angle + first_sweep * t)
+        if !cv_finite(p) { return [] }
+        out.push(p)
+    }
+    out.push(b)
+    for i in 1..second_count {
+        let t = i.to_f64() / second_count.to_f64()
+        let p = cv_point_at(a, scale, center_x, center_y, radius_n, middle_angle + second_sweep * t)
+        if !cv_finite(p) { return [] }
+        out.push(p)
+    }
+    out.push(c)
+    out
+}
+
+/// Tessellate a circle from a center and radius endpoint. The
+/// counterclockwise, unclosed polygon starts with the endpoint exactly.
+pub fn circle_area(points: Vec<Point>) -> Vec<Point> {
+    if points.len() != 2 { return [] }
+    let center = points[0]
+    let endpoint = points[1]
+    if !cv_finite(center) || !cv_finite(endpoint) || cv_same(center, endpoint) { return [] }
+    let dx = endpoint.x - center.x
+    let dy = endpoint.y - center.y
+    let scale = std.f64.max(std.f64.abs(dx), std.f64.abs(dy))
+    if !scale.is_finite() || scale <= 0.0 { return [] }
+    let radius_x = dx / scale
+    let radius_y = dy / scale
+    let radius_n = std.f64.hypot(radius_x, radius_y)
+    let radius = scale * radius_n
+    if !radius_n.is_finite() || radius_n <= 0.0 || !radius.is_finite() || radius <= 0.0 { return [] }
+    let start_angle = std.f64.atan2(radius_y, radius_x)
+    if !start_angle.is_finite() { return [] }
+
+    let out: Vec<Point> = []
+    out.push(endpoint)
+    for i in 1..CV_SIDES {
+        let angle = start_angle + std.f64.TAU * (i.to_f64() / CV_SIDES.to_f64())
+        let p = cv_point_at(center, scale, 0.0, 0.0, radius_n, angle)
+        if !cv_finite(p) { return [] }
+        out.push(p)
+    }
+    out
+}

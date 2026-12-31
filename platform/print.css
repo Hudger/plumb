@@ -1,0 +1,9 @@
+@media print{
+  @page{size:landscape;margin:10mm}
+  html,body,#root,.workspace,.drawing,#stage{display:block!important;height:auto!important;overflow:visible!important;background:white!important;color:#18161d!important}
+  :root{color-scheme:light!important;--ink:#18161d!important;--muted:#48454e!important;--surface:white!important;--bg:white!important;--soft:#f6f6f5!important;--line:#ccc!important}
+  *{print-color-adjust:exact}
+  .mast,.toolbar,.rail,.status,.inspect,#toast,#modal,#preview{display:none!important}
+  #paper{position:relative!important;transform:none!important;margin:auto;width:min(100%,calc(90vh * var(--ratio)))!important;aspect-ratio:var(--ratio);height:auto!important;box-shadow:none!important}
+  #base{position:absolute!important;display:block;object-fit:fill}
+}

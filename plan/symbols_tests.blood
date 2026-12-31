@@ -1,0 +1,196 @@
+namespace plan
+
+priv fn symt_p(x: f64, y: f64) -> Point {
+    Point { x, y }
+}
+
+priv fn symt_near(a: f64, b: f64) -> bool {
+    std.f64.abs(a - b) <= 0.000001
+}
+
+priv fn symt_count_near(points: Vec<Point>, x: f64, y: f64) -> u64 {
+    let n: u64 = 0
+    for p in points {
+        if symt_near(p.x, x) && symt_near(p.y, y) { n += 1 }
+    }
+    n
+}
+
+priv fn symt_has(points: Vec<Point>, x: f64, y: f64) -> bool {
+    symt_count_near(points, x, y) > 0
+}
+
+priv fn symt_make(w: u64, h: u64, marks: Vec<(u64,u64)>) -> Vec<str> {
+    let cells: Vec<u8> = Vec.filled(w * h, 48)
+    for m in marks {
+        cells[m.1 * w + m.0] = 49
+    }
+    let rows: Vec<str> = []
+    for y in 0..h {
+        let row = cells.slice(y * w, (y + 1) * w)
+        rows.push(std.text.from_utf8_lossy(row.view_of()))
+    }
+    rows
+}
+
+// 5x5 ring with a center dot: 13 ink pixels.
+priv fn symt_stamp(mut marks: Vec<(u64,u64)>, ox: u64, oy: u64) {
+    let pat: Vec<(u64,u64)> = [
+        (1,0),(2,0),(3,0),
+        (0,1),(4,1),
+        (0,2),(2,2),(4,2),
+        (0,3),(4,3),
+        (1,4),(2,4),(3,4),
+    ]
+    for p in pat { marks.push((ox + p.0, oy + p.1)) }
+}
+
+// Same glyph with one ink pixel lost and one paper pixel filled: minor noise.
+priv fn symt_stamp_noisy(mut marks: Vec<(u64,u64)>, ox: u64, oy: u64) {
+    let pat: Vec<(u64,u64)> = [
+        (1,0),(2,0),(3,0),
+        (0,1),(2,1),(4,1),
+        (0,2),(4,2),
+        (0,3),(4,3),
+        (1,4),(2,4),(3,4),
+    ]
+    for p in pat { marks.push((ox + p.0, oy + p.1)) }
+}
+
+// Plain 5x5 square border: similar size and weight but not the symbol.
+priv fn symt_stamp_square(mut marks: Vec<(u64,u64)>, ox: u64, oy: u64) {
+    let pat: Vec<(u64,u64)> = [
+        (0,0),(1,0),(2,0),(3,0),(4,0),
+        (0,1),(4,1),
+        (0,2),(4,2),
+        (0,3),(4,3),
+        (0,4),(1,4),(2,4),(3,4),(4,4),
+    ]
+    for p in pat { marks.push((ox + p.0, oy + p.1)) }
+}
+
+test "symbols finds repeated glyphs including template and suppresses decoys" {
+    let marks: Vec<(u64,u64)> = []
+    symt_stamp(mut marks, 2, 2)
+    symt_stamp(mut marks, 12, 2)
+    symt_stamp(mut marks, 17, 2)
+    symt_stamp(mut marks, 24, 12)
+    symt_stamp_noisy(mut marks, 2, 14)
+    symt_stamp_square(mut marks, 12, 14)
+    let rows = symt_make(40, 26, marks)
+
+    let found = find_symbols(rows, symt_p(2.0, 2.0), symt_p(7.0, 7.0))
+    assert found.len() == 5
+    assert symt_has(found, 4.5, 4.5)
+    assert symt_has(found, 14.5, 4.5)
+    assert symt_has(found, 19.5, 4.5)
+    assert symt_has(found, 26.5, 14.5)
+    assert symt_has(found, 4.5, 16.5)
+    assert !symt_has(found, 14.5, 16.5)
+    assert symt_count_near(found, 4.5, 4.5) == 1
+
+    // Reversed corners describe the same half-open template rectangle.
+    let reversed = find_symbols(rows, symt_p(7.0, 7.0), symt_p(2.0, 2.0))
+    assert reversed.len() == 5
+    assert symt_has(reversed, 4.5, 4.5)
+    assert symt_has(reversed, 26.5, 14.5)
+}
+
+test "symbols trims blank selection margin without moving match centers" {
+    let marks: Vec<(u64,u64)> = []
+    symt_stamp(mut marks, 2, 2)
+    symt_stamp(mut marks, 12, 2)
+    let rows = symt_make(24, 10, marks)
+
+    let found = find_symbols(rows, symt_p(1.0, 1.0), symt_p(8.0, 8.0))
+    assert found.len() == 2
+    assert symt_has(found, 4.5, 4.5)
+    assert symt_has(found, 14.5, 4.5)
+}
+
+test "symbols rejects invalid bitmap shapes and non-binary content" {
+    let empty: Vec<str> = []
+    assert find_symbols(empty, symt_p(0.0, 0.0), symt_p(1.0, 1.0)).len() == 0
+    assert find_symbols([""], symt_p(0.0, 0.0), symt_p(1.0, 1.0)).len() == 0
+    let ragged: Vec<str> = ["010", "10"]
+    assert find_symbols(ragged, symt_p(0.0, 0.0), symt_p(2.0, 2.0)).len() == 0
+    let bad_char: Vec<str> = ["010", "1x1", "010"]
+    assert find_symbols(bad_char, symt_p(0.0, 0.0), symt_p(3.0, 3.0)).len() == 0
+    let wide = symt_make(1801, 3, [])
+    assert find_symbols(wide, symt_p(0.0, 0.0), symt_p(2.0, 2.0)).len() == 0
+    let tall = symt_make(1, 1801, [])
+    assert find_symbols(tall, symt_p(0.0, 0.0), symt_p(1.0, 1.0)).len() == 0
+}
+
+test "symbols rejects invalid template coordinates" {
+    let marks: Vec<(u64,u64)> = []
+    symt_stamp(mut marks, 2, 2)
+    let rows = symt_make(12, 12, marks)
+
+    assert find_symbols(rows, symt_p(0.0, 0.0), symt_p(0.0, 0.0)).len() == 0
+    assert find_symbols(rows, symt_p(5.0, 5.0), symt_p(5.0, 9.0)).len() == 0
+    assert find_symbols(rows, symt_p(-1.0, 0.0), symt_p(7.0, 7.0)).len() == 0
+    assert find_symbols(rows, symt_p(0.0, 0.0), symt_p(13.0, 7.0)).len() == 0
+    assert find_symbols(rows, symt_p(2.0, 2.0), symt_p(7.0, 13.0)).len() == 0
+    assert find_symbols(rows, symt_p(std.f64.NAN, 2.0), symt_p(7.0, 7.0)).len() == 0
+    assert find_symbols(rows, symt_p(2.0, 2.0), symt_p(std.f64.INFINITY, 7.0)).len() == 0
+}
+
+test "symbols rejects empty and uninformative templates" {
+    let marks: Vec<(u64,u64)> = []
+    // 4x4 solid block.
+    for y in 0..4 {
+        for x in 0..4 {
+            marks.push((2 + x, 2 + y))
+        }
+    }
+    // Single-row line.
+    for x in 0..4 {
+        marks.push((10 + x, 2))
+    }
+    // One sparse ink pixel.
+    marks.push((16, 2))
+    // 2x2 block.
+    marks.push((2, 12))
+    marks.push((3, 12))
+    marks.push((2, 13))
+    marks.push((3, 13))
+    let rows = symt_make(22, 18, marks)
+
+    // All-paper selection.
+    assert find_symbols(rows, symt_p(9.0, 9.0), symt_p(14.0, 14.0)).len() == 0
+    // All-ink selection.
+    assert find_symbols(rows, symt_p(2.0, 2.0), symt_p(6.0, 6.0)).len() == 0
+    // Single-row ink selection.
+    assert find_symbols(rows, symt_p(10.0, 2.0), symt_p(14.0, 3.0)).len() == 0
+    // Too little ink.
+    assert find_symbols(rows, symt_p(15.0, 1.0), symt_p(20.0, 6.0)).len() == 0
+    // Too small bounding box.
+    assert find_symbols(rows, symt_p(2.0, 12.0), symt_p(4.0, 14.0)).len() == 0
+}
+
+test "symbols caps repeated results deterministically" {
+    let marks: Vec<(u64,u64)> = []
+    for gy in 0..25 {
+        for gx in 0..25 {
+            symt_stamp(mut marks, 5 + gx * 10, 5 + gy * 10)
+        }
+    }
+    let rows = symt_make(255, 255, marks)
+    let found = find_symbols(rows, symt_p(5.0, 5.0), symt_p(10.0, 10.0))
+    assert found.len() == 500
+    assert symt_has(found, 7.5, 7.5)
+}
+
+test "symbols handles full 1800x1800 bitmap" {
+    let marks: Vec<(u64,u64)> = []
+    symt_stamp(mut marks, 50, 50)
+    symt_stamp(mut marks, 900, 900)
+    symt_stamp(mut marks, 1740, 1740)
+    let rows = symt_make(1800, 1800, marks)
+    let found = find_symbols(rows, symt_p(50.0, 50.0), symt_p(55.0, 55.0))
+    assert found.len() == 3
+    assert symt_has(found, 52.5, 52.5)
+    assert symt_has(found, 902.5, 902.5)
+    assert symt_has(found, 1742.5, 1742.5)
+}

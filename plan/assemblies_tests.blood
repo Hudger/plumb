@@ -1,0 +1,442 @@
+namespace plan
+
+priv fn at_p(x: f64, y: f64) -> Point {
+    Point { x, y }
+}
+
+priv fn at_close(a: f64, b: f64) -> bool {
+    std.f64.abs(a - b) <= 0.000001
+}
+
+priv fn at_find(p: Project, id: u64) -> u64 {
+    let i: u64 = 0
+    while i < p.marks.len() {
+        if p.marks[i].id == id {
+            return i
+        }
+        i += 1
+    }
+    99999
+}
+
+priv fn at_action(ids: Vec<u64>, sheet: u64, x: f64, y: f64) -> Action {
+    Action {
+        op: "place-assembly",
+        sheet: sheet,
+        ids: ids.clone(),
+        points: [Point { x: x, y: y }],
+    }
+}
+
+priv fn at_base() -> Project {
+    let sheets: Vec<Sheet> = [
+        Sheet { id: 1, name: "A1", asset: "a1.pdf", width: 200.0, height: 200.0, scale: 0.5 },
+        Sheet { id: 2, name: "A2", asset: "a2.pdf", width: 300.0, height: 300.0, scale: 0.25 },
+        Sheet { id: 3, name: "A3", asset: "a3.pdf", width: 200.0, height: 200.0, scale: 0.0 },
+    ]
+    let conditions: Vec<Condition> = [
+        Condition { id: 10, name: "Floor", kind: "area", color: "#112233" },
+        Condition { id: 11, name: "Wall", kind: "line", color: "#445566" },
+        Condition { id: 12, name: "Door", kind: "count", color: "#778899" },
+        Condition { id: 13, name: "Window", kind: "attachment", color: "#aabbcc" },
+        Condition { id: 14, name: "Locked floor", kind: "area", color: "#ddeeff", locked: true },
+    ]
+    let marks: Vec<Mark> = [
+        Mark {
+            id: 20,
+            sheet: 1,
+            condition: 10,
+            kind: "area",
+            points: [at_p(10.0, 10.0), at_p(40.0, 10.0), at_p(40.0, 30.0), at_p(10.0, 30.0)],
+            holes: [[at_p(15.0, 15.0), at_p(25.0, 15.0), at_p(25.0, 25.0), at_p(15.0, 25.0)]],
+        },
+        Mark {
+            id: 21,
+            sheet: 1,
+            condition: 11,
+            kind: "line",
+            points: [at_p(50.0, 20.0), at_p(70.0, 20.0), at_p(70.0, 40.0)],
+        },
+        Mark {
+            id: 22,
+            sheet: 1,
+            condition: 12,
+            kind: "count",
+            points: [at_p(60.0, 10.0)],
+        },
+        Mark {
+            id: 23,
+            sheet: 1,
+            condition: 13,
+            kind: "attachment",
+            parent: 20,
+            points: [at_p(12.0, 12.0)],
+        },
+        Mark {
+            id: 24,
+            sheet: 1,
+            condition: 13,
+            kind: "attachment",
+            parent: 21,
+            points: [at_p(60.0, 20.0)],
+        },
+        Mark {
+            id: 25,
+            sheet: 2,
+            condition: 12,
+            kind: "count",
+            points: [at_p(10.0, 10.0)],
+        },
+        Mark {
+            id: 26,
+            sheet: 1,
+            condition: 14,
+            kind: "area",
+            points: [at_p(100.0, 100.0), at_p(120.0, 100.0), at_p(120.0, 120.0), at_p(100.0, 120.0)],
+        },
+        Mark {
+            id: 27,
+            sheet: 1,
+            condition: 0,
+            kind: "note",
+            points: [at_p(5.0, 5.0)],
+        },
+        Mark {
+            id: 28,
+            sheet: 1,
+            condition: 0,
+            kind: "zone",
+            text: "Phase 1",
+            points: [at_p(150.0, 150.0), at_p(170.0, 150.0), at_p(170.0, 170.0), at_p(150.0, 170.0)],
+        },
+        Mark {
+            id: 29,
+            sheet: 1,
+            condition: 11,
+            kind: "line",
+            points: [at_p(90.0, 90.0), at_p(100.0, 90.0)],
+        },
+        Mark {
+            id: 30,
+            sheet: 1,
+            condition: 13,
+            kind: "attachment",
+            parent: 29,
+            points: [at_p(95.0, 90.0)],
+        },
+        Mark {
+            id: 31,
+            sheet: 3,
+            condition: 12,
+            kind: "count",
+            points: [at_p(20.0, 20.0)],
+        },
+    ]
+    Project { next: 100, sheets: sheets, conditions: conditions, marks: marks }
+}
+
+test "place assembly copies a group across sheets, scales holes and preserves quantities" {
+    let p = at_base()
+    assert validate(p) == ""
+    let before_area = measure(p, p.marks[at_find(p, 20)])
+    let before_count = measure(p, p.marks[at_find(p, 22)])
+    let before_opening = measure(p, p.marks[at_find(p, 23)])
+    let a = at_action([20, 22], 2, 50.0, 40.0)
+    assert place_assembly(mut p, a) == ""
+    assert validate(p) == ""
+    assert p.marks.len() == 15
+    assert p.next == 103
+    let src_area = at_find(p, 20)
+    assert p.marks[src_area].sheet == 1
+    assert at_close(p.marks[src_area].points[0].x, 10.0)
+    let area_i = at_find(p, 100)
+    assert area_i != 99999
+    assert p.marks[area_i].sheet == 2
+    assert p.marks[area_i].condition == 10
+    assert p.marks[area_i].kind == "area"
+    assert p.marks[area_i].points.len() == 4
+    assert at_close(p.marks[area_i].points[0].x, 50.0)
+    assert at_close(p.marks[area_i].points[0].y, 40.0)
+    assert at_close(p.marks[area_i].points[2].x, 110.0)
+    assert at_close(p.marks[area_i].points[2].y, 80.0)
+    assert p.marks[area_i].holes.len() == 1
+    assert at_close(p.marks[area_i].holes[0][0].x, 60.0)
+    assert at_close(p.marks[area_i].holes[0][0].y, 50.0)
+    assert at_close(p.marks[area_i].holes[0][2].x, 80.0)
+    assert at_close(p.marks[area_i].holes[0][2].y, 70.0)
+    let count_i = at_find(p, 101)
+    assert count_i != 99999
+    assert p.marks[count_i].sheet == 2
+    assert at_close(p.marks[count_i].points[0].x, 150.0)
+    assert at_close(p.marks[count_i].points[0].y, 40.0)
+    let opening_i = at_find(p, 102)
+    assert opening_i != 99999
+    assert p.marks[opening_i].sheet == 2
+    assert p.marks[opening_i].kind == "attachment"
+    assert p.marks[opening_i].parent == 100
+    assert at_close(p.marks[opening_i].points[0].x, 54.0)
+    assert at_close(p.marks[opening_i].points[0].y, 44.0)
+    let after_area = measure(p, p.marks[area_i])
+    let after_count = measure(p, p.marks[count_i])
+    let after_opening = measure(p, p.marks[opening_i])
+    assert at_close(after_area.qty, before_area.qty)
+    assert at_close(after_count.qty, before_count.qty)
+    assert at_close(after_opening.qty, before_opening.qty)
+}
+
+test "place assembly includes attached children once and remaps parents" {
+    let p = at_base()
+    let a = at_action([20, 23], 2, 50.0, 40.0)
+    assert place_assembly(mut p, a) == ""
+    assert validate(p) == ""
+    assert p.marks.len() == 14
+    assert p.next == 102
+    let child = at_find(p, 101)
+    assert child != 99999
+    assert p.marks[child].kind == "attachment"
+    assert p.marks[child].parent == 100
+    assert at_find(p, 102) == 99999
+
+    let p2 = at_base()
+    let b = at_action([23, 20], 2, 50.0, 40.0)
+    assert place_assembly(mut p2, b) == ""
+    assert validate(p2) == ""
+    assert p2.marks.len() == 14
+    assert p2.next == 102
+    let c2 = at_find(p2, 100)
+    assert p2.marks[c2].kind == "attachment"
+    assert p2.marks[c2].parent == 101
+    assert p2.marks[at_find(p2, 101)].kind == "area"
+
+    let p3 = at_base()
+    let c = at_action([21], 2, 20.0, 30.0)
+    assert place_assembly(mut p3, c) == ""
+    assert validate(p3) == ""
+    assert p3.marks.len() == 14
+    assert p3.next == 102
+    let kid = at_find(p3, 101)
+    assert kid != 99999
+    assert p3.marks[kid].kind == "attachment"
+    assert p3.marks[kid].parent == 100
+    let edge = at_find(p3, 100)
+    assert p3.marks[edge].kind == "line"
+}
+
+test "place assembly anchors the bounding box top left and fits the sheet edge" {
+    let p = at_base()
+    let a = at_action([21, 22], 2, 20.0, 30.0)
+    assert place_assembly(mut p, a) == ""
+    assert validate(p) == ""
+    let line_i = at_find(p, 100)
+    let count_i = at_find(p, 101)
+    assert line_i != 99999 && count_i != 99999
+    assert at_close(p.marks[line_i].points[0].x, 20.0)
+    assert at_close(p.marks[line_i].points[0].y, 50.0)
+    assert at_close(p.marks[line_i].points[1].x, 60.0)
+    assert at_close(p.marks[line_i].points[1].y, 50.0)
+    assert at_close(p.marks[count_i].points[0].x, 40.0)
+    assert at_close(p.marks[count_i].points[0].y, 30.0)
+
+    let edge = at_base()
+    assert place_assembly(mut edge, at_action([20], 2, 240.0, 260.0)) == ""
+    assert validate(edge) == ""
+    let e_area = at_find(edge, 100)
+    assert at_close(edge.marks[e_area].points[2].x, 300.0)
+    assert at_close(edge.marks[e_area].points[2].y, 300.0)
+    let original = std.json.encode(edge)
+    let over_action = at_action([20], 2, 250.0, 280.0)
+    let err = place_assembly(mut edge, over_action)
+    assert err.contains("fit")
+    assert std.json.encode(edge) == original
+    let neg_action = at_action([20], 2, -1.0, 10.0)
+    let err2 = place_assembly(mut edge, neg_action)
+    assert err2.contains("fit")
+    assert std.json.encode(edge) == original
+}
+
+test "place assembly rejects unscaled sheets, missing destinations and bad anchors" {
+    let p = at_base()
+    let original = std.json.encode(p)
+    let src_unscaled = at_action([31], 2, 10.0, 10.0)
+    let e1 = place_assembly(mut p, src_unscaled)
+    assert e1.contains("Source sheet")
+    assert std.json.encode(p) == original
+    let dst_unscaled = at_action([20], 3, 10.0, 10.0)
+    let e2 = place_assembly(mut p, dst_unscaled)
+    assert e2.contains("Destination sheet")
+    assert std.json.encode(p) == original
+    let missing = at_action([20], 999, 10.0, 10.0)
+    let e3 = place_assembly(mut p, missing)
+    assert e3.contains("not found")
+    assert std.json.encode(p) == original
+    let zero = at_action([20], 0, 10.0, 10.0)
+    let e4 = place_assembly(mut p, zero)
+    assert e4.contains("not found")
+    assert std.json.encode(p) == original
+    let no_anchor = Action { op: "place-assembly", sheet: 2, ids: [20] }
+    let e5 = place_assembly(mut p, no_anchor)
+    assert e5.contains("placement point")
+    assert std.json.encode(p) == original
+    let nan_anchor = at_action([20], 2, std.f64.NAN, 10.0)
+    let e6 = place_assembly(mut p, nan_anchor)
+    assert e6.contains("placement point")
+    assert std.json.encode(p) == original
+}
+
+test "place assembly rejects locked projects and conditions" {
+    let p = at_base()
+    p.locked = true
+    let original = std.json.encode(p)
+    let a = at_action([20], 2, 10.0, 10.0)
+    let e = place_assembly(mut p, a)
+    assert e.contains("locked")
+    assert std.json.encode(p) == original
+
+    let q = at_base()
+    let q_original = std.json.encode(q)
+    let b = at_action([26], 2, 10.0, 10.0)
+    let e2 = place_assembly(mut q, b)
+    assert e2.contains("locked")
+    assert std.json.encode(q) == q_original
+
+    let r = at_base()
+    for c in mut r.conditions {
+        if c.id == 13 {
+            c.locked = true
+        }
+    }
+    let r_original = std.json.encode(r)
+    let d = at_action([20], 2, 10.0, 10.0)
+    let e3 = place_assembly(mut r, d)
+    assert e3.contains("locked")
+    assert std.json.encode(r) == r_original
+}
+
+test "place assembly rejects zones, unsupported kinds and invalid geometry" {
+    let p = at_base()
+    let original = std.json.encode(p)
+    let zone = at_action([28], 2, 10.0, 10.0)
+    let e = place_assembly(mut p, zone)
+    assert e.contains("Zones")
+    assert std.json.encode(p) == original
+    let note = at_action([27], 2, 10.0, 10.0)
+    let e2 = place_assembly(mut p, note)
+    assert e2.contains("supported")
+    assert std.json.encode(p) == original
+
+    let bad_hole = at_base()
+    let hi = at_find(bad_hole, 20)
+    bad_hole.marks[hi].holes.clear()
+    bad_hole.marks[hi].holes.push([at_p(60.0, 60.0), at_p(70.0, 60.0), at_p(70.0, 70.0), at_p(60.0, 70.0)])
+    let hole_original = std.json.encode(bad_hole)
+    let h = place_assembly(mut bad_hole, at_action([20], 2, 10.0, 10.0))
+    assert h.contains("hole")
+    assert std.json.encode(bad_hole) == hole_original
+
+    let wrong_kind = at_base()
+    let mi = at_find(wrong_kind, 21)
+    wrong_kind.marks[mi].condition = 10
+    let kind_original = std.json.encode(wrong_kind)
+    let wk = place_assembly(mut wrong_kind, at_action([21], 2, 10.0, 10.0))
+    assert wk.contains("Condition")
+    assert std.json.encode(wrong_kind) == kind_original
+
+    let missing_condition = at_base()
+    let ci = at_find(missing_condition, 22)
+    missing_condition.marks[ci].condition = 99
+    let mc_original = std.json.encode(missing_condition)
+    let mc = place_assembly(mut missing_condition, at_action([22], 2, 10.0, 10.0))
+    assert mc.contains("Condition")
+    assert std.json.encode(missing_condition) == mc_original
+}
+
+test "place assembly rejects invalid selections and absent parents" {
+    let p = at_base()
+    let original = std.json.encode(p)
+    let empty = at_action([], 2, 10.0, 10.0)
+    let e = place_assembly(mut p, empty)
+    assert e.contains("Select")
+    assert std.json.encode(p) == original
+    let dup = at_action([20, 20], 2, 10.0, 10.0)
+    let e2 = place_assembly(mut p, dup)
+    assert e2.contains("more than once")
+    assert std.json.encode(p) == original
+    let missing = at_action([20, 999], 2, 10.0, 10.0)
+    let e3 = place_assembly(mut p, missing)
+    assert e3.contains("not found")
+    assert std.json.encode(p) == original
+    let multi = at_action([20, 25], 2, 10.0, 10.0)
+    let e4 = place_assembly(mut p, multi)
+    assert e4.contains("one sheet")
+    assert std.json.encode(p) == original
+    let too_many: Vec<u64> = []
+    let i: u64 = 0
+    while i < 101 {
+        too_many.push(20)
+        i += 1
+    }
+    let big = at_action(too_many, 2, 10.0, 10.0)
+    let e5 = place_assembly(mut p, big)
+    assert e5.contains("at most")
+    assert std.json.encode(p) == original
+    let orphan = at_action([23], 2, 10.0, 10.0)
+    let e6 = place_assembly(mut p, orphan)
+    assert e6.contains("host")
+    assert std.json.encode(p) == original
+    let orphan2 = at_action([30], 2, 10.0, 10.0)
+    let e7 = place_assembly(mut p, orphan2)
+    assert e7.contains("host")
+    assert std.json.encode(p) == original
+
+    let bad_parent = at_base()
+    let bpi = at_find(bad_parent, 22)
+    bad_parent.marks[bpi].parent = 20
+    let bp_original = std.json.encode(bad_parent)
+    let bp = at_action([22], 2, 10.0, 10.0)
+    let e8 = place_assembly(mut bad_parent, bp)
+    assert e8.contains("host")
+    assert std.json.encode(bad_parent) == bp_original
+}
+
+test "place assembly caps expanded groups" {
+    let marks: Vec<Mark> = [
+        Mark {
+            id: 20,
+            sheet: 1,
+            condition: 10,
+            kind: "area",
+            points: [at_p(10.0, 10.0), at_p(40.0, 10.0), at_p(40.0, 30.0), at_p(10.0, 30.0)],
+        },
+    ]
+    let p = Project {
+        next: 5000,
+        sheets: [
+            Sheet { id: 1, name: "Source", asset: "source.pdf", width: 200.0, height: 200.0, scale: 0.5 },
+            Sheet { id: 2, name: "Dest", asset: "dest.pdf", width: 300.0, height: 300.0, scale: 0.25 },
+        ],
+        conditions: [
+            Condition { id: 10, name: "Floor", kind: "area", color: "#112233" },
+            Condition { id: 11, name: "Window", kind: "attachment", color: "#445566" },
+        ],
+        marks: marks,
+    }
+    let i: u64 = 0
+    while i < 1000 {
+        p.marks.push(Mark {
+            id: 100 + i,
+            sheet: 1,
+            condition: 11,
+            kind: "attachment",
+            parent: 20,
+            points: [at_p(20.0, 20.0)],
+        })
+        i += 1
+    }
+    let original_len = p.marks.len()
+    let original_next = p.next
+    let a = at_action([20], 2, 10.0, 10.0)
+    let err = place_assembly(mut p, a)
+    assert err.contains("too many")
+    assert p.marks.len() == original_len
+    assert p.next == original_next
+}

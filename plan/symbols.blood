@@ -1,0 +1,291 @@
+namespace plan
+
+// Bounded repeated-symbol candidate finder for ASCII binary plan rasters.
+// A template is the half-open pixel rectangle between origin and end. The
+// ink bounding box of that selection is matched translation-only with a
+// small tolerance for flipped pixels, then reduced to non-overlapping centers.
+
+priv const SYM_MAX_SIDE: u64 = 1800
+priv const SYM_MAX_PIXELS: u64 = 3240000
+priv const SYM_MAX_RESULTS: u64 = 500
+priv const SYM_MAX_CANDIDATES: u64 = 2048
+priv const SYM_VERIFY_BUDGET: u64 = 24000000
+priv const SYM_MIN_SIDE: u64 = 3
+priv const SYM_MIN_AREA: u64 = 9
+priv const SYM_MIN_INK: u64 = 4
+priv const SYM_PROBES_PER_KIND: u64 = 8
+priv const SYM_MISMATCH_DIV: u64 = 8
+priv const SYM_PROBE_MISS_CAP: u64 = 4
+
+@derive(Copy)
+priv struct SymProbe {
+    dx: u64,
+    dy: u64,
+    ink: bool,
+}
+
+@derive(Copy)
+priv struct SymHit {
+    sx: u64,
+    sy: u64,
+    inter: u64,
+    union: u64,
+    mismatch: u64,
+}
+
+priv struct SymBitmap {
+    w: u64,
+    h: u64,
+    pixels: Vec<u8>,
+}
+
+priv fn sym_min(a: u64, b: u64) -> u64 {
+    if a < b { a } else { b }
+}
+
+priv fn sym_pixel(v: f64, limit: u64) -> Option<u64> {
+    if !v.is_finite() { return .None }
+    let top = limit.to_f64()
+    if v < 0.0 || v > top { return .None }
+    let r = std.f64.round(v)
+    if r < 0.0 || r > top { return .None }
+    .Some(r.to_u64())
+}
+
+priv fn sym_parse(rows: Vec<str>) -> Option<SymBitmap> {
+    let h = rows.len()
+    if h == 0 || h > SYM_MAX_SIDE { return .None }
+    let w = match rows.get_view(0) {
+        .Some(row) => row.len(),
+        .None => return .None,
+    }
+    if w == 0 || w > SYM_MAX_SIDE || w * h > SYM_MAX_PIXELS { return .None }
+    let pixels: Vec<u8> = []
+    for row in rows {
+        if row.len() != w { return .None }
+        for x in 0..w {
+            let b = row.byte(x)
+            if b == 49 {
+                pixels.push(1)
+            } else if b == 48 {
+                pixels.push(0)
+            } else {
+                return .None
+            }
+        }
+    }
+    .Some(SymBitmap { w, h, pixels })
+}
+
+priv fn sym_sample(k: u64, n: u64, total: u64) -> u64 {
+    if n == 0 || total == 0 { return 0 }
+    if n == 1 { return total / 2 }
+    (k * (total - 1)) / (n - 1)
+}
+
+priv fn sym_find(bm: SymBitmap, x0: u64, y0: u64, x1: u64, y1: u64) -> Vec<Point> {
+    let tw = x1 - x0
+    let th = y1 - y0
+    let ink_total: u64 = 0
+    let ix0 = tw
+    let ix1: u64 = 0
+    let iy0 = th
+    let iy1: u64 = 0
+    for dy in 0..th {
+        let base = (y0 + dy) * bm.w + x0
+        for dx in 0..tw {
+            if bm.pixels[base + dx] == 1 {
+                ink_total += 1
+                if dx < ix0 { ix0 = dx }
+                if dx + 1 > ix1 { ix1 = dx + 1 }
+                if dy < iy0 { iy0 = dy }
+                if dy + 1 > iy1 { iy1 = dy + 1 }
+            }
+        }
+    }
+    if ink_total < SYM_MIN_INK { return [] }
+    let bw = ix1 - ix0
+    let bh = iy1 - iy0
+    let area = bw * bh
+    if bw < SYM_MIN_SIDE || bh < SYM_MIN_SIDE || area < SYM_MIN_AREA { return [] }
+    // Reject sparse or nearly solid selections as uninformative.
+    if ink_total * 20 < area { return [] }
+    if ink_total * 5 > area * 4 { return [] }
+
+    let tx0 = x0 + ix0
+    let ty0 = y0 + iy0
+    let paper_total = area - ink_total
+    let n_ink = sym_min(SYM_PROBES_PER_KIND, ink_total)
+    let n_paper = sym_min(SYM_PROBES_PER_KIND, paper_total)
+    let ink_probes: Vec<SymProbe> = []
+    let paper_probes: Vec<SymProbe> = []
+    let ink_seen: u64 = 0
+    let paper_seen: u64 = 0
+    let ink_k: u64 = 0
+    let paper_k: u64 = 0
+    let ink_target = sym_sample(0, n_ink, ink_total)
+    let paper_target = sym_sample(0, n_paper, paper_total)
+    for dy in 0..bh {
+        let base = (ty0 + dy) * bm.w + tx0
+        for dx in 0..bw {
+            if bm.pixels[base + dx] == 1 {
+                if ink_k < n_ink && ink_seen == ink_target {
+                    ink_probes.push(SymProbe { dx, dy, ink: true })
+                    ink_k += 1
+                    if ink_k < n_ink {
+                        ink_target = sym_sample(ink_k, n_ink, ink_total)
+                    }
+                }
+                ink_seen += 1
+            } else {
+                if paper_k < n_paper && paper_seen == paper_target {
+                    paper_probes.push(SymProbe { dx, dy, ink: false })
+                    paper_k += 1
+                    if paper_k < n_paper {
+                        paper_target = sym_sample(paper_k, n_paper, paper_total)
+                    }
+                }
+                paper_seen += 1
+            }
+        }
+    }
+    let probes: Vec<SymProbe> = []
+    let slots = if n_ink > n_paper { n_ink } else { n_paper }
+    for i in 0..slots {
+        if i < n_ink { probes.push(ink_probes[i]) }
+        if i < n_paper { probes.push(paper_probes[i]) }
+    }
+
+    let raw_mismatch = area / SYM_MISMATCH_DIV
+    let max_mismatch = if raw_mismatch < 1 { 1 } else { raw_mismatch }
+    let allowed = sym_min(
+        sym_min(max_mismatch, SYM_PROBE_MISS_CAP),
+        sym_min(n_ink, n_paper) - 1,
+    )
+
+    let hits: Vec<SymHit> = []
+    let sx_max = bm.w - bw
+    let sy_max = bm.h - bh
+    let verify_work: u64 = 0
+    let stop = false
+    let sy: u64 = 0
+    while sy <= sy_max && !stop {
+        let sx: u64 = 0
+        while sx <= sx_max {
+            if hits.len() >= SYM_MAX_CANDIDATES || verify_work >= SYM_VERIFY_BUDGET {
+                stop = true
+                break
+            }
+            let misses: u64 = 0
+            let ok = for p in probes {
+                let v = bm.pixels[(sy + p.dy) * bm.w + (sx + p.dx)]
+                let matched = if p.ink { v == 1 } else { v == 0 }
+                if !matched {
+                    misses += 1
+                    if misses > allowed { break false }
+                }
+            } else { true }
+            if ok {
+                if verify_work + area > SYM_VERIFY_BUDGET {
+                    stop = true
+                    break
+                }
+                verify_work += area
+                let inter: u64 = 0
+                let union: u64 = 0
+                let mismatch: u64 = 0
+                let failed = false
+                for dy in 0..bh {
+                    let tbase = (ty0 + dy) * bm.w + tx0
+                    let ibase = (sy + dy) * bm.w + sx
+                    for dx in 0..bw {
+                        let t = bm.pixels[tbase + dx]
+                        let v = bm.pixels[ibase + dx]
+                        if t == 1 {
+                            if v == 1 {
+                                inter += 1
+                                union += 1
+                            } else {
+                                mismatch += 1
+                                union += 1
+                            }
+                        } else if v == 1 {
+                            mismatch += 1
+                            union += 1
+                        }
+                        if mismatch > max_mismatch {
+                            failed = true
+                            break
+                        }
+                    }
+                    if failed { break }
+                }
+                if !failed && inter * 4 >= union * 3 {
+                    hits.push(SymHit { sx, sy, inter, union, mismatch })
+                }
+            }
+            sx += 1
+        }
+        sy += 1
+    }
+
+    hits.sort_by { a, b =>
+        let lhs = a.inter * b.union
+        let rhs = b.inter * a.union
+        if lhs != rhs {
+            rhs.cmp(lhs)
+        } else if a.mismatch != b.mismatch {
+            a.mismatch.cmp(b.mismatch)
+        } else if a.sy != b.sy {
+            a.sy.cmp(b.sy)
+        } else {
+            a.sx.cmp(b.sx)
+        }
+    }
+
+    // Always keep the selected template itself, even if the scan budget or
+    // result cap is reached before its scanned position.
+    let original = SymHit { sx: tx0, sy: ty0, inter: ink_total, union: ink_total, mismatch: 0 }
+    let taken: Vec<SymHit> = [original]
+    let out: Vec<Point> = [Point {
+        x: original.sx.to_f64() - ix0.to_f64() + tw.to_f64() * 0.5,
+        y: original.sy.to_f64() - iy0.to_f64() + th.to_f64() * 0.5,
+    }]
+    for h in hits {
+        if out.len() >= SYM_MAX_RESULTS { break }
+        let overlaps = for t in taken {
+            if h.sx < t.sx + bw && t.sx < h.sx + bw && h.sy < t.sy + bh && t.sy < h.sy + bh {
+                break true
+            }
+        } else { false }
+        if overlaps { continue }
+        taken.push(h)
+        out.push(Point {
+            x: h.sx.to_f64() - ix0.to_f64() + tw.to_f64() * 0.5,
+            y: h.sy.to_f64() - iy0.to_f64() + th.to_f64() * 0.5,
+        })
+    }
+    out
+}
+
+/// Find repeated occurrences of the binary template selected by origin/end.
+/// Rows are ASCII '1' ink / '0' paper; origin/end are pixel corners in that
+/// space (min inclusive, max exclusive). Returns non-overlapping match centers
+/// including the selected template, or an empty list for invalid input or an
+/// empty/uninformative template. Limited to 1800x1800 and bounded match/work.
+pub fn find_symbols(rows: Vec<str>, origin: Point, end: Point) -> Vec<Point> {
+    let .Some(bm) = sym_parse(rows) else { return [] }
+    if !origin.x.is_finite() || !origin.y.is_finite() || !end.x.is_finite() || !end.y.is_finite() {
+        return []
+    }
+    let .Some(ox) = sym_pixel(origin.x, bm.w) else { return [] }
+    let .Some(oy) = sym_pixel(origin.y, bm.h) else { return [] }
+    let .Some(ex) = sym_pixel(end.x, bm.w) else { return [] }
+    let .Some(ey) = sym_pixel(end.y, bm.h) else { return [] }
+    let x0 = sym_min(ox, ex)
+    let x1 = if ox > ex { ox } else { ex }
+    let y0 = sym_min(oy, ey)
+    let y1 = if oy > ey { oy } else { ey }
+    if x0 >= x1 || y0 >= y1 { return [] }
+    sym_find(bm, x0, y0, x1, y1)
+}

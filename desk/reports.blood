@@ -1,0 +1,888 @@
+namespace desk
+
+// Reports workspace: Summary / Estimate / Review for the current bid scope.
+// Pure fragment builder. The host owns the shell, owns the View, recomputes
+// plan.Report for the selected scope, and rerenders after a control change.
+//
+// Host actions emitted here (data-action, with data-id where noted):
+//   tab:summary | tab:estimate | tab:review   set s.tab and rerender
+//   trace        id = mark id     open the source mark on its sheet
+//   sheet        id = sheet id    open that sheet in the takeoff workspace
+//   condition-edit  id = condition id  edit rates, waste and basis
+//   project-edit                     edit project details, markup and tax
+//   review-scope                     run the scope review for this bid
+//   csv                              download the report for this scope
+//   print                            print the current tab (Estimate omits chrome)
+//   bid-new                          create a bid
+//   bid-edit       id = bid id     edit the selected bid (only when one is selected)
+// Host view controls emitted here (native select, data-view):
+//   bid    "0" = Base, "999999999" = Accepted & base, otherwise a bid id.
+//          Mirrors plan.report bid_ok: a selected bid shows only its marks.
+//   area   "" = All areas, otherwise a mark area. Filters the drill-down.
+//   group  condition | sheet | area | type. Summary grouping only.
+//
+// Reading drill-down is scoped here (bid + area) so the rows under a line
+// always match the controls. Line quantities and money always come from the
+// supplied plan.Report, which the host computes for the same scope.
+
+priv struct RpIndex {
+    pub conds: Map<u64, plan.Condition>
+    pub marks: Map<u64, plan.Mark>
+    pub sheets: Map<u64, plan.Sheet>
+    pub bids: Map<u64, plan.Bid>
+}
+
+priv fn rp_index(p: plan.Project) -> RpIndex {
+    let conds = Map.new<u64, plan.Condition>()
+    for i in 0..p.conditions.len() {
+        let c = p.conditions.get_cloned(i) ?? plan.Condition { id: 0, name: "", kind: "", color: "" }
+        conds.insert(c.id, c)
+    }
+    let marks = Map.new<u64, plan.Mark>()
+    for i in 0..p.marks.len() {
+        let m = p.marks.get_cloned(i) ?? plan.Mark { id: 0, sheet: 0, kind: "", points: [] }
+        marks.insert(m.id, m)
+    }
+    let sheets = Map.new<u64, plan.Sheet>()
+    for i in 0..p.sheets.len() {
+        let sh = p.sheets.get_cloned(i) ?? plan.Sheet { id: 0, name: "", asset: "", width: 0.0, height: 0.0 }
+        sheets.insert(sh.id, sh)
+    }
+    let bids = Map.new<u64, plan.Bid>()
+    for i in 0..p.bids.len() {
+        let b = p.bids.get_cloned(i) ?? plan.Bid { id: 0, name: "", kind: "" }
+        bids.insert(b.id, b)
+    }
+    RpIndex { conds: conds, marks: marks, sheets: sheets, bids: bids }
+}
+
+priv fn rp_text(v: str) -> str { html.escape_text(v) }
+
+priv fn rp_attr(v: str) -> str { html.escape_attr(v) }
+
+priv fn rp_condition(ix: RpIndex, id: u64) -> plan.Condition {
+    let .Some(c) = ix.conds.lookup(id) else { return plan.Condition { id: 0, name: "", kind: "", color: "" } }
+    c
+}
+
+priv fn rp_mark(ix: RpIndex, id: u64) -> plan.Mark {
+    let .Some(m) = ix.marks.lookup(id) else { return plan.Mark { id: 0, sheet: 0, kind: "", points: [] } }
+    m
+}
+
+priv fn rp_sheet(ix: RpIndex, id: u64) -> plan.Sheet {
+    let .Some(sh) = ix.sheets.lookup(id) else { return plan.Sheet { id: 0, name: "", asset: "", width: 0.0, height: 0.0 } }
+    sh
+}
+
+priv fn rp_bid(ix: RpIndex, id: u64) -> plan.Bid {
+    let .Some(b) = ix.bids.lookup(id) else { return plan.Bid { id: 0, name: "", kind: "" } }
+    b
+}
+
+priv fn rp_cond_label(ix: RpIndex, id: u64) -> str {
+    let c = rp_condition(ix, id)
+    if c.id == id && !c.name.is_empty() { return c.name }
+    if id == 0 { return "No condition" }
+    "Condition #$id"
+}
+
+priv fn rp_sheet_label(ix: RpIndex, id: u64) -> str {
+    let sh = rp_sheet(ix, id)
+    if sh.id == id && !sh.name.is_empty() { return sh.name }
+    if id == 0 { return "No sheet" }
+    "Sheet #$id"
+}
+
+priv fn rp_bid_label(ix: RpIndex, id: u64) -> str {
+    if id == 0 { return "Base" }
+    let b = rp_bid(ix, id)
+    if b.id == id && !b.name.is_empty() { return b.name }
+    "Bid #$id"
+}
+
+priv fn rp_scope_label(ix: RpIndex, s: View) -> str {
+    if s.bid == 999999999u64 { return "Accepted & base" }
+    if s.bid == 0 { return "Base bid" }
+    rp_bid_label(ix, s.bid)
+}
+
+priv fn rp_bid_accepted(ix: RpIndex, id: u64) -> bool {
+    let b = rp_bid(ix, id)
+    b.id == id && b.accepted
+}
+
+priv fn rp_in_scope(ix: RpIndex, mark_bid: u64, scope: u64) -> bool {
+    // Same rule as plan.report bid_ok, so this filter is idempotent when the
+    // host passes an already-scoped report.
+    if scope == 999999999u64 { return mark_bid == 0 || rp_bid_accepted(ix, mark_bid) }
+    if scope == 0 { return mark_bid == 0 }
+    mark_bid == scope
+}
+
+priv fn rp_visible(ix: RpIndex, s: View, rd: plan.Reading) -> bool {
+    let m = rp_mark(ix, rd.mark)
+    // An orphan reading cannot be scope-checked; keep it visible and let
+    // Review flag the missing mark instead of silently dropping evidence.
+    if m.id != rd.mark { return true }
+    if !rp_in_scope(ix, m.bid, s.bid) { return false }
+    if !s.area.is_empty() && m.area != s.area { return false }
+    true
+}
+
+priv fn rp_eff_tab(s: View) -> str {
+    if s.tab == "estimate" { return "estimate" }
+    if s.tab == "review" { return "review" }
+    "summary"
+}
+
+priv fn rp_eff_group(s: View) -> str {
+    if s.group == "zone" { return "zone" }
+    if s.group == "sheet" { return "sheet" }
+    if s.group == "area" { return "area" }
+    if s.group == "type" { return "type" }
+    "condition"
+}
+
+priv fn rp_has_str(xs: Vec<str>, needle: str) -> bool {
+    let found = false
+    for x in xs {
+        if x == needle { found = true }
+    }
+    found
+}
+
+priv fn rp_has_u64(xs: Vec<u64>, needle: u64) -> bool {
+    let found = false
+    for x in xs {
+        if x == needle { found = true }
+    }
+    found
+}
+
+priv fn rp_plural(n: u64, one: str, many: str) -> str {
+    if n == 1 { return "1 $one" }
+    "$n $many"
+}
+
+/// Join already-escaped parts with a middle dot. Empty parts are dropped.
+priv fn rp_join(parts: Vec<str>) -> str {
+    let out: str = ""
+    let first = true
+    for part in parts {
+        if !part.is_empty() {
+            if !first { out.push(" · ") }
+            first = false
+            out.push(part)
+        }
+    }
+    out
+}
+
+priv fn rp_safe_color(c: str) -> str {
+    if c.starts_with("#") {
+        if !(c.len() == 4 || c.len() == 7) { return "" }
+        for i in 1..c.len() {
+            let b = c.byte(i)
+            let digit = b >= 48u8 && b <= 57u8
+            let upper = b >= 65u8 && b <= 70u8
+            let lower = b >= 97u8 && b <= 102u8
+            if !(digit || upper || lower) { return "" }
+        }
+        return c.clone()
+    }
+    // Named color word only (letters, bounded). Anything else gets no swatch.
+    if c.is_empty() || c.len() > 24 { return "" }
+    for i in 0..c.len() {
+        let b = c.byte(i)
+        let upper = b >= 65u8 && b <= 90u8
+        let lower = b >= 97u8 && b <= 122u8
+        if !(upper || lower) { return "" }
+    }
+    c.clone()
+}
+
+priv fn rp_swatch(ix: RpIndex, cond_id: u64) -> str {
+    let c = rp_condition(ix, cond_id)
+    let col = rp_safe_color(c.color)
+    if col.is_empty() {
+        return "<span class='rp-swatch' aria-hidden='true'></span>"
+    }
+    "<span class='rp-swatch' style='--cond:${rp_attr(col)}' aria-hidden='true'></span>"
+}
+
+priv fn rp_measure(v: f64) -> str {
+    if v == 0.0 { return "—" }
+    plan.number(v)
+}
+
+priv fn rp_bucket_key(ix: RpIndex, rd: plan.Reading, mode: str) -> str {
+    let m = rp_mark(ix, rd.mark)
+    if mode == "sheet" { return "${m.sheet}" }
+    if mode == "area" { return m.area }
+    if mode == "type" {
+        let c = rp_condition(ix, rd.condition)
+        if !c.kind.is_empty() { return c.kind }
+        return m.kind
+    }
+    "${rd.condition}"
+}
+
+priv fn rp_bucket_label(ix: RpIndex, p: plan.Project, mode: str, key: str) -> str {
+    if mode == "sheet" {
+        if key == "0" { return "No sheet" }
+        for i in 0..p.sheets.len() {
+            let sh = p.sheets.get_cloned(i) ?? plan.Sheet { id: 0, name: "", asset: "", width: 0.0, height: 0.0 }
+            if "${sh.id}" == key {
+                if sh.name.is_empty() { return "Sheet #${sh.id}" }
+                return sh.name
+            }
+        }
+        return "Sheet #$key"
+    }
+    if mode == "area" {
+        if key.is_empty() { return "No area" }
+        return key.clone()
+    }
+    if mode == "type" {
+        if key.is_empty() { return "Unspecified type" }
+        return key.clone()
+    }
+    key.clone()
+}
+
+priv fn rp_matches(ix: RpIndex, s: View, rd: plan.Reading, cond: u64, mode: str, key: str) -> bool {
+    if rd.condition != cond { return false }
+    if !rp_visible(ix, s, rd) { return false }
+    if mode != "condition" && rp_bucket_key(ix, rd, mode) != key { return false }
+    true
+}
+
+priv fn rp_match_count(ix: RpIndex, s: View, r: plan.Report, cond: u64, mode: str, key: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..r.readings.len() {
+        let rd = r.readings.get_cloned(i) ?? plan.Reading { mark: 0, condition: 0 }
+        if rp_matches(ix, s, rd, cond, mode, key) { n += 1 }
+    }
+    n
+}
+
+priv fn rp_match_qty(ix: RpIndex, s: View, r: plan.Report, cond: u64, mode: str, key: str) -> f64 {
+    let total: f64 = 0.0
+    for i in 0..r.readings.len() {
+        let rd = r.readings.get_cloned(i) ?? plan.Reading { mark: 0, condition: 0 }
+        if rp_matches(ix, s, rd, cond, mode, key) { total += rd.qty }
+    }
+    total
+}
+
+priv fn rp_match_open(ix: RpIndex, s: View, r: plan.Report, cond: u64, mode: str, key: str) -> bool {
+    if s.selected == 0 { return false }
+    let found = false
+    for i in 0..r.readings.len() {
+        let rd = r.readings.get_cloned(i) ?? plan.Reading { mark: 0, condition: 0 }
+        if rd.mark == s.selected && rp_matches(ix, s, rd, cond, mode, key) { found = true }
+    }
+    found
+}
+
+priv fn rp_visible_total(ix: RpIndex, s: View, r: plan.Report) -> u64 {
+    let n: u64 = 0
+    for i in 0..r.readings.len() {
+        let rd = r.readings.get_cloned(i) ?? plan.Reading { mark: 0, condition: 0 }
+        if rp_visible(ix, s, rd) { n += 1 }
+    }
+    n
+}
+
+priv fn rp_bucket_count(ix: RpIndex, s: View, r: plan.Report, mode: str, key: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..r.readings.len() {
+        let rd = r.readings.get_cloned(i) ?? plan.Reading { mark: 0, condition: 0 }
+        if rp_visible(ix, s, rd) && rp_bucket_key(ix, rd, mode) == key { n += 1 }
+    }
+    n
+}
+
+priv fn rp_bucket_conds(ix: RpIndex, s: View, r: plan.Report, mode: str, key: str) -> u64 {
+    let seen = Vec.new<u64>()
+    for i in 0..r.readings.len() {
+        let rd = r.readings.get_cloned(i) ?? plan.Reading { mark: 0, condition: 0 }
+        if rp_visible(ix, s, rd) && rp_bucket_key(ix, rd, mode) == key && !rp_has_u64(seen, rd.condition) {
+            seen.push(rd.condition)
+        }
+    }
+    seen.len()
+}
+
+priv fn rp_bucket_keys(ix: RpIndex, p: plan.Project, s: View, r: plan.Report, mode: str) -> Vec<str> {
+    let keys = Vec.new<str>()
+    if mode == "sheet" {
+        for i in 0..p.sheets.len() {
+            let sh = p.sheets.get_cloned(i) ?? plan.Sheet { id: 0, name: "", asset: "", width: 0.0, height: 0.0 }
+            let key = "${sh.id}"
+            let has = false
+            for j in 0..r.readings.len() {
+                let rd = r.readings.get_cloned(j) ?? plan.Reading { mark: 0, condition: 0 }
+                if rp_visible(ix, s, rd) && rp_bucket_key(ix, rd, mode) == key { has = true }
+            }
+            if has { keys.push(key) }
+        }
+    }
+    for i in 0..r.readings.len() {
+        let rd = r.readings.get_cloned(i) ?? plan.Reading { mark: 0, condition: 0 }
+        if rp_visible(ix, s, rd) {
+            let key = rp_bucket_key(ix, rd, mode)
+            if !rp_has_str(keys, key) { keys.push(key) }
+        }
+    }
+    keys
+}
+
+priv fn rp_first_unit(r: plan.Report, cond: u64) -> str {
+    for i in 0..r.readings.len() {
+        let rd = r.readings.get_cloned(i) ?? plan.Reading { mark: 0, condition: 0 }
+        if rd.condition == cond && !rd.unit.is_empty() { return rd.unit }
+    }
+    ""
+}
+
+priv fn rp_orphan_readings(ix: RpIndex, s: View, r: plan.Report) -> u64 {
+    let n: u64 = 0
+    for i in 0..r.readings.len() {
+        let rd = r.readings.get_cloned(i) ?? plan.Reading { mark: 0, condition: 0 }
+        if rp_visible(ix, s, rd) {
+            let lined = false
+            for j in 0..r.lines.len() {
+                let line = r.lines.get_cloned(j) ?? plan.Line { condition: 0 }
+                if line.condition == rd.condition { lined = true }
+            }
+            if !lined { n += 1 }
+        }
+    }
+    n
+}
+
+priv fn rp_reading_row(ix: RpIndex, s: View, rd: plan.Reading, fallback_unit: str) -> str {
+    let m = rp_mark(ix, rd.mark)
+    let found = m.id == rd.mark
+    let chosen = s.selected != 0 && s.selected == rd.mark
+    let sel = if chosen { " class='is-selected'" } else { "" }
+    let sel_note = if chosen { " <span class='rp-sr'>(selected)</span>" } else { "" }
+    let unit = if rd.unit.is_empty() { fallback_unit } else { rd.unit }
+    let qty_text = if rd.qty == 0.0 {
+        "—"
+    } else if unit.is_empty() {
+        plan.number(rd.qty)
+    } else {
+        "${plan.number(rd.qty)} ${rp_text(unit)}"
+    }
+    let seg_text = if rd.segments == 0 { "—" } else { "${rd.segments}" }
+    let sheet_cell = if found && m.sheet != 0 {
+        loom_draft.button("sheet", rp_sheet_label(ix, m.sheet), "", "rp-btn rp-btn-quiet", m.sheet)
+    } else if found {
+        rp_text(rp_sheet_label(ix, m.sheet))
+    } else {
+        "—"
+    }
+    let area_cell = if found && !m.area.is_empty() { rp_text(m.area) } else { "—" }
+    let mark_notes: str = ""
+    if found && m.repeat > 1 { mark_notes.push(" <span class='rp-sub'>×${m.repeat}</span>") }
+    if found && m.deduct { mark_notes.push(" <span class='rp-flag'>Deduct</span>") }
+    if found && !m.kind.is_empty() { mark_notes.push(" <span class='rp-sub'>${rp_text(m.kind)}</span>") }
+    if found && !m.text.is_empty() { mark_notes.push("<span class='rp-note'>${rp_text(m.text)}</span>") }
+    let flag_cell = if rd.warning.is_empty() { "—" } else { "<span class='rp-flag'>${rp_text(rd.warning)}</span>" }
+    let trace = loom_draft.button("trace", "Trace", "", "rp-btn rp-btn-quiet", rd.mark)
+    "<tr$sel><td><strong>Mark #${rd.mark}</strong>$sel_note$mark_notes</td><td>$sheet_cell</td><td>$area_cell</td><td class='num'>$qty_text</td><td class='num'>${rp_measure(rd.length)}</td><td class='num'>${rp_measure(rd.area)}</td><td class='num'>${rp_measure(rd.volume)}</td><td class='num'>${rp_measure(rd.count)}</td><td class='num'>$seg_text</td><td>$flag_cell</td><td class='rp-act'>$trace</td></tr>"
+}
+
+priv fn rp_line_block(ix: RpIndex, s: View, r: plan.Report, line: plan.Line, mode: str, key: str) -> str {
+    let c = rp_condition(ix, line.condition)
+    let found = c.id == line.condition
+    let shown = rp_match_count(ix, s, r, line.condition, mode, key)
+    let scoped_qty = rp_match_qty(ix, s, r, line.condition, mode, key)
+    let qty_value = if mode == "condition" { line.qty } else { scoped_qty }
+    let unit = if !line.unit.is_empty() { line.unit } else { rp_first_unit(r, line.condition) }
+    let open = if rp_match_open(ix, s, r, line.condition, mode, key) { " open" } else { "" }
+    let name = rp_cond_label(ix, line.condition)
+    let meta_parts = Vec.new<str>()
+    if found && !c.code.is_empty() { meta_parts.push(rp_text(c.code)) }
+    if found && !c.kind.is_empty() { meta_parts.push(rp_text(c.kind)) }
+    if found && !c.layer.is_empty() { meta_parts.push(rp_text(c.layer)) }
+    if found && c.waste != 0.0 { meta_parts.push("Waste ${plan.number(c.waste)}%") }
+    if found && !c.basis.is_empty() && c.basis != "primary" { meta_parts.push("Basis ${rp_text(c.basis)}") }
+    let meta = rp_join(meta_parts)
+    let meta_html = if meta.is_empty() { "" } else { "<span class='rp-line-meta'>$meta</span>" }
+    let marks_total = line.marks.len()
+    let marks_text = if shown == marks_total {
+        rp_plural(marks_total, "mark", "marks")
+    } else {
+        "${rp_plural(shown, "mark", "marks")} of ${rp_plural(marks_total, "mark", "marks")}"
+    }
+    let order_html = if mode == "condition" && line.order > 0.0 && line.order != line.qty {
+        "<span class='rp-sub'>Order ${plan.number(line.order)} ${rp_text(unit)}</span>"
+    } else { "" }
+    let qty_unit = if unit.is_empty() { "" } else { " <span class='rp-unit'>${rp_text(unit)}</span>" }
+    let flag_bits: str = ""
+    if found && c.hidden { flag_bits.push("<span class='rp-flag'>Hidden condition</span> ") }
+    if found && c.locked { flag_bits.push("<span class='rp-flag'>Locked</span> ") }
+    let rows: str = ""
+    for i in 0..r.readings.len() {
+        let rd = r.readings.get_cloned(i) ?? plan.Reading { mark: 0, condition: 0 }
+        if rp_matches(ix, s, rd, line.condition, mode, key) {
+            rows.push(rp_reading_row(ix, s, rd, line.unit))
+        }
+    }
+    let qty_head = if unit.is_empty() { "Qty" } else { "Qty (${rp_text(unit)})" }
+    let body_inner = if shown == 0 {
+        "<p class='rp-empty-inline'>No readings in this scope for this condition.</p>"
+    } else {
+        "<div class='rp-scroll' role='region' aria-label='Readings for ${rp_attr(name)}' tabindex='0'><table class='rp-table'><thead><tr><th scope='col'>Mark</th><th scope='col'>Sheet</th><th scope='col'>Area</th><th scope='col' class='num'>$qty_head</th><th scope='col' class='num'>Length</th><th scope='col' class='num'>Area</th><th scope='col' class='num'>Volume</th><th scope='col' class='num'>Count</th><th scope='col' class='num'>Seg.</th><th scope='col'>Flag</th><th scope='col'><span class='rp-sr'>Trace action</span></th></tr></thead><tbody>$rows</tbody></table></div>"
+    }
+    let foot_html = if shown > 0 && (mode != "condition" || scoped_qty != line.qty) {
+        "<p class='rp-line-foot'>Shown readings total <span class='rp-num'>${plan.number(scoped_qty)} ${rp_text(unit)}</span> · Line quantity <span class='rp-num'>${plan.number(line.qty)} ${rp_text(line.unit)}</span></p>"
+    } else { "" }
+    let edit = loom_draft.button("condition-edit", "Edit condition", "", "rp-btn rp-btn-quiet", line.condition)
+    let amount = if mode == "condition" { plan.money(line.total) } else { rp_plural(shown,"mark","marks") }
+    """
+    <details class='rp-line'$open>
+        <summary class='rp-line-head'>
+            <span class='rp-line-main'>${rp_swatch(ix, line.condition)}<span class='rp-line-text'><span class='rp-line-name'>${rp_text(name)}</span>$meta_html</span></span>
+            <span class='rp-line-qty'><strong class='rp-num'>${plan.number(qty_value)}</strong>$qty_unit$order_html</span>
+            <span class='rp-line-money rp-num'>$amount</span>
+            <span class='rp-chev' aria-hidden='true'>▾</span>
+        </summary>
+        <div class='rp-line-body'>
+            <div class='rp-line-tools'><span class='rp-tools-count'>$marks_text</span>$flag_bits$edit</div>
+            $body_inner
+            $foot_html
+        </div>
+    </details>
+    """
+}
+
+priv fn rp_summary(ix: RpIndex, p: plan.Project, s: View, r: plan.Report) -> str {
+    let mode = rp_eff_group(s)
+    let out: str = "<section class='rp-pane' aria-label='Summary'><div class='rp-pane-head'><h2 class='rp-pane-title'>Summary</h2><p class='rp-lead'>Quantities for ${rp_text(rp_scope_label(ix, s))}. Open a condition to see each reading, then trace a mark back to its sheet.</p></div>"
+    if r.lines.is_empty() {
+        out.push("<div class='rp-empty'><h3 class='rp-empty-title'>No takeoff lines yet</h3><p>Lines appear after marks are traced on a sheet and priced by condition.</p>")
+        if r.readings.len() > 0 {
+            out.push("<p>${rp_plural(r.readings.len(), "reading", "readings")} exist without a priced line. See Review.</p>")
+        }
+        out.push("</div>")
+    } else if mode == "condition" {
+        for i in 0..r.lines.len() {
+            let line = r.lines.get_cloned(i) ?? plan.Line { condition: 0 }
+            out.push(rp_line_block(ix, s, r, line, mode, ""))
+        }
+    } else {
+        let keys = rp_bucket_keys(ix, p, s, r, mode)
+        if keys.is_empty() {
+            out.push("<div class='rp-empty'><h3 class='rp-empty-title'>No readings in this scope</h3><p>Try another bid scope or area.</p></div>")
+        }
+        for key in keys {
+            let label = rp_bucket_label(ix, p, mode, key)
+            let n_readings = rp_bucket_count(ix, s, r, mode, key)
+            let n_conds = rp_bucket_conds(ix, s, r, mode, key)
+            out.push("<div class='rp-bucket'><div class='rp-bucket-head'><h3>${rp_text(label)}</h3><p>${rp_plural(n_readings, "reading", "readings")} · ${rp_plural(n_conds, "condition", "conditions")}</p></div>")
+            for i in 0..r.lines.len() {
+                let line = r.lines.get_cloned(i) ?? plan.Line { condition: 0 }
+                if rp_match_count(ix, s, r, line.condition, mode, key) > 0 {
+                    out.push(rp_line_block(ix, s, r, line, mode, key))
+                }
+            }
+            out.push("</div>")
+        }
+    }
+    let orphans = rp_orphan_readings(ix, s, r)
+    if orphans > 0 && !r.lines.is_empty() {
+        let review_btn = loom_draft.button("tab:review", "Open review", "", "rp-btn rp-btn-quiet", 0)
+        out.push("<div class='rp-note-row'><p>${rp_plural(orphans, "reading", "readings")} in this scope have no priced line.</p>$review_btn</div>")
+    }
+    out.push("</section>")
+    out
+}
+
+priv fn rp_estimate(ix: RpIndex, p: plan.Project, s: View, r: plan.Report) -> str {
+    let out: str = "<section class='rp-pane' aria-label='Estimate'><div class='rp-pane-head'><h2 class='rp-pane-title'>Estimate</h2><p class='rp-lead'>Priced for ${rp_text(rp_scope_label(ix, s))} · Markup ${plan.number(p.markup)}% · Tax ${plan.number(p.tax)}%</p></div>"
+    if r.lines.is_empty() {
+        out.push("<div class='rp-empty'><h3 class='rp-empty-title'>Nothing to price yet</h3><p>Add traced marks and condition rates, then the priced lines will appear here.</p></div>")
+        out.push("</section>")
+        return out
+    }
+    let mat_sum: i64 = 0
+    let lab_sum: i64 = 0
+    let sub_sum: i64 = 0
+    let tot_sum: i64 = 0
+    for i in 0..r.lines.len() {
+        let line = r.lines.get_cloned(i) ?? plan.Line { condition: 0 }
+        mat_sum += line.material
+        lab_sum += line.labor
+        sub_sum += line.sub
+        tot_sum += line.total
+    }
+    let rows: str = ""
+    for i in 0..r.lines.len() {
+        let line = r.lines.get_cloned(i) ?? plan.Line { condition: 0 }
+        let c = rp_condition(ix, line.condition)
+        let found = c.id == line.condition
+        let name = rp_cond_label(ix, line.condition)
+        let meta_parts = Vec.new<str>()
+        if found && !c.code.is_empty() { meta_parts.push(rp_text(c.code)) }
+        if found && !c.kind.is_empty() { meta_parts.push(rp_text(c.kind)) }
+        if found && !c.layer.is_empty() { meta_parts.push(rp_text(c.layer)) }
+        if found && !c.basis.is_empty() && c.basis != "primary" { meta_parts.push("Basis ${rp_text(c.basis)}") }
+        let meta = rp_join(meta_parts)
+        let meta_html = if meta.is_empty() { "" } else { "<span class='rp-line-meta'>$meta</span>" }
+        let no_rate = found && c.material == 0 && c.labor == 0 && c.sub == 0 && (!line.marks.is_empty() || line.qty != 0.0)
+        let flag_html = if no_rate { "<span class='rp-flag'>No rate</span> " } else { "" }
+        let unit = if !line.unit.is_empty() { line.unit } else { rp_first_unit(r, line.condition) }
+        let qty_text = if unit.is_empty() { plan.number(line.qty) } else { "${plan.number(line.qty)} ${rp_text(unit)}" }
+        let order_html = if line.order > 0.0 && line.order != line.qty {
+            "<span class='rp-sub'>Order ${plan.number(line.order)}</span>"
+        } else { "" }
+        let waste_text = if found { "${plan.number(c.waste)}%" } else { "—" }
+        let edit = loom_draft.button("condition-edit", "Edit rates", "", "rp-btn rp-btn-quiet", line.condition)
+        rows.push("<tr><td><span class='rp-line-name'>${rp_text(name)}</span>$meta_html</td><td class='num rp-num'>$qty_text$order_html</td><td class='num rp-num'>$waste_text</td><td class='num rp-num'>${plan.money(line.material)}</td><td class='num rp-num'>${plan.money(line.labor)}</td><td class='num rp-num'>${plan.money(line.sub)}</td><td class='num rp-num rp-strong'>${plan.money(line.total)}</td><td class='rp-act'>$flag_html$edit</td></tr>")
+    }
+    let mismatch = if mat_sum + lab_sum + sub_sum != r.subtotal {
+        "<p class='rp-flag-note'>Line columns total ${plan.money(mat_sum + lab_sum + sub_sum)}; the report subtotal is ${plan.money(r.subtotal)}. Re-run the report for this scope.</p>"
+    } else { "" }
+    out.push("<div class='rp-scroll' role='region' aria-label='Estimate lines' tabindex='0'><table class='rp-table rp-estimate-table'><thead><tr><th scope='col'>Condition</th><th scope='col' class='num'>Qty</th><th scope='col' class='num'>Waste</th><th scope='col' class='num'>Material</th><th scope='col' class='num'>Labor</th><th scope='col' class='num'>Sub</th><th scope='col' class='num'>Total</th><th scope='col'><span class='rp-sr'>Rate action</span></th></tr></thead><tbody>$rows</tbody><tfoot><tr><td colspan='3'>Lines subtotal</td><td class='num rp-num'>${plan.money(mat_sum)}</td><td class='num rp-num'>${plan.money(lab_sum)}</td><td class='num rp-num'>${plan.money(sub_sum)}</td><td class='num rp-num'>${plan.money(tot_sum)}</td><td></td></tr></tfoot></table></div>$mismatch")
+    out.push("<div class='rp-totals' aria-label='Estimate totals'>")
+    out.push("<div class='rp-total-row'><span>Subtotal</span><span class='rp-num'>${plan.money(r.subtotal)}</span></div>")
+    out.push("<div class='rp-total-row'><span>Markup (${plan.number(p.markup)}%)</span><span class='rp-num'>${plan.money(r.markup)}</span></div>")
+    out.push("<div class='rp-total-row'><span>Tax (${plan.number(p.tax)}%)</span><span class='rp-num'>${plan.money(r.tax)}</span></div>")
+    out.push("<div class='rp-total-row rp-grand'><span>Total</span><span class='rp-num'>${plan.money(r.total)}</span></div>")
+    out.push("</div></section>")
+    out
+}
+
+priv fn rp_missing_count(ix: RpIndex, r: plan.Report) -> u64 {
+    let n: u64 = 0
+    for i in 0..r.lines.len() {
+        let line = r.lines.get_cloned(i) ?? plan.Line { condition: 0 }
+        let c = rp_condition(ix, line.condition)
+        if c.id == line.condition && c.material == 0 && c.labor == 0 && c.sub == 0 && (!line.marks.is_empty() || line.qty != 0.0) { n += 1 }
+    }
+    n
+}
+
+priv fn rp_unverified_count(p: plan.Project) -> u64 {
+    let n: u64 = 0
+    for i in 0..p.sheets.len() {
+        let sh = p.sheets.get_cloned(i) ?? plan.Sheet { id: 0, name: "", asset: "", width: 0.0, height: 0.0 }
+        if !sh.verified || sh.scale <= 0.0 { n += 1 }
+    }
+    n
+}
+
+priv fn rp_mark_unmatched(ix: RpIndex, m: plan.Mark) -> bool {
+    let cond_ok = m.condition != 0 && rp_condition(ix, m.condition).id == m.condition
+    let sheet_ok = m.sheet != 0 && rp_sheet(ix, m.sheet).id == m.sheet
+    if cond_ok && sheet_ok { return false }
+    true
+}
+
+priv fn rp_unmatched_count(ix: RpIndex, p: plan.Project, r: plan.Report) -> u64 {
+    let n: u64 = 0
+    for i in 0..p.marks.len() {
+        let m = p.marks.get_cloned(i) ?? plan.Mark { id: 0, sheet: 0, kind: "", points: [] }
+        if rp_mark_unmatched(ix, m) { n += 1 }
+    }
+    for i in 0..r.readings.len() {
+        let rd = r.readings.get_cloned(i) ?? plan.Reading { mark: 0, condition: 0 }
+        if rp_mark(ix, rd.mark).id != rd.mark { n += 1 }
+    }
+    for i in 0..r.lines.len() {
+        let line = r.lines.get_cloned(i) ?? plan.Line { condition: 0 }
+        let c = rp_condition(ix, line.condition)
+        if c.id == line.condition && c.hidden { n += 1 }
+    }
+    n
+}
+
+priv fn rp_section_head(title: str, count_text: str) -> str {
+    "<div class='rp-section-head'><h3>${rp_text(title)}</h3><span class='rp-count'>${rp_text(count_text)}</span></div>"
+}
+
+priv fn rp_review(ix: RpIndex, p: plan.Project, s: View, r: plan.Report) -> str {
+    let missing = rp_missing_count(ix, r)
+    let unverified = rp_unverified_count(p)
+    let unmatched = rp_unmatched_count(ix, p, r)
+    let issue_count = r.issues.len()
+    let total_items = issue_count + missing + unverified + unmatched
+    let out: str = "<section class='rp-pane' aria-label='Review'><div class='rp-pane-head'><h2 class='rp-pane-title'>Review</h2><p class='rp-lead'>Preflight for ${rp_text(rp_scope_label(ix, s))}. Fix these before the estimate is sent.</p></div>"
+    if total_items == 0 && !r.lines.is_empty() {
+        out.push("<div class='rp-status rp-ok'><strong>Ready to price</strong><span>No preflight items in this scope.</span></div>")
+    } else if total_items == 0 {
+        out.push("<div class='rp-status'><strong>Nothing to check yet</strong><span>There are no priced lines in this scope.</span></div>")
+    } else {
+        out.push("<div class='rp-status'><strong>Needs attention before pricing</strong><span>${rp_plural(issue_count, "issue", "issues")} · ${rp_plural(missing, "missing rate", "missing rates")} · ${rp_plural(unverified, "unverified sheet", "unverified sheets")} · ${rp_plural(unmatched, "unmatched item", "unmatched items")}</span></div>")
+    }
+    out.push("<section class='rp-section' aria-label='Report issues'>")
+    out.push(rp_section_head("Report issues", rp_plural(issue_count, "issue", "issues")))
+    if issue_count == 0 {
+        out.push("<p class='rp-clear'>Clear — nothing flagged.</p>")
+    } else {
+        let shown: u64 = 0
+        for i in 0..issue_count {
+            let issue = r.issues.get_cloned(i) ?? ""
+            if shown < 50 {
+                out.push("<div class='rp-row'><p><span class='rp-flag'>Issue</span> ${rp_text(issue)}</p></div>")
+                shown += 1
+            }
+        }
+        if issue_count > shown { out.push("<p class='rp-more'>And ${issue_count - shown} more.</p>") }
+    }
+    out.push("</section>")
+    out.push("<section class='rp-section' aria-label='Missing rates'>")
+    out.push(rp_section_head("Missing rates", rp_plural(missing, "line", "lines")))
+    if missing == 0 {
+        out.push("<p class='rp-clear'>Clear — every priced line has a rate.</p>")
+    } else {
+        for i in 0..r.lines.len() {
+            let line = r.lines.get_cloned(i) ?? plan.Line { condition: 0 }
+            let c = rp_condition(ix, line.condition)
+            if c.id == line.condition && c.material == 0 && c.labor == 0 && c.sub == 0 && (!line.marks.is_empty() || line.qty != 0.0) {
+                let parts = Vec.new<str>()
+                if c.material == 0 { parts.push("material rate") }
+                if c.labor == 0 { parts.push("labor rate") }
+                if c.sub == 0 { parts.push("subcontractor rate") }
+                let name = rp_cond_label(ix, line.condition)
+                let unit = if !line.unit.is_empty() { line.unit } else { rp_first_unit(r, line.condition) }
+                let unit_text = if unit.is_empty() { "" } else { " ${rp_text(unit)}" }
+                let set_btn = loom_draft.button("condition-edit", "Set rates", "", "rp-btn rp-btn-quiet", line.condition)
+                out.push("<div class='rp-row'><div class='rp-row-main'><p><strong>${rp_text(name)}</strong> <span class='rp-num'>${plan.number(line.qty)}$unit_text</span></p><p class='rp-row-meta'>${rp_join(parts)} not set</p></div>$set_btn</div>")
+            }
+        }
+    }
+    out.push("</section>")
+    out.push("<section class='rp-section' aria-label='Unverified scale'>")
+    out.push(rp_section_head("Unverified scale", rp_plural(unverified, "sheet", "sheets")))
+    if unverified == 0 {
+        out.push("<p class='rp-clear'>Clear — every sheet scale is verified.</p>")
+    } else {
+        for i in 0..p.sheets.len() {
+            let sh = p.sheets.get_cloned(i) ?? plan.Sheet { id: 0, name: "", asset: "", width: 0.0, height: 0.0 }
+            if !sh.verified || sh.scale <= 0.0 {
+                let parts = Vec.new<str>()
+                if !sh.verified { parts.push("Scale not verified") }
+                if sh.scale <= 0.0 { parts.push("No scale set") } else { parts.push("Scale ${plan.number(sh.scale)}") }
+                if sh.ppi <= 0.0 { parts.push("Resolution unknown") } else { parts.push("Resolution ${plan.number(sh.ppi)} ppi") }
+                let label = rp_sheet_label(ix, sh.id)
+                let dims = "${plan.number(sh.width)} × ${plan.number(sh.height)} ${rp_text(p.unit)}"
+                let open_btn = loom_draft.button("sheet", "Open sheet", "", "rp-btn rp-btn-quiet", sh.id)
+                out.push("<div class='rp-row'><div class='rp-row-main'><p><strong>${rp_text(label)}</strong> <span class='rp-sub'>$dims</span></p><p class='rp-row-meta'>${rp_join(parts)}</p></div>$open_btn</div>")
+            }
+        }
+    }
+    out.push("</section>")
+    out.push("<section class='rp-section' aria-label='Unmatched scope'>")
+    out.push(rp_section_head("Unmatched scope", rp_plural(unmatched, "item", "items")))
+    if unmatched == 0 {
+        out.push("<p class='rp-clear'>Clear — every mark matches a condition and a sheet.</p>")
+    } else {
+        let shown: u64 = 0
+        for i in 0..p.marks.len() {
+            let m = p.marks.get_cloned(i) ?? plan.Mark { id: 0, sheet: 0, kind: "", points: [] }
+            if rp_mark_unmatched(ix, m) && shown < 50 {
+                let parts = Vec.new<str>()
+                let cond_ok = m.condition != 0 && rp_condition(ix, m.condition).id == m.condition
+                let sheet_ok = m.sheet != 0 && rp_sheet(ix, m.sheet).id == m.sheet
+                if !cond_ok {
+                    if m.condition == 0 { parts.push("No condition assigned") } else { parts.push("Condition not found") }
+                }
+                if !sheet_ok {
+                    if m.sheet == 0 { parts.push("No sheet assigned") } else { parts.push("Sheet not found") }
+                }
+                let sheet_name = rp_sheet_label(ix, m.sheet)
+                let area_text = if m.area.is_empty() { "No area" } else { m.area }
+                let kind_text = if m.kind.is_empty() { "" } else { " · ${rp_text(m.kind)}" }
+                let note_text = if m.text.is_empty() { "" } else { "<span class='rp-note'>${rp_text(m.text)}</span>" }
+                let trace = loom_draft.button("trace", "Trace", "", "rp-btn rp-btn-quiet", m.id)
+                out.push("<div class='rp-row'><div class='rp-row-main'><p><strong>Mark #${m.id}</strong> <span class='rp-sub'>${rp_text(sheet_name)} · ${rp_text(area_text)}$kind_text</span></p><p class='rp-row-meta'>${rp_join(parts)}</p>$note_text</div>$trace</div>")
+                shown += 1
+            }
+        }
+        for i in 0..r.readings.len() {
+            let rd = r.readings.get_cloned(i) ?? plan.Reading { mark: 0, condition: 0 }
+            if rp_mark(ix, rd.mark).id != rd.mark && shown < 50 {
+                let trace = loom_draft.button("trace", "Trace", "", "rp-btn rp-btn-quiet", rd.mark)
+                out.push("<div class='rp-row'><div class='rp-row-main'><p><strong>Mark #${rd.mark}</strong> <span class='rp-sub'>${rp_text(rp_cond_label(ix, rd.condition))}</span></p><p class='rp-row-meta'>Reading has no mark in this project</p></div>$trace</div>")
+                shown += 1
+            }
+        }
+        for i in 0..r.lines.len() {
+            let line = r.lines.get_cloned(i) ?? plan.Line { condition: 0 }
+            let c = rp_condition(ix, line.condition)
+            if c.id == line.condition && c.hidden && shown < 50 {
+                let edit = loom_draft.button("condition-edit", "Edit condition", "", "rp-btn rp-btn-quiet", line.condition)
+                out.push("<div class='rp-row'><div class='rp-row-main'><p><strong>${rp_text(rp_cond_label(ix, line.condition))}</strong></p><p class='rp-row-meta'>Hidden condition is still priced in this report</p></div>$edit</div>")
+                shown += 1
+            }
+        }
+        if unmatched > shown { out.push("<p class='rp-more'>And ${unmatched - shown} more. Fix the first items, then rerun.</p>") }
+    }
+    out.push("</section>")
+    let no_area: u64 = 0
+    let alt_unaccepted: u64 = 0
+    for i in 0..p.marks.len() {
+        let m = p.marks.get_cloned(i) ?? plan.Mark { id: 0, sheet: 0, kind: "", points: [] }
+        if m.area.is_empty() { no_area += 1 }
+        if m.bid != 0 && !rp_bid_accepted(ix, m.bid) { alt_unaccepted += 1 }
+    }
+    let cand_total = no_area + alt_unaccepted
+    out.push("<section class='rp-section' aria-label='Scope review'>")
+    out.push("<div class='rp-section-head'><h3>Scope review</h3><span class='rp-count'>${rp_plural(cand_total, "candidate", "candidates")}</span></div>")
+    out.push("<p class='rp-lead'>Check alternate-bid and unassigned marks against the current bid scope before pricing. A suggestion is never approval to change scope.</p>")
+    let run_btn = loom_draft.button("review-scope", "Run scope review", "", "rp-btn rp-btn-primary", 0)
+    out.push("<div class='rp-scope-run'><p>${rp_plural(no_area, "mark has", "marks have")} no area · ${rp_plural(alt_unaccepted, "mark is", "marks are")} on a bid that is not accepted</p>$run_btn</div>")
+    if cand_total == 0 {
+        out.push("<p class='rp-clear'>Clear — no candidates in this project.</p>")
+    } else {
+        let shown_no_area: u64 = 0
+        for i in 0..p.marks.len() {
+            let m = p.marks.get_cloned(i) ?? plan.Mark { id: 0, sheet: 0, kind: "", points: [] }
+            if m.area.is_empty() && shown_no_area < 5 {
+                let trace = loom_draft.button("trace", "Trace", "", "rp-btn rp-btn-quiet", m.id)
+                out.push("<div class='rp-row'><div class='rp-row-main'><p><strong>Mark #${m.id}</strong> <span class='rp-sub'>${rp_text(rp_sheet_label(ix, m.sheet))} · ${rp_text(rp_cond_label(ix, m.condition))}</span></p><p class='rp-row-meta'>No area assigned</p></div>$trace</div>")
+                shown_no_area += 1
+            }
+        }
+        let shown_alt: u64 = 0
+        for i in 0..p.marks.len() {
+            let m = p.marks.get_cloned(i) ?? plan.Mark { id: 0, sheet: 0, kind: "", points: [] }
+            if m.bid != 0 && !rp_bid_accepted(ix, m.bid) && shown_alt < 5 {
+                let area_text = if m.area.is_empty() { "No area" } else { m.area }
+                let trace = loom_draft.button("trace", "Trace", "", "rp-btn rp-btn-quiet", m.id)
+                out.push("<div class='rp-row'><div class='rp-row-main'><p><strong>Mark #${m.id}</strong> <span class='rp-sub'>${rp_text(rp_bid_label(ix, m.bid))} · ${rp_text(area_text)}</span></p><p class='rp-row-meta'>Bid is not accepted</p></div>$trace</div>")
+                shown_alt += 1
+            }
+        }
+    }
+    out.push("</section></section>")
+    out
+}
+
+priv fn rp_header(ix: RpIndex, p: plan.Project, s: View) -> str {
+    let tab = rp_eff_tab(s)
+    let title = if p.name.is_empty() { "Untitled project" } else { p.name }
+    let meta_parts = Vec.new<str>()
+    if !p.client.is_empty() { meta_parts.push(rp_text(p.client)) }
+    if !p.number.is_empty() { meta_parts.push("Job ${rp_text(p.number)}") }
+    if !p.due.is_empty() { meta_parts.push("Due ${rp_text(p.due)}") }
+    if !p.estimator.is_empty() { meta_parts.push(rp_text(p.estimator)) }
+    if !p.status.is_empty() { meta_parts.push(rp_text(p.status)) }
+    let meta = rp_join(meta_parts)
+    let meta_html = if meta.is_empty() { "" } else { "<p class='rp-meta'>$meta</p>" }
+    let locked_html = if p.locked { " <span class='rp-flag'>Locked</span>" } else { "" }
+    let csv_btn = loom_draft.button("csv", "CSV", "", "rp-btn", 0)
+    let print_btn = loom_draft.button("print", "Print", "", "rp-btn rp-btn-primary", 0)
+    let section = if tab == "summary" { "Quantity summary" } else if tab == "estimate" { "Cost estimate" } else { "Bid review" }
+    """
+    <div class='rp-head'>
+        <div class='rp-head-main'>
+            <p class='rp-eyebrow'>$section</p>
+            <h1 class='rp-title'>${rp_text(title)}$locked_html</h1>
+            $meta_html
+        </div>
+        <div class='rp-actions'>$csv_btn$print_btn</div>
+    </div>
+    """
+}
+
+priv fn rp_controls(ix: RpIndex, p: plan.Project, s: View, r: plan.Report) -> str {
+    let bid_opts: str = ""
+    bid_opts.push(loom_draft.option("0", "Base", "${s.bid}"))
+    for i in 0..p.bids.len() {
+        let b = p.bids.get_cloned(i) ?? plan.Bid { id: 0, name: "", kind: "" }
+        let label = rp_bid_label(ix, b.id)
+        if !b.kind.is_empty() { label.push(" (${b.kind})") }
+        if b.accepted { label.push(" · accepted") }
+        bid_opts.push(loom_draft.option("${b.id}", label, "${s.bid}"))
+    }
+    if s.bid != 0 && s.bid != 999999999u64 && rp_bid(ix, s.bid).id != s.bid {
+        bid_opts.push(loom_draft.option("${s.bid}", rp_bid_label(ix, s.bid), "${s.bid}"))
+    }
+    bid_opts.push(loom_draft.option("999999999", "Accepted & base", "${s.bid}"))
+    let area_opts: str = ""
+    area_opts.push(loom_draft.option("", "All areas", s.area))
+    let areas = Vec.new<str>()
+    for i in 0..p.marks.len() {
+        let m = p.marks.get_cloned(i) ?? plan.Mark { id: 0, sheet: 0, kind: "", points: [] }
+        if !m.area.is_empty() && !rp_has_str(areas, m.area) { areas.push(m.area) }
+    }
+    for i in 0..areas.len() {
+        let a = areas.get_cloned(i) ?? ""
+        area_opts.push(loom_draft.option(a, a, s.area))
+    }
+    if !s.area.is_empty() && !rp_has_str(areas, s.area) {
+        area_opts.push(loom_draft.option(s.area, s.area, s.area))
+    }
+    let group_html = if rp_eff_tab(s) == "summary" {
+        let cur = rp_eff_group(s)
+        let g_opts: str = ""
+        g_opts.push(loom_draft.option("condition", "By condition", cur))
+        g_opts.push(loom_draft.option("sheet", "By sheet", cur))
+        g_opts.push(loom_draft.option("area", "By area", cur))
+        g_opts.push(loom_draft.option("zone", "By phase zone", cur))
+        g_opts.push(loom_draft.option("type", "By type", cur))
+        "<label class='rp-field'><span>Group by</span><select data-view='group'>$g_opts</select></label>"
+    } else { "" }
+    let bid_edit_html = if s.bid != 0 && s.bid != 999999999u64 && rp_bid(ix, s.bid).id == s.bid {
+        loom_draft.button("bid-edit", "Edit bid", "", "rp-btn rp-btn-quiet", s.bid)
+    } else { "" }
+    let bid_new = loom_draft.button("bid-new", "New bid", "", "rp-btn", 0)
+    let scope_parts = Vec.new<str>()
+    scope_parts.push(rp_text(rp_scope_label(ix, s)))
+    if s.area.is_empty() { scope_parts.push("All areas") } else { scope_parts.push("Area ${rp_text(s.area)}") }
+    scope_parts.push(rp_plural(r.lines.len(), "priced line", "priced lines"))
+    scope_parts.push(rp_plural(rp_visible_total(ix, s, r), "reading", "readings"))
+    let scope_text = rp_join(scope_parts)
+    """
+    <div class='rp-controls'>
+        <div class='rp-fields'>
+            <label class='rp-field'><span>Bid scope</span><select data-view='bid'>$bid_opts</select></label>
+            <label class='rp-field'><span>Area</span><select data-view='area'>$area_opts</select></label>
+            $group_html
+        </div>
+        <div class='rp-control-actions'>$bid_new$bid_edit_html</div>
+        <p class='rp-scope'>$scope_text</p>
+    </div>
+    """
+}
+
+priv fn phase_table(p: plan.Project, ix: RpIndex, r: plan.Report) -> str {
+    let rows = plan.zones(p,r)
+    let out = "<div class='rp-scroll'><table class='rp-table'><thead><tr><th>Phase zone</th><th>Sheet</th><th>Condition</th><th class='num'>Allocated</th><th>Source</th></tr></thead><tbody>"
+    let phases: Vec<u64> = []
+    for mark in p.marks { if mark.kind == "zone" { phases.push(mark.id) } }
+    phases.push(0)
+    for id in phases {
+        let name = if id == 0 { "Unassigned" } else { rp_mark(ix,id).text }
+        for row in rows {
+            if row.zone != id { continue }
+            let m = rp_mark(ix,row.mark)
+            let trace = loom_draft.button("trace","Mark ${row.mark}","","rp-btn",row.mark)
+            out.push("<tr><td>${rp_text(name)}</td><td>${rp_text(rp_sheet_label(ix,m.sheet))}</td><td>${rp_text(rp_cond_label(ix,m.condition))}</td><td class='num'>${plan.number(row.qty)} ${rp_text(row.unit)}</td><td>$trace</td></tr>")
+        }
+    }
+    out.push("</tbody></table></div>")
+    out
+}
+
+pub fn reports(p: plan.Project, s: View, r: plan.Report) -> str {
+    let ix = rp_index(p)
+    let tab = rp_eff_tab(s)
+    let pane = if tab == "estimate" {
+        rp_estimate(ix, p, s, r)
+    } else if tab == "review" {
+        rp_review(ix, p, s, r)
+    } else if s.group == "zone" {
+        phase_table(p,ix,r)
+    } else {
+        rp_summary(ix, p, s, r)
+    }
+    "<section class='rp' aria-label='Reports'><div class='rp-inner'><div class='rp-sheet'>${rp_header(ix, p, s)}${rp_controls(ix, p, s, r)}$pane</div></div></section>"
+}

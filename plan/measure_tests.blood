@@ -1,0 +1,417 @@
+namespace plan
+
+priv fn mt_p(x: f64, y: f64) -> Point {
+    Point { x, y }
+}
+
+priv fn mt_near(a: f64, b: f64) -> bool {
+    std.f64.abs(a - b) < 0.000001
+}
+
+priv fn mt_project(unit: str, scale: f64, sheet_repeat: u64, conditions: Vec<Condition>, marks: Vec<Mark>) -> Project {
+    Project {
+        unit: unit.clone(),
+        sheets: [Sheet {
+            id: 1,
+            name: "Sheet",
+            asset: "sheet.pdf",
+            width: 1000.0,
+            height: 1000.0,
+            scale,
+            repeat: sheet_repeat,
+        }],
+        conditions: conditions.clone(),
+        marks: marks.clone(),
+    }
+}
+
+priv fn mt_cond(id: u64, kind: str) -> Condition {
+    Condition { id, name: "Condition", kind: kind.clone(), color: "#000000" }
+}
+
+priv fn mt_mark(id: u64, condition: u64, kind: str, points: Vec<Point>) -> Mark {
+    Mark { id, sheet: 1, condition, kind: kind.clone(), points: points.clone() }
+}
+
+test "distance polygon area containment and polygon validity" {
+    assert mt_near(distance(mt_p(0.0, 0.0), mt_p(3.0, 4.0)), 5.0)
+    assert mt_near(distance(mt_p(-2.0, 1.0), mt_p(-2.0, 1.0)), 0.0)
+
+    let square = [mt_p(0.0, 0.0), mt_p(4.0, 0.0), mt_p(4.0, 3.0), mt_p(0.0, 3.0)].to_vec()
+    assert mt_near(polygon_area(square), 12.0)
+    let reversed = [mt_p(0.0, 0.0), mt_p(0.0, 3.0), mt_p(4.0, 3.0), mt_p(4.0, 0.0)].to_vec()
+    assert mt_near(polygon_area(reversed), 12.0)
+    assert mt_near(polygon_area([mt_p(0.0, 0.0), mt_p(4.0, 0.0), mt_p(0.0, 3.0)].to_vec()), 6.0)
+    assert polygon_area([mt_p(0.0, 0.0), mt_p(1.0, 1.0)].to_vec()) == 0.0
+
+    let room = [mt_p(0.0, 0.0), mt_p(10.0, 0.0), mt_p(10.0, 10.0), mt_p(0.0, 10.0)].to_vec()
+    assert contains_point(room, mt_p(5.0, 5.0))
+    assert contains_point(room, mt_p(5.0, 0.0))
+    assert contains_point(room, mt_p(0.0, 0.0))
+    assert !contains_point(room, mt_p(11.0, 5.0))
+    assert !contains_point(room, mt_p(5.0, -1.0))
+
+    let l_shape = [
+        mt_p(0.0, 0.0), mt_p(4.0, 0.0), mt_p(4.0, 1.0),
+        mt_p(1.0, 1.0), mt_p(1.0, 4.0), mt_p(0.0, 4.0),
+    ].to_vec()
+    assert mt_near(polygon_area(l_shape), 7.0)
+    assert valid_polygon(l_shape)
+    assert contains_point(l_shape, mt_p(0.5, 2.0))
+    assert !contains_point(l_shape, mt_p(2.0, 2.0))
+
+    assert valid_polygon(square)
+    assert !valid_polygon([mt_p(0.0, 0.0), mt_p(1.0, 0.0)].to_vec())
+    assert !valid_polygon([mt_p(0.0, 0.0), mt_p(1.0, 0.0), mt_p(2.0, 0.0)].to_vec())
+    assert !valid_polygon([mt_p(0.0, 0.0), mt_p(2.0, 2.0), mt_p(0.0, 2.0), mt_p(2.0, 0.0)].to_vec())
+    assert !valid_polygon([mt_p(0.0, 0.0), mt_p(1.0, 0.0), mt_p(1.0, 0.0), mt_p(0.0, 1.0)].to_vec())
+    assert !valid_polygon([mt_p(0.0, 0.0), mt_p(2.0, 0.0), mt_p(1.0, 1.0), mt_p(2.0, 2.0), mt_p(0.0, 2.0), mt_p(1.0, 1.0)].to_vec())
+    assert !valid_polygon([mt_p(0.0, 0.0), mt_p(2.0, 0.0), mt_p(1.0, 0.0), mt_p(1.0, 2.0)].to_vec())
+}
+
+test "line measures slope dimensions repeats and ignores waste" {
+    let c = Condition {
+        id: 2,
+        name: "Wall",
+        kind: "line",
+        color: "#000000",
+        height: 8.0,
+        depth: 0.5,
+        slope: 0.75,
+        waste: 15.0,
+        basis: "area",
+    }
+    let m = Mark {
+        id: 3,
+        sheet: 1,
+        condition: 2,
+        kind: "line",
+        points: [mt_p(0.0, 0.0), mt_p(4.0, 0.0)],
+        repeat: 2,
+    }
+    let p = mt_project("ft", 0.1, 3, [c], [m])
+    let r = measure(p, p.marks[0])
+    assert r.mark == 3 && r.condition == 2
+    assert r.warning.is_empty()
+    assert r.unit == "ft²"
+    assert mt_near(r.qty, 24.0)
+    assert mt_near(r.length, 3.0)
+    assert mt_near(r.area, 24.0)
+    assert mt_near(r.volume, 12.0)
+    assert r.count == 0.0
+    assert r.segments == 1
+}
+
+test "line primary counts segments on a polyline" {
+    let c = mt_cond(2, "line")
+    let m = mt_mark(3, 2, "line", [mt_p(0.0, 0.0), mt_p(3.0, 4.0), mt_p(6.0, 8.0)])
+    let p = mt_project("ft", 1.0, 1, [c], [m])
+    let r = measure(p, p.marks[0])
+    assert r.warning.is_empty()
+    assert r.unit == "ft"
+    assert mt_near(r.qty, 10.0)
+    assert mt_near(r.length, 10.0)
+    assert r.segments == 2
+}
+
+test "line missing scale warns and reports zero" {
+    let c = mt_cond(2, "line")
+    let m = mt_mark(3, 2, "line", [mt_p(0.0, 0.0), mt_p(4.0, 0.0)])
+    let p = mt_project("ft", 0.0, 1, [c], [m])
+    let r = measure(p, p.marks[0])
+    assert r.qty == 0.0
+    assert r.length == 0.0
+    assert r.area == 0.0
+    assert !r.warning.is_empty()
+    assert r.warning.contains("scale")
+}
+
+test "area subtracts holes scales by square and converts to volume" {
+    let c = Condition {
+        id: 2,
+        name: "Slab",
+        kind: "area",
+        color: "#000000",
+        depth: 0.2,
+        waste: 5.0,
+        basis: "area",
+    }
+    let m = Mark {
+        id: 3,
+        sheet: 1,
+        condition: 2,
+        kind: "area",
+        points: [mt_p(0.0, 0.0), mt_p(20.0, 0.0), mt_p(20.0, 10.0), mt_p(0.0, 10.0)],
+        holes: [[mt_p(2.0, 2.0), mt_p(4.0, 2.0), mt_p(4.0, 4.0), mt_p(2.0, 4.0)]],
+    }
+    let p = mt_project("m", 0.5, 2, [c], [m])
+    let r = measure(p, p.marks[0])
+    assert r.warning.is_empty()
+    assert r.unit == "m²"
+    assert mt_near(r.qty, 98.0)
+    assert mt_near(r.area, 98.0)
+    assert mt_near(r.volume, 19.6)
+    assert mt_near(r.length, 68.0)
+}
+
+test "area volume basis uses depth and cubic units" {
+    let c = Condition {
+        id: 2,
+        name: "Footing",
+        kind: "area",
+        color: "#000000",
+        depth: 0.5,
+        basis: "volume",
+    }
+    let m = Mark {
+        id: 3,
+        sheet: 1,
+        condition: 2,
+        kind: "area",
+        points: [mt_p(0.0, 0.0), mt_p(10.0, 0.0), mt_p(10.0, 10.0), mt_p(0.0, 10.0)],
+        holes: [[mt_p(4.0, 4.0), mt_p(6.0, 4.0), mt_p(6.0, 6.0), mt_p(4.0, 6.0)]],
+    }
+    let p = mt_project("ft", 1.0, 1, [c], [m])
+    let r = measure(p, p.marks[0])
+    assert r.warning.is_empty()
+    assert r.unit == "ft³"
+    assert mt_near(r.area, 96.0)
+    assert mt_near(r.qty, 48.0)
+    assert mt_near(r.volume, 48.0)
+}
+
+test "area invalid polygon and missing scale warn" {
+    let c = mt_cond(2, "area")
+    let bad = mt_mark(3, 2, "area", [mt_p(0.0, 0.0), mt_p(2.0, 2.0), mt_p(0.0, 2.0), mt_p(2.0, 0.0)])
+    let p_bad = mt_project("ft", 1.0, 1, [c], [bad])
+    let r_bad = measure(p_bad, p_bad.marks[0])
+    assert r_bad.qty == 0.0
+    assert r_bad.warning.contains("invalid polygon")
+
+    let c2 = mt_cond(2, "area")
+    let good = mt_mark(3, 2, "area", [mt_p(0.0, 0.0), mt_p(2.0, 0.0), mt_p(2.0, 2.0), mt_p(0.0, 2.0)])
+    let p_missing = mt_project("ft", 0.0, 1, [c2], [good])
+    let r_missing = measure(p_missing, p_missing.marks[0])
+    assert r_missing.qty == 0.0
+    assert r_missing.warning.contains("scale")
+}
+
+test "count repeats signs via deduct and needs no scale" {
+    let c = Condition {
+        id: 2,
+        name: "Door",
+        kind: "count",
+        color: "#000000",
+        height: 7.0,
+        width: 3.0,
+        depth: 0.5,
+        basis: "primary",
+    }
+    let m = Mark {
+        id: 3,
+        sheet: 1,
+        condition: 2,
+        kind: "count",
+        points: [mt_p(5.0, 5.0)],
+        repeat: 4,
+        deduct: true,
+    }
+    let p = mt_project("ft", 0.0, 2, [c], [m])
+    let r = measure(p, p.marks[0])
+    assert r.warning.is_empty()
+    assert r.unit == "ea"
+    assert mt_near(r.qty, -8.0)
+    assert mt_near(r.count, -8.0)
+    assert mt_near(r.area, -168.0)
+    assert mt_near(r.volume, -84.0)
+}
+
+test "an opening reduces the host once and has an independent positive rate" {
+    let host_c = mt_cond(2, "area")
+    let opening_c = Condition {
+        id: 3,
+        name: "Opening",
+        kind: "attachment",
+        color: "#000000",
+        width: 2.0,
+        height: 3.0,
+        basis: "area",
+    }
+    let host = Mark {
+        id: 4,
+        sheet: 1,
+        condition: 2,
+        kind: "area",
+        points: [mt_p(0.0, 0.0), mt_p(10.0, 0.0), mt_p(10.0, 10.0), mt_p(0.0, 10.0)],
+    }
+    let opening = Mark {
+        id: 5,
+        sheet: 1,
+        condition: 3,
+        kind: "attachment",
+        points: [mt_p(5.0, 5.0)],
+        parent: 4,
+        deduct: true,
+    }
+    let p = mt_project("ft", 1.0, 1, [host_c, opening_c], [host, opening])
+    let rh = measure(p, p.marks[0])
+    let ro = measure(p, p.marks[1])
+    assert rh.warning.is_empty()
+    assert ro.warning.is_empty()
+    assert rh.unit == "ft²"
+    assert mt_near(rh.qty, 94.0)
+    assert mt_near(rh.area, 94.0)
+    assert mt_near(rh.length, 40.0)
+    assert ro.unit == "ft²"
+    assert mt_near(ro.qty, 6.0)
+    assert mt_near(ro.area, 6.0)
+    assert ro.condition == 3
+    p.next = 6
+    p.conditions[0].material = 1000
+    assert report(p,1,0,"").subtotal == 94000
+    p.conditions[1].material = 1000
+    assert report(p,1,0,"").subtotal == 100000
+    p.conditions[1].width = 0.0
+    p.conditions[1].height = 0.0
+    assert validate(p) != ""
+    assert measure(p,p.marks[0]).qty == 100.0
+    assert !measure(p,p.marks[1]).warning.is_empty()
+}
+
+test "a wall opening reduces length by its width and volume by the wall thickness" {
+    let wall = mt_cond(2,"line")
+    wall.height = 10.0
+    wall.depth = 0.5
+    let door = mt_cond(3,"attachment")
+    door.width = 3.0
+    door.height = 7.0
+    door.basis = "count"
+    let host = mt_mark(4,2,"line",[mt_p(0.0,0.0),mt_p(10.0,0.0)])
+    let child = mt_mark(5,3,"attachment",[mt_p(3.0,0.0)])
+    child.parent = 4
+    child.deduct = true
+    let p = mt_project("ft",1.0,1,[wall,door],[host,child])
+    let net = measure(p,p.marks[0])
+    assert net.length == 7.0 && net.area == 79.0 && net.volume == 39.5
+    assert measure(p,p.marks[1]).qty == 1.0
+}
+
+test "hosted attachment without dimensions follows the host" {
+    let line_c = mt_cond(2, "line")
+    let attach_c = Condition {
+        id: 3,
+        name: "Attached",
+        kind: "attachment",
+        color: "#000000",
+        basis: "primary",
+    }
+    let host = Mark {
+        id: 4,
+        sheet: 1,
+        condition: 2,
+        kind: "line",
+        points: [mt_p(0.0, 0.0), mt_p(4.0, 0.0)],
+    }
+    let attached = Mark {
+        id: 5,
+        sheet: 1,
+        condition: 3,
+        kind: "attachment",
+        points: [mt_p(2.0, 0.0)],
+        parent: 4,
+        repeat: 2,
+    }
+    let p = mt_project("ft", 1.0, 1, [line_c, attach_c], [host, attached])
+    let rh = measure(p, p.marks[0])
+    let ra = measure(p, p.marks[1])
+    assert rh.warning.is_empty() && ra.warning.is_empty()
+    assert mt_near(rh.qty, 4.0)
+    assert ra.unit == "ft"
+    assert mt_near(ra.qty, 8.0)
+    assert mt_near(ra.length, 8.0)
+}
+
+test "hosted attachment count still deducts its area from a host area" {
+    let host_c = mt_cond(2, "area")
+    let opening_c = Condition {
+        id: 3,
+        name: "Door",
+        kind: "attachment",
+        color: "#000000",
+        width: 2.0,
+        height: 3.0,
+        basis: "count",
+    }
+    let host = Mark {
+        id: 4,
+        sheet: 1,
+        condition: 2,
+        kind: "area",
+        points: [mt_p(0.0, 0.0), mt_p(10.0, 0.0), mt_p(10.0, 10.0), mt_p(0.0, 10.0)],
+    }
+    let opening = Mark {
+        id: 5,
+        sheet: 1,
+        condition: 3,
+        kind: "attachment",
+        points: [mt_p(5.0, 5.0)],
+        parent: 4,
+        deduct: true,
+    }
+    let p = mt_project("ft", 1.0, 1, [host_c, opening_c], [host, opening])
+    let rh = measure(p, p.marks[0])
+    let ro = measure(p, p.marks[1])
+    assert mt_near(rh.qty, 94.0)
+    assert ro.unit == "ea"
+    assert mt_near(ro.qty, 1.0)
+    assert mt_near(ro.area, 6.0)
+}
+
+test "area explicit length basis reports perimeter in metric units" {
+    let c = Condition {
+        id: 2,
+        name: "Edge",
+        kind: "area",
+        color: "#000000",
+        basis: "length",
+    }
+    let m = Mark {
+        id: 3,
+        sheet: 1,
+        condition: 2,
+        kind: "area",
+        points: [mt_p(0.0, 0.0), mt_p(10.0, 0.0), mt_p(10.0, 10.0), mt_p(0.0, 10.0)],
+        holes: [[mt_p(4.0, 4.0), mt_p(6.0, 4.0), mt_p(6.0, 6.0), mt_p(4.0, 6.0)]],
+    }
+    let p = mt_project("m", 0.5, 2, [c], [m])
+    let r = measure(p, p.marks[0])
+    assert r.warning.is_empty()
+    assert r.unit == "m"
+    assert mt_near(r.area, 48.0)
+    assert mt_near(r.length, 48.0)
+    assert mt_near(r.qty, 48.0)
+}
+
+test "attachment missing parent warns and reports zero" {
+    let attach_c = Condition {
+        id: 3,
+        name: "Opening",
+        kind: "attachment",
+        color: "#000000",
+        width: 2.0,
+        height: 3.0,
+    }
+    let opening = Mark {
+        id: 5,
+        sheet: 1,
+        condition: 3,
+        kind: "attachment",
+        points: [mt_p(5.0, 5.0)],
+        parent: 99,
+        deduct: true,
+    }
+    let p = mt_project("ft", 1.0, 1, [attach_c], [opening])
+    let r = measure(p, p.marks[0])
+    assert r.qty == 0.0
+    assert r.warning.contains("missing parent")
+}

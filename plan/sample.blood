@@ -1,0 +1,41 @@
+namespace plan
+
+priv fn room(id: u64, condition: u64, name: str, x: f64, y: f64, right: f64, bottom: f64) -> Mark {
+    Mark { id, sheet:1, condition, kind:"area", area:name.clone(), points:[
+        Point {x,y},Point {x:right,y},Point {x:right,y:bottom},Point {x,y:bottom}
+    ] }
+}
+
+pub fn sample() -> Project {
+    let p = Project {
+        next:20, name:"Juniper House", number:"26-041", markup:12.0, tax:5.0,
+        notes:"Sample project. Check the kitchen extension on A102 before issuing the flooring order.",
+        sheets:[
+            Sheet {id:1,name:"A101 · Ground floor",asset:"sample-floor-plan",width:1200.0,height:840.0,scale:0.1,verified:true},
+            Sheet {id:2,name:"A102 · Revision 1",asset:"sample-site-plan",width:1200.0,height:840.0,scale:0.1,verified:true},
+            Sheet {id:3,name:"A501 · Section A–A",asset:"sample-elevation",width:1200.0,height:840.0,scale:0.1,verified:true}
+        ],
+        conditions:[
+            Condition {id:4,name:"White oak",kind:"area",color:"#168e77",layer:"Floor finishes",code:"09 64",waste:8.0,material:675,labor:310},
+            Condition {id:5,name:"Porcelain tile",kind:"area",color:"#8150ec",layer:"Floor finishes",code:"09 30",waste:10.0,material:540,labor:460},
+            Condition {id:6,name:"Wool carpet",kind:"area",color:"#337ee4",layer:"Floor finishes",code:"09 68",waste:5.0,material:370,labor:165},
+            Condition {id:7,name:"Base cabinets",kind:"line",color:"#db730d",layer:"Millwork",code:"12 35",material:19500,labor:4200,height:3.0},
+            Condition {id:8,name:"Interior doors",kind:"count",color:"#c84462",layer:"Openings",code:"08 14",material:29500,labor:12000,width:3.0,height:7.0}
+        ],
+        marks:[
+            room(9,5,"Kitchen",270.0,190.0,416.0,306.0),
+            room(10,4,"Dining",424.0,190.0,536.0,306.0),
+            room(11,6,"Study",544.0,190.0,690.0,286.0),
+            room(12,4,"Living",270.0,314.0,416.0,450.0),
+            room(13,4,"Foyer",424.0,314.0,536.0,450.0),
+            room(14,6,"Bedroom",544.0,286.0,690.0,394.0),
+            room(15,5,"Bath",544.0,402.0,690.0,450.0),
+            Mark {id:16,sheet:1,condition:7,kind:"line",area:"Kitchen",points:[Point{x:384.0,y:216.0},Point{x:296.0,y:216.0},Point{x:296.0,y:306.0}]}
+        ]
+    }
+    for pt in [Point{x:416.0,y:257.0},Point{x:467.0,y:306.0},Point{x:416.0,y:371.0},Point{x:536.0,y:217.0},Point{x:536.0,y:359.0},Point{x:569.0,y:394.0}] {
+        p.marks.push(Mark { id:p.next,sheet:1,condition:8,kind:"count",points:[pt] })
+        p.next += 1
+    }
+    p
+}

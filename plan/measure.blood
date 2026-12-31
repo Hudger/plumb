@@ -1,0 +1,567 @@
+namespace plan
+
+// Measurement primitives and takeoff readings.
+// Points are in drawing units; a sheet's scale converts drawing units to
+// project units. Condition dimensions are already in project units.
+
+priv const M_EPS: f64 = 1e-9
+
+priv struct MNotes {
+    text: str,
+}
+
+@derive(Copy)
+priv struct MBase {
+    length: f64,
+    area: f64,
+    volume: f64,
+    count: f64,
+    segments: u64,
+    primary: u64,
+    basis: u64,
+    sheet_repeat: u64,
+}
+
+priv fn m_add_warning(current: str, message: str) -> str {
+    if message.is_empty() { return current.clone() }
+    if current.is_empty() { return message.clone() }
+    if current.contains(message) { return current.clone() }
+    "${current}; ${message}"
+}
+
+priv fn m_note(mut notes: MNotes, message: str) {
+    let next = m_add_warning(notes.text, message)
+    notes.text = next
+}
+
+priv fn m_kind(kind: str) -> u64 {
+    if kind == "line" { return 1 }
+    if kind == "area" { return 2 }
+    if kind == "count" { return 3 }
+    if kind == "attachment" { return 4 }
+    0
+}
+
+priv fn m_basis(basis: str) -> u64 {
+    if basis == "primary" { return 0 }
+    if basis == "length" { return 1 }
+    if basis == "area" { return 2 }
+    if basis == "volume" { return 3 }
+    if basis == "count" { return 4 }
+    5
+}
+
+priv fn m_points_finite(points: Vec<Point>) -> bool {
+    for p in points {
+        if !p.x.is_finite() || !p.y.is_finite() { return false }
+    }
+    true
+}
+
+priv fn m_same_point(a: Point, b: Point) -> bool {
+    std.f64.abs(a.x - b.x) <= M_EPS && std.f64.abs(a.y - b.y) <= M_EPS
+}
+
+priv fn m_cross(a: Point, b: Point, c: Point) -> f64 {
+    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+}
+
+priv fn m_cross_zero(a: Point, b: Point, c: Point) -> bool {
+    std.f64.abs(m_cross(a, b, c)) <= M_EPS
+}
+
+priv fn m_on_segment(a: Point, b: Point, p: Point) -> bool {
+    if !m_cross_zero(a, b, p) { return false }
+    let min_x = std.f64.min(a.x, b.x) - M_EPS
+    let max_x = std.f64.max(a.x, b.x) + M_EPS
+    let min_y = std.f64.min(a.y, b.y) - M_EPS
+    let max_y = std.f64.max(a.y, b.y) + M_EPS
+    p.x >= min_x && p.x <= max_x && p.y >= min_y && p.y <= max_y
+}
+
+priv fn m_segments_intersect(a: Point, b: Point, c: Point, d: Point) -> bool {
+    let o1 = m_cross(a, b, c)
+    let o2 = m_cross(a, b, d)
+    let o3 = m_cross(c, d, a)
+    let o4 = m_cross(c, d, b)
+    let ab = (o1 > M_EPS && o2 < -M_EPS) || (o1 < -M_EPS && o2 > M_EPS)
+    let cd = (o3 > M_EPS && o4 < -M_EPS) || (o3 < -M_EPS && o4 > M_EPS)
+    if ab && cd { return true }
+    if std.f64.abs(o1) <= M_EPS && m_on_segment(a, b, c) { return true }
+    if std.f64.abs(o2) <= M_EPS && m_on_segment(a, b, d) { return true }
+    if std.f64.abs(o3) <= M_EPS && m_on_segment(c, d, a) { return true }
+    if std.f64.abs(o4) <= M_EPS && m_on_segment(c, d, b) { return true }
+    false
+}
+
+priv fn m_perimeter(points: Vec<Point>) -> f64 {
+    let n = points.len()
+    if n < 2 { return 0.0 }
+    let total: f64 = 0.0
+    for i in 0..n {
+        let j = if i + 1 == n { 0 } else { i + 1 }
+        total += distance(points[i], points[j])
+    }
+    total
+}
+
+priv fn m_zero(primary: u64, basis: u64, sheet_repeat: u64) -> MBase {
+    MBase {
+        length: 0.0,
+        area: 0.0,
+        volume: 0.0,
+        count: 0.0,
+        segments: 0,
+        primary,
+        basis,
+        sheet_repeat,
+    }
+}
+
+/// Euclidean distance in drawing units.
+pub fn distance(a: Point, b: Point) -> f64 {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    std.f64.sqrt(dx * dx + dy * dy)
+}
+
+/// Unsigned polygon area in square drawing units. Vertices are unclosed.
+pub fn polygon_area(points: Vec<Point>) -> f64 {
+    let n = points.len()
+    if n < 3 { return 0.0 }
+    if !m_points_finite(points) { return 0.0 }
+    let twice: f64 = 0.0
+    for i in 0..n {
+        let j = if i + 1 == n { 0 } else { i + 1 }
+        let a = points[i]
+        let b = points[j]
+        twice += a.x * b.y - b.x * a.y
+    }
+    std.f64.abs(twice) * 0.5
+}
+
+/// Point-in-polygon test with the boundary treated as inside.
+pub fn contains_point(points: Vec<Point>, pt: Point) -> bool {
+    let n = points.len()
+    if n < 3 { return false }
+    if !pt.x.is_finite() || !pt.y.is_finite() || !m_points_finite(points) { return false }
+    for i in 0..n {
+        let j = if i + 1 == n { 0 } else { i + 1 }
+        if m_same_point(points[i], points[j]) { continue }
+        if m_on_segment(points[i], points[j], pt) { return true }
+    }
+    let inside = false
+    let j = n - 1
+    for i in 0..n {
+        let a = points[i]
+        let b = points[j]
+        if (a.y > pt.y) != (b.y > pt.y) {
+            let x_cross = (b.x - a.x) * (pt.y - a.y) / (b.y - a.y) + a.x
+            if pt.x < x_cross { inside = !inside }
+        }
+        j = i
+    }
+    inside
+}
+
+/// Simple polygon check: finite, non-degenerate, no repeats, no edge crossings
+/// or overlapping adjacent edges. Vertices are unclosed.
+pub fn valid_polygon(points: Vec<Point>) -> bool {
+    let n = points.len()
+    if n < 3 { return false }
+    if !m_points_finite(points) { return false }
+    for i in 0..n {
+        let j = if i + 1 == n { 0 } else { i + 1 }
+        if m_same_point(points[i], points[j]) { return false }
+    }
+    for i in 0..n {
+        for j in 0..n {
+            if j <= i { continue }
+            let adjacent = j == i + 1 || (i == 0 && j == n - 1)
+            if !adjacent && m_same_point(points[i], points[j]) { return false }
+        }
+    }
+    let min_x = points[0].x
+    let max_x = points[0].x
+    let min_y = points[0].y
+    let max_y = points[0].y
+    let twice: f64 = 0.0
+    for i in 0..n {
+        let p = points[i]
+        if p.x < min_x { min_x = p.x }
+        if p.x > max_x { max_x = p.x }
+        if p.y < min_y { min_y = p.y }
+        if p.y > max_y { max_y = p.y }
+        let j = if i + 1 == n { 0 } else { i + 1 }
+        let q = points[j]
+        twice += p.x * q.y - q.x * p.y
+    }
+    let extent = std.f64.max(max_x - min_x, max_y - min_y)
+    if extent <= M_EPS { return false }
+    if std.f64.abs(twice) <= M_EPS * extent * extent { return false }
+    for i in 0..n {
+        let i2 = if i + 1 == n { 0 } else { i + 1 }
+        let a = points[i]
+        let b = points[i2]
+        for j in 0..n {
+            if j <= i { continue }
+            let j2 = if j + 1 == n { 0 } else { j + 1 }
+            let c = points[j]
+            let d = points[j2]
+            let adjacent = j == i + 1 || (i == 0 && j == n - 1)
+            if !adjacent {
+                if m_segments_intersect(a, b, c, d) { return false }
+                continue
+            }
+            if j == i + 1 {
+                if m_cross_zero(a, b, d) {
+                    let ux = b.x - a.x
+                    let uy = b.y - a.y
+                    let vx = d.x - b.x
+                    let vy = d.y - b.y
+                    if ux * vx + uy * vy < -M_EPS { return false }
+                }
+            } else {
+                if m_cross_zero(c, a, b) {
+                    let ux = a.x - c.x
+                    let uy = a.y - c.y
+                    let vx = b.x - a.x
+                    let vy = b.y - a.y
+                    if ux * vx + uy * vy < -M_EPS { return false }
+                }
+            }
+        }
+    }
+    true
+}
+
+priv fn m_linear_unit(p: Project) -> str {
+    if p.unit == "m" { return "m" }
+    if p.unit == "ft" { return "ft" }
+    if p.unit.trim().is_empty() { return "ft" }
+    p.unit.clone()
+}
+
+priv fn m_area_unit(p: Project) -> str {
+    if p.unit == "m" { return "m²" }
+    if p.unit == "ft" { return "ft²" }
+    if p.unit.trim().is_empty() { return "ft²" }
+    "${p.unit}²"
+}
+
+priv fn m_volume_unit(p: Project) -> str {
+    if p.unit == "m" { return "m³" }
+    if p.unit == "ft" { return "ft³" }
+    if p.unit.trim().is_empty() { return "ft³" }
+    "${p.unit}³"
+}
+
+priv fn m_base_of(p: Project, m: Mark, depth: u64, mut notes: MNotes) -> MBase {
+    let has_condition = false
+    let cond_kind: u64 = 0
+    let basis: u64 = 0
+    let height: f64 = 0.0
+    let width: f64 = 0.0
+    let depth_size: f64 = 0.0
+    let slope: f64 = 0.0
+    let slope_bad = false
+    for c in p.conditions {
+        if c.id == m.condition && !has_condition {
+            has_condition = true
+            cond_kind = m_kind(c.kind)
+            basis = m_basis(c.basis)
+            if c.height.is_finite() && c.height > 0.0 { height = c.height }
+            if c.width.is_finite() && c.width > 0.0 { width = c.width }
+            if c.depth.is_finite() && c.depth > 0.0 { depth_size = c.depth }
+            if c.slope.is_finite() {
+                slope = c.slope
+            } else {
+                slope_bad = true
+            }
+        }
+    }
+    if !has_condition { m_note(mut notes, "missing condition") }
+    if basis == 5 { m_note(mut notes, "invalid basis") }
+    if slope_bad { m_note(mut notes, "invalid slope") }
+
+    let has_sheet = false
+    let sheet_repeat: u64 = 1
+    let scale: f64 = 0.0
+    for s in p.sheets {
+        if s.id == m.sheet && !has_sheet {
+            has_sheet = true
+            sheet_repeat = s.repeat
+            scale = s.scale
+        }
+    }
+    if !has_sheet { m_note(mut notes, "missing sheet") }
+    let scale_ok = has_sheet && scale.is_finite() && scale > 0.0
+    let slope_factor = if slope == 0.0 { 1.0 } else { std.f64.sqrt(1.0 + slope * slope) }
+
+    let kind = m_kind(m.kind)
+    if kind == 0 { kind = cond_kind }
+    if kind == 0 {
+        m_note(mut notes, "unknown kind")
+        return m_zero(4, basis, sheet_repeat)
+    }
+
+    if kind == 1 {
+        let n = m.points.len()
+        let segments = if n > 1 { n - 1 } else { 0 }
+        if n < 2 {
+            m_note(mut notes, "line needs two points")
+            return m_zero(1, basis, sheet_repeat)
+        }
+        if !m_points_finite(m.points) {
+            m_note(mut notes, "invalid points")
+            return m_zero(1, basis, sheet_repeat)
+        }
+        if !scale_ok { m_note(mut notes, "missing scale") }
+        let raw: f64 = 0.0
+        for i in 1..n {
+            raw += distance(m.points[i - 1], m.points[i])
+        }
+        let length = if scale_ok { raw * scale * slope_factor } else { 0.0 }
+        let area = if height > 0.0 { length * height } else { 0.0 }
+        let volume = if area > 0.0 && depth_size > 0.0 {
+            area * depth_size
+        } else if area > 0.0 && width > 0.0 {
+            area * width
+        } else if width > 0.0 && depth_size > 0.0 {
+            length * width * depth_size
+        } else {
+            0.0
+        }
+        return MBase {
+            length,
+            area,
+            volume,
+            count: 0.0,
+            segments,
+            primary: 1,
+            basis,
+            sheet_repeat,
+        }
+    }
+
+    if kind == 2 {
+        if !scale_ok { m_note(mut notes, "missing scale") }
+        if !valid_polygon(m.points) {
+            m_note(mut notes, "invalid polygon")
+            return m_zero(2, basis, sheet_repeat)
+        }
+        let total_area: f64 = 0.0
+        let total_length: f64 = 0.0
+        let s2 = if scale_ok { scale * scale } else { 0.0 }
+        if scale_ok {
+            total_area = polygon_area(m.points) * s2 * slope_factor
+            total_length = m_perimeter(m.points) * scale * slope_factor
+        }
+        for hole in m.holes {
+            if !valid_polygon(hole) {
+                m_note(mut notes, "invalid hole")
+            } else if scale_ok {
+                total_area -= polygon_area(hole) * s2 * slope_factor
+                total_length += m_perimeter(hole) * scale * slope_factor
+            }
+        }
+        if total_area < 0.0 {
+            total_area = 0.0
+            m_note(mut notes, "holes exceed area")
+        }
+        let volume = if depth_size > 0.0 { total_area * depth_size } else { 0.0 }
+        return MBase {
+            length: total_length,
+            area: total_area,
+            volume,
+            count: 0.0,
+            segments: 0,
+            primary: 2,
+            basis,
+            sheet_repeat,
+        }
+    }
+
+    if kind == 3 {
+        let count: f64 = 1.0
+        let area = if width > 0.0 && height > 0.0 { width * height } else { 0.0 }
+        let volume = if area > 0.0 && depth_size > 0.0 { area * depth_size } else { 0.0 }
+        return MBase {
+            length: 0.0,
+            area,
+            volume,
+            count,
+            segments: 0,
+            primary: 4,
+            basis,
+            sheet_repeat,
+        }
+    }
+
+    if kind == 4 {
+        if m.parent == 0 {
+            m_note(mut notes, "missing parent")
+            return m_zero(4, basis, sheet_repeat)
+        }
+        if m.parent == m.id {
+            m_note(mut notes, "attachment cycle")
+            return m_zero(4, basis, sheet_repeat)
+        }
+        if depth > 16 {
+            m_note(mut notes, "attachment cycle")
+            return m_zero(4, basis, sheet_repeat)
+        }
+        let dim_area = if width > 0.0 && height > 0.0 { width * height } else { 0.0 }
+        let dim_linear = if width > 0.0 && height <= 0.0 {
+            width
+        } else if height > 0.0 && width <= 0.0 {
+            height
+        } else {
+            0.0
+        }
+        if dim_area > 0.0 || dim_linear > 0.0 {
+            let host_found = false
+            for host in p.marks {
+                if host.id == m.parent && host.id != m.id { host_found = true }
+            }
+            if !host_found {
+                m_note(mut notes, "missing parent")
+                return m_zero(4, basis, sheet_repeat)
+            }
+            if dim_area > 0.0 {
+                let volume = if depth_size > 0.0 { dim_area * depth_size } else { 0.0 }
+                return MBase {
+                    length: width,
+                    area: dim_area,
+                    volume,
+                    count: 1.0,
+                    segments: 0,
+                    primary: 2,
+                    basis,
+                    sheet_repeat,
+                }
+            }
+            return MBase {
+                length: dim_linear,
+                area: 0.0,
+                volume: 0.0,
+                count: 1.0,
+                segments: 0,
+                primary: 1,
+                basis,
+                sheet_repeat,
+            }
+        }
+        if m.deduct {
+            m_note(mut notes, "Set explicit opening dimensions before deducting from the host.")
+            return m_zero(4, basis, sheet_repeat)
+        }
+        let host_found = false
+        let host_base = m_zero(1, 0, 1)
+        for host in p.marks {
+            if host.id == m.parent && host.id != m.id && !host_found {
+                host_found = true
+                host_base = m_base_of(p, host, depth + 1, mut notes)
+            }
+        }
+        if !host_found {
+            m_note(mut notes, "missing parent")
+            return m_zero(4, basis, sheet_repeat)
+        }
+        if depth_size > 0.0 {
+            let volume = if host_base.area > 0.0 { host_base.area * depth_size } else { host_base.volume }
+            return MBase {
+                length: host_base.length,
+                area: host_base.area,
+                volume,
+                count: 1.0,
+                segments: 0,
+                primary: host_base.primary,
+                basis,
+                sheet_repeat,
+            }
+        }
+        return MBase {
+            length: host_base.length,
+            area: host_base.area,
+            volume: host_base.volume,
+            count: 1.0,
+            segments: 0,
+            primary: host_base.primary,
+            basis,
+            sheet_repeat,
+        }
+    }
+
+    m_zero(4, basis, sheet_repeat)
+}
+
+/// A hosted opening reduces its host once. Its own installation is priced separately.
+pub fn measure(p: Project, m: Mark) -> Reading {
+    let notes = MNotes { text: "" }
+    let base = m_base_of(p, m, 0, mut notes)
+    let repeat = m.repeat.to_f64() * base.sheet_repeat.to_f64()
+    let length = base.length * repeat
+    let area = base.area * repeat
+    let volume = base.volume * repeat
+    let count = base.count * repeat
+
+    let kind = m_kind(m.kind)
+    if kind == 1 || kind == 2 {
+        for child in p.marks {
+            if child.kind != "attachment" || child.parent != m.id || !child.deduct || child.id == m.id { continue }
+            let child_notes = MNotes { text: "" }
+            let child_base = m_base_of(p, child, 1, mut child_notes)
+            let child_repeat = child.repeat.to_f64() * child_base.sheet_repeat.to_f64()
+            if kind == 1 { length -= child_base.length * child_repeat }
+            if base.area > 0.0 { area -= child_base.area * child_repeat }
+            if base.area > 0.0 && child_base.area > 0.0 {
+                volume -= child_base.area * (base.volume / base.area) * child_repeat
+            } else if base.length > 0.0 && child_base.length > 0.0 {
+                volume -= child_base.length * (base.volume / base.length) * child_repeat
+            }
+        }
+        if length < 0.0 || area < 0.0 || volume < -0.000001 {
+            m_note(mut notes,"Opening deductions exceed the host. Check dimensions and repeats.")
+        }
+        length = std.f64.max(0.0,length)
+        area = std.f64.max(0.0,area)
+        volume = std.f64.max(0.0,volume)
+    }
+
+    if m.deduct && kind != 4 {
+        length = -length
+        area = -area
+        volume = -volume
+        count = -count
+    }
+
+    let selected = if base.basis == 0 || base.basis == 5 { base.primary } else { base.basis }
+    let qty: f64 = 0.0
+    let unit: str = ""
+    if selected == 1 {
+        qty = length
+        unit = m_linear_unit(p)
+    } else if selected == 2 {
+        qty = area
+        unit = m_area_unit(p)
+    } else if selected == 3 {
+        qty = volume
+        unit = m_volume_unit(p)
+    } else if selected == 4 {
+        qty = count
+        unit = "ea"
+    }
+    Reading {
+        mark: m.id,
+        condition: m.condition,
+        qty,
+        unit,
+        length,
+        area,
+        volume,
+        count,
+        segments: base.segments,
+        warning: notes.text.clone(),
+    }
+}

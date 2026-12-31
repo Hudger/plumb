@@ -1,0 +1,150 @@
+namespace desk
+
+priv fn tool(s: View, key: str, glyph: str, label: str, short: bool = false) -> str {
+    let css = if s.tool == key { "tool active" } else { "tool" }
+    loom_draft.button("tool:$key",label,glyph,css,0,short)
+}
+
+priv fn small(action: str, title: str, glyph: str, id: u64 = 0) -> str {
+    loom_draft.button(action,title,glyph,"square",id,true)
+}
+
+priv fn header(p: plan.Project, s: View) -> str {
+    web.render_html { v =>
+        v.header(class:"mast") { v =>
+            v.div(class:"identity") { v =>
+                v.html(web.Html.trusted(loom_draft.button("projects","Plumb","drafting-compass","brand")))
+                v.html(web.Html.trusted(loom_draft.button("project-edit",p.name,"chevron-down","job")))
+            }
+            v.nav(label:"Workspace") { v =>
+                loom_draft.segment(mut v,"Takeoff","tab:takeoff",s.tab == "takeoff")
+                loom_draft.segment(mut v,"Summary","tab:summary",s.tab == "summary")
+                loom_draft.segment(mut v,"Estimate","tab:estimate",s.tab == "estimate")
+                loom_draft.segment(mut v,"Review","tab:review",s.tab == "review")
+            }
+            v.div(class:"actions") { v =>
+                if p.locked { v.html(web.Html.trusted(loom_draft.button("unlock","Locked","lock-keyhole"))) }
+                v.html(web.Html.trusted(small("history","Revision history","history")))
+                v.html(web.Html.trusted(small("more","Project menu","ellipsis")))
+                v.html(web.Html.trusted(loom_draft.button("export","Export","upload","primary")))
+            }
+        }
+    }
+}
+
+priv fn condition_row(c: plan.Condition, s: View, r: plan.Report) -> str {
+    let qty = "—"
+    for line in r.lines {
+        if line.condition == c.id { qty = "${plan.number(line.qty)} ${html.escape_text(line.unit)}" }
+    }
+    let active = if s.condition == c.id { "current" } else { "" }
+    let symbol = match c.kind { "line" => "waypoints", "area" => "pentagon", "attachment" => "door-open", _ => "circle-dot" }
+    let status = if c.locked { loom_draft.icon("lock-keyhole") } else { "" }
+    let id = c.id
+    let eye = if c.hidden { "eye-off" } else { "eye" }
+    let name = html.escape_text(c.name)
+    let color = html.escape_attr(c.color)
+    let hidden = if c.hidden { "dimmed" } else { "" }
+    "<div class='condition $active $hidden'><button class='pick' data-action='condition' data-id='$id'><b class='swatch' style='--pen:$color'>${loom_draft.icon(symbol)}</b><span>$name$status</span><strong>$qty</strong></button>${small("visibility","Toggle visibility",eye,id)}${small("condition-edit","Edit condition","ellipsis",id)}</div>"
+}
+
+priv fn rail(p: plan.Project, s: View, r: plan.Report) -> str {
+    let rows = ""
+    let layers: Vec<str> = []
+    for c in p.conditions {
+        if layers.contains(c.layer) { continue }
+        layers.push(c.layer.clone())
+        let label = if c.layer.is_empty() { "General" } else { html.escape_text(c.layer) }
+        rows.push("<details open class='layer' data-layer='${c.id}'><summary>${loom_draft.icon("chevron-down")}$label${small("toggle-layer","Show or hide layer","layers",c.id)}</summary>")
+        for item in p.conditions {
+            if item.layer == c.layer { rows.push(condition_row(item,s,r)) }
+        }
+        rows.push("</details>")
+    }
+    if p.conditions.is_empty() { rows = "<p class='empty'>Add a condition for the work you want to measure.</p>" }
+    let sheets = ""
+    let folder = ""
+    for page in p.sheets {
+        if page.folder != folder && !page.folder.is_empty() {
+            sheets.push("<div class='folder'>${html.escape_text(page.folder)}</div>")
+        }
+        folder = page.folder.clone()
+        let css = if s.sheet == page.id { "sheet active" } else { "sheet" }
+        let icon = if page.verified { "file-check-2" } else { "file" }
+        sheets.push("<div class='sheetrow'>${loom_draft.button("sheet",page.name,icon,css,page.id)}${small("sheet-edit","Sheet settings","ellipsis",page.id)}</div>")
+    }
+    let amount = plan.money(r.total)
+    let scope = loom_draft.option("0","Base bid","${s.bid}")
+    for b in p.bids { scope.push(loom_draft.option("${b.id}",b.name,"${s.bid}")) }
+    let bid = "<div class='scope'><select data-view='bid' aria-label='Bid'>$scope</select>${small("bid-new","New alternate or change order","plus")}</div>"
+    "<aside class='rail'>$bid<div class='rail-title'><h2>Sheets <small>${p.sheets.len()}</small></h2>${small("import","Import plans","file-plus-2")}</div><div class='sheets'>$sheets</div><div class='rail-title split'><h2>Conditions <small>${p.conditions.len()}</small></h2>${small("condition-new","New condition","plus")}</div><div class='conditions'>$rows</div><button class='sum' data-action='tab:estimate'><span>Sheet total</span><strong>$amount</strong>${loom_draft.icon("arrow-up-right")}</button></aside>"
+}
+
+priv fn toolbar(s: View) -> str {
+    let primary = tool(s,"select","mouse-pointer-2","Select",true)
+    primary.push(tool(s,"pan","hand","Pan",true))
+    primary.push("<hr>")
+    primary.push(tool(s,"line","waypoints","Line"))
+    primary.push(tool(s,"area","pentagon","Area"))
+    primary.push(tool(s,"count","circle-dot","Count"))
+    primary.push(tool(s,"attachment","door-open","Opening",true))
+    primary.push("<hr>")
+    primary.push(tool(s,"scale","ruler","Scale"))
+    primary.push(loom_draft.button("markup","Markup","pencil-line"))
+    primary.push(small("batch","Find symbols or repeat a group","square-dashed-mouse-pointer"))
+    primary.push(small("compare","Compare revisions","layers"))
+    primary.push(small("find","Find on plans","search"))
+    primary.push("<span class='spacer'></span>")
+    primary.push(small("undo","Undo","undo-2"))
+    primary.push(small("redo","Redo","redo-2"))
+    primary.push(small("fit","Fit sheet","scan"))
+    "<div class='toolbar'>$primary</div>"
+}
+
+priv fn selection(p: plan.Project, s: View, r: plan.Report) -> str {
+    if s.selected == 0 { return "" }
+    for m in p.marks {
+        if m.id != s.selected { continue }
+        let name = m.kind.clone()
+        for c in p.conditions { if c.id == m.condition { name = c.name.clone() } }
+        let value = ""
+        for reading in r.readings {
+            if reading.mark == m.id { value = "${plan.number(reading.qty)} ${html.escape_text(reading.unit)}" }
+        }
+        let tools = small("mark-edit","Edit mark","sliders-horizontal")
+        tools.push(small("duplicate","Duplicate","copy"))
+        if m.kind == "area" { tools.push(small("tool:backout","Cut out opening","square-dashed")) }
+        if m.kind == "area" || m.kind == "line" { tools.push(small("tool:split","Split","scissors")) }
+        if m.kind == "link" { tools.push(small("sheet","Follow link","external-link",m.target)) }
+        tools.push(small("mark-more","More actions","ellipsis"))
+        tools.push(small("delete","Delete","trash-2"))
+        tools.push(small("clear","Deselect","x"))
+        return "<div class='inspect'><strong>${html.escape_text(name)}</strong><span>$value</span>$tools</div>"
+    }
+    ""
+}
+
+priv fn drawing(p: plan.Project, s: View, r: plan.Report) -> str {
+    let side = rail(p,s,r)
+    let inner = "<div class='blank'><h2>Bring in your first sheet</h2>${loom_draft.button("import","Import plans","file-plus-2","primary")}</div>"
+    for page in p.sheets {
+        if page.id != s.sheet { continue }
+        let scale = if page.scale > 0.0 {
+            if page.verified { "Scale verified" } else { "Verify scale" }
+        } else { "Set scale" }
+        let status = if page.verified { "circle-check" } else { "triangle-alert" }
+        let w = page.width
+        let h = page.height
+        let nav = "${small("previous","Previous sheet","chevron-left")}${loom_draft.button("sheet-edit",page.name,"","sheet-title")}${small("next","Next sheet","chevron-right")}"
+        let controls = "${small("zoom-out","Zoom out","minus")}<button data-action='fit' id='zoom'>Fit</button>${small("zoom-in","Zoom in","plus")}"
+        let bar = "<footer class='status'>$nav<span id='hint' role='status'></span>${loom_draft.button("tool:scale",scale,status)}<hr>$controls</footer>"
+        let ink = overlay(p,s,r)
+        inner = "${toolbar(s)}<div id='stage' tabindex='0' aria-label='Plan drawing'><div id='paper' style='width:${w}px;height:${h}px'><img id='base' alt='Plan' draggable='false'><canvas id='compare' hidden></canvas><svg id='drawing' xmlns='http://www.w3.org/2000/svg' viewBox='0 0 $w $h'>$ink<g id='preview'></g></svg></div>${selection(p,s,r)}</div>$bar"
+    }
+    "<main class='workspace'>$side<section class='drawing'>$inner</section></main>"
+}
+
+pub fn screen(p: plan.Project, s: View, r: plan.Report) -> str {
+    let content = if s.tab == "takeoff" { drawing(p,s,r) } else { reports(p,s,r) }
+    "${header(p,s)}$content"
+}

@@ -1,0 +1,115 @@
+namespace plan
+
+test "rate templates leave the old job and its private metadata behind" {
+    let p = sample()
+    p.client = "Client"
+    p.locked = true
+    p.conditions[0].hidden = true
+    let template = rate_template(p)
+    assert validate(template) == ""
+    assert template.marks.is_empty() && template.sheets.is_empty() && template.bids.is_empty()
+    assert template.client.is_empty() && template.notes.is_empty() && template.name == "New project"
+    assert template.next == 6 && template.conditions[0].material == 675
+    assert !template.conditions[0].hidden && !template.locked && p.conditions[0].hidden
+}
+
+test "sheet order does not reassign marks or change prices" {
+    let p = sample()
+    let a = Action { op:"sheet",sheet:1 }
+    a.fields.insert("position","3")
+    assert apply(mut p,a) == ""
+    assert p.sheets[0].id == 2 && p.sheets[2].id == 1
+    assert report(p,1,0,"").total == 1867059
+    a.fields.insert("position","0")
+    assert apply(mut p,a) != "" && p.sheets[2].id == 1
+    a.fields.insert("position","1")
+    assert apply(mut p,a) == "" && p.sheets[0].id == 1
+}
+
+test "printed scale uses sheet density and must be verified again" {
+    let p = sample()
+    let a = Action { op:"scale",sheet:1 }
+    a.fields.insert("preset","48")
+    assert apply(mut p,a) != ""
+    assert p.sheets[0].verified
+    p.sheets[0].ppi = 100.0
+    assert apply(mut p,a) == ""
+    assert p.sheets[0].scale == 0.04
+    assert !p.sheets[0].verified
+    p.unit = "m"
+    a.fields.insert("preset","100")
+    assert apply(mut p,a) == ""
+    assert (p.sheets[0].scale-0.0254).abs() < 0.00000001
+}
+
+test "batch counts are atomic and layer visibility leaves pricing intact" {
+    let p = sample()
+    let a = Action { op:"counts",sheet:1,condition:8,points:[Point{x:10.0,y:10.0},Point{x:2000.0,y:0.0}] }
+    assert apply(mut p,a) != ""
+    assert p.marks.len() == 14
+    a.points[1].x = 200.0
+    assert apply(mut p,a) == ""
+    assert report(p,1,0,"").lines[4].qty == 8.0
+    let price = report(p,1,0,"").total
+    let layer = Action { op:"layer" }
+    layer.fields.insert("layer","Openings")
+    layer.fields.insert("hidden","yes")
+    assert apply(mut p,layer) == ""
+    assert p.conditions[4].hidden
+    assert report(p,1,0,"").total == price
+    assert apply(mut p,a) != ""
+    assert p.marks.len() == 16
+}
+
+test "numbers reconcile with drawing, sheet and bid scope" {
+    let p = sample()
+    assert validate(p) == ""
+    let floor = report(p,1,0,"")
+    assert floor.total == 1867059
+    assert floor.lines[0].qty == 480.8
+    assert floor.lines[1].qty == 239.44
+    assert floor.lines[3].qty == 17.8
+    assert report(p,2,0,"").total == 0
+    assert report(p,0,0,"Kitchen").lines[1].qty == 169.36
+    let a = Action { op:"bid" }
+    a.fields.insert("name","Added opening")
+    assert apply(mut p,a) == ""
+    let bid = p.next-1
+    assert apply(mut p,Action { op:"draw",sheet:1,bid,condition:8,points:[Point{x:1.0,y:2.0}] }) == ""
+    assert report(p,0,ACCEPTED_BID,"").total == floor.total
+    a.id = bid
+    a.fields.insert("accepted","yes")
+    assert apply(mut p,a) == ""
+    assert report(p,0,ACCEPTED_BID,"").total > floor.total
+    assert report(p,0,0,"").total == floor.total
+}
+
+test "two point calibration changes dimensions but not counts" {
+    let p = sample()
+    let a = Action { op:"scale",sheet:1,points:[Point{x:0.0,y:0.0},Point{x:30.0,y:40.0}] }
+    a.fields.insert("distance","10")
+    assert apply(mut p,a) == ""
+    assert p.sheets[0].scale == 0.2
+    assert !p.sheets[0].verified
+    let result = report(p,1,0,"")
+    assert result.lines[4].qty == 6.0
+    assert result.lines[3].qty == 35.6
+    assert result.lines[0].qty == 1923.2
+    assert !result.issues.is_empty()
+}
+
+test "invalid scale, negative rate and locked changes preserve the last valid project" {
+    let p = sample()
+    let original = std.json.encode(p)
+    let a = Action { op:"scale",sheet:1,points:[Point{x:30.0,y:40.0},Point{x:30.0,y:40.0}] }
+    a.fields.insert("distance","10")
+    assert apply(mut p,a) != ""
+    let b = Action { op:"condition",id:4 }
+    b.fields.insert("labor","-5.12")
+    assert apply(mut p,b) != ""
+    assert std.json.encode(p) == original
+    assert apply(mut p,Action {op:"lock"}) == ""
+    assert apply(mut p,Action {op:"delete",id:9}) != ""
+    assert apply(mut p,Action {op:"unlock"}) == ""
+    assert std.json.encode(p) == original
+}

@@ -1,0 +1,574 @@
+namespace plan
+
+priv fn et_square() -> Vec<Point> {
+    let pts: Vec<Point> = [
+        Point { x: 0.0, y: 0.0 },
+        Point { x: 10.0, y: 0.0 },
+        Point { x: 10.0, y: 10.0 },
+        Point { x: 0.0, y: 10.0 },
+    ]
+    pts
+}
+
+priv fn et_close(a: f64, b: f64) -> bool {
+    std.f64.abs(a - b) <= 0.0001
+}
+
+priv fn et_base() -> Project {
+    let sheets: Vec<Sheet> = [
+        Sheet { id: 1, name: "Main", asset: "main.pdf", width: 100.0, height: 100.0 },
+        Sheet { id: 2, name: "Second", asset: "second.pdf", width: 100.0, height: 100.0 },
+    ]
+    let conditions: Vec<Condition> = [
+        Condition { id: 1, name: "Floor", kind: "area", color: "#112233" },
+        Condition { id: 2, name: "Wall", kind: "line", color: "#445566" },
+        Condition { id: 3, name: "Locked", kind: "area", color: "#778899", locked: true },
+    ]
+    Project { next: 100, sheets: sheets, conditions: conditions, marks: [] }
+}
+
+priv fn et_mark(id: u64, sheet: u64, condition: u64, kind: str, pts: Vec<Point>) -> Mark {
+    Mark { id: id, sheet: sheet, condition: condition, kind: kind.clone(), points: pts.clone() }
+}
+
+priv fn et_fields(pairs: Vec<(str, str)>) -> Map<str, str> {
+    let m = Map.new<str, str>()
+    let i: u64 = 0
+    while i < pairs.len() {
+        m.insert(pairs[i].0.clone(), pairs[i].1.clone())
+        i += 1
+    }
+    m
+}
+
+priv fn et_find(p: Project, id: u64) -> u64 {
+    let i: u64 = 0
+    while i < p.marks.len() {
+        if p.marks[i].id == id {
+            return i
+        }
+        i += 1
+    }
+    99999
+}
+
+test "edit move translates points and holes" {
+    let p = et_base()
+    let m = et_mark(1, 1, 1, "area", et_square())
+    m.holes.push([
+        Point { x: 2.0, y: 2.0 },
+        Point { x: 4.0, y: 2.0 },
+        Point { x: 4.0, y: 4.0 },
+        Point { x: 2.0, y: 4.0 },
+    ])
+    p.marks.push(move m)
+    let a = Action { op: "move", id: 1, points: [Point { x: 3.0, y: -2.0 }] }
+    let err = edit(mut p, a)
+    assert err == ""
+    assert et_close(p.marks[0].points[0].x, 3.0)
+    assert et_close(p.marks[0].points[0].y, -2.0)
+    assert et_close(p.marks[0].points[2].x, 13.0)
+    assert et_close(p.marks[0].holes[0][0].x, 5.0)
+    assert et_close(p.marks[0].holes[0][0].y, 0.0)
+    assert p.next == 100
+}
+
+test "edit move rejects locked condition" {
+    let p = et_base()
+    p.marks.push(et_mark(1, 1, 3, "area", et_square()))
+    let a = Action { op: "move", id: 1, points: [Point { x: 1.0, y: 1.0 }] }
+    let err = edit(mut p, a)
+    assert err != ""
+    assert err.contains("locked")
+    assert et_close(p.marks[0].points[0].x, 0.0)
+}
+
+test "edit move carries host attachments" {
+    let p = et_base()
+    p.marks.push(et_mark(1, 1, 1, "area", et_square()))
+    let child = Mark {
+        id: 2,
+        sheet: 1,
+        condition: 1,
+        kind: "attachment",
+        points: [Point { x: 5.0, y: 5.0 }],
+        parent: 1,
+    }
+    p.marks.push(move child)
+    let a = Action { op: "move", id: 1, points: [Point { x: 2.0, y: 3.0 }] }
+    let err = edit(mut p, a)
+    assert err == ""
+    assert et_close(p.marks[1].points[0].x, 7.0)
+    assert et_close(p.marks[1].points[0].y, 8.0)
+}
+
+test "edit move rejects locked attachment" {
+    let p = et_base()
+    p.marks.push(et_mark(1, 1, 1, "area", et_square()))
+    let child = Mark {
+        id: 2,
+        sheet: 1,
+        condition: 3,
+        kind: "attachment",
+        points: [Point { x: 5.0, y: 5.0 }],
+        parent: 1,
+    }
+    p.marks.push(move child)
+    let a = Action { op: "move", id: 1, points: [Point { x: 2.0, y: 3.0 }] }
+    let err = edit(mut p, a)
+    assert err != ""
+    assert err.contains("locked")
+    assert et_close(p.marks[0].points[0].x, 0.0)
+    assert et_close(p.marks[1].points[0].x, 5.0)
+}
+
+test "edit vertices replaces line and validates area" {
+    let p = et_base()
+    p.marks.push(et_mark(1, 1, 1, "area", et_square()))
+    p.marks.push(et_mark(2, 1, 2, "line", [Point { x: 0.0, y: 0.0 }, Point { x: 1.0, y: 1.0 }]))
+    let a = Action {
+        op: "vertices",
+        id: 2,
+        points: [Point { x: 0.0, y: 0.0 }, Point { x: 5.0, y: 0.0 }, Point { x: 5.0, y: 5.0 }],
+    }
+    assert edit(mut p, a) == ""
+    assert p.marks[1].points.len() == 3
+    assert et_close(p.marks[1].points[2].y, 5.0)
+    let area_ok = Action {
+        op: "vertices",
+        id: 1,
+        points: [
+            Point { x: 2.0, y: 2.0 },
+            Point { x: 8.0, y: 2.0 },
+            Point { x: 8.0, y: 8.0 },
+            Point { x: 2.0, y: 8.0 },
+        ],
+    }
+    assert edit(mut p, area_ok) == ""
+    assert p.marks[0].points.len() == 4
+    assert et_close(p.marks[0].points[0].x, 2.0)
+    let bad = Action { op: "vertices", id: 1, points: [Point { x: 0.0, y: 0.0 }, Point { x: 1.0, y: 1.0 }] }
+    let err = edit(mut p, bad)
+    assert err != ""
+    assert p.marks[0].points.len() == 4
+}
+
+test "edit vertices rejects hole outside new outline" {
+    let p = et_base()
+    let m = et_mark(1, 1, 1, "area", et_square())
+    m.holes.push([
+        Point { x: 7.0, y: 7.0 },
+        Point { x: 9.0, y: 7.0 },
+        Point { x: 9.0, y: 9.0 },
+        Point { x: 7.0, y: 9.0 },
+    ])
+    p.marks.push(move m)
+    let a = Action {
+        op: "vertices",
+        id: 1,
+        points: [
+            Point { x: 0.0, y: 0.0 },
+            Point { x: 5.0, y: 0.0 },
+            Point { x: 5.0, y: 5.0 },
+            Point { x: 0.0, y: 5.0 },
+        ],
+    }
+    let err = edit(mut p, a)
+    assert err != ""
+    assert p.marks[0].points.len() == 4
+    assert et_close(p.marks[0].points[2].x, 10.0)
+}
+
+test "edit delete cascades host attachments and respects lock" {
+    let p = et_base()
+    p.marks.push(et_mark(1, 1, 1, "area", et_square()))
+    let child = Mark {
+        id: 2,
+        sheet: 1,
+        condition: 1,
+        kind: "attachment",
+        points: [Point { x: 5.0, y: 5.0 }],
+        parent: 1,
+    }
+    p.marks.push(move child)
+    p.marks.push(et_mark(3, 1, 1, "line", [Point { x: 0.0, y: 0.0 }, Point { x: 1.0, y: 1.0 }]))
+    let a = Action { op: "delete", id: 1 }
+    assert edit(mut p, a) == ""
+    assert p.marks.len() == 1
+    assert p.marks[0].id == 3
+
+    let locked_p = et_base()
+    locked_p.marks.push(et_mark(1, 1, 3, "area", et_square()))
+    let bad = Action { op: "delete", id: 1 }
+    let err = edit(mut locked_p, bad)
+    assert err != ""
+    assert locked_p.marks.len() == 1
+}
+
+test "edit duplicate offsets ids attachments and sheet" {
+    let p = et_base()
+    p.next = 50
+    p.marks.push(et_mark(1, 1, 1, "area", et_square()))
+    let child = Mark {
+        id: 2,
+        sheet: 1,
+        condition: 1,
+        kind: "attachment",
+        points: [Point { x: 5.0, y: 5.0 }],
+        parent: 1,
+    }
+    p.marks.push(move child)
+    let a = Action { op: "duplicate", id: 1, sheet: 2, points: [Point { x: 4.0, y: 6.0 }] }
+    assert edit(mut p, a) == ""
+    assert p.marks.len() == 4
+    assert p.next == 52
+    let host = et_find(p, 50)
+    let kid = et_find(p, 51)
+    assert host != 99999
+    assert kid != 99999
+    assert p.marks[host].sheet == 2
+    assert p.marks[kid].sheet == 2
+    assert p.marks[kid].parent == 50
+    assert et_close(p.marks[host].points[1].x, 14.0)
+    assert et_close(p.marks[host].points[1].y, 6.0)
+    assert et_close(p.marks[kid].points[0].x, 9.0)
+    assert et_close(p.marks[kid].points[0].y, 11.0)
+}
+
+test "edit duplicate uses default offset and validates sheet" {
+    let p = et_base()
+    p.next = 7
+    p.marks.push(et_mark(1, 1, 1, "area", et_square()))
+    let bad = Action { op: "duplicate", id: 1, sheet: 99 }
+    let err = edit(mut p, bad)
+    assert err != ""
+    assert p.marks.len() == 1
+    assert p.next == 7
+    let a = Action { op: "duplicate", id: 1 }
+    assert edit(mut p, a) == ""
+    assert p.marks.len() == 2
+    assert p.marks[1].id == 7
+    assert p.next == 8
+    assert et_close(p.marks[1].points[0].x, 12.0)
+    assert et_close(p.marks[1].points[0].y, 12.0)
+    assert p.marks[1].sheet == 1
+}
+
+test "edit duplicate handles multiple targets in order" {
+    let p = et_base()
+    p.next = 20
+    p.marks.push(et_mark(1, 1, 1, "area", et_square()))
+    p.marks.push(et_mark(2, 1, 1, "area", et_square()))
+    let a = Action { op: "duplicate", ids: [1, 2] }
+    assert edit(mut p, a) == ""
+    assert p.next == 22
+    assert p.marks[2].id == 20
+    assert p.marks[3].id == 21
+}
+
+test "edit reassign requires matching kind and unlocked conditions" {
+    let p = et_base()
+    let other = Condition { id: 4, name: "Tile", kind: "area", color: "#fff" }
+    p.conditions.push(move other)
+    p.marks.push(et_mark(1, 1, 1, "area", et_square()))
+    p.marks.push(et_mark(2, 1, 2, "line", [Point { x: 0.0, y: 0.0 }, Point { x: 1.0, y: 1.0 }]))
+    let a = Action { op: "reassign", id: 1, condition: 4 }
+    assert edit(mut p, a) == ""
+    assert p.marks[0].condition == 4
+    let wrong = Action { op: "reassign", id: 2, condition: 4 }
+    let err = edit(mut p, wrong)
+    assert err != ""
+    assert p.marks[1].condition == 2
+    let locked = Action { op: "reassign", id: 1, condition: 3 }
+    let err2 = edit(mut p, locked)
+    assert err2 != ""
+    assert p.marks[0].condition == 4
+    let from_locked = et_base()
+    from_locked.marks.push(et_mark(5, 1, 3, "area", et_square()))
+    let from_locked_action = Action { op: "reassign", id: 5, condition: 1 }
+    let err3 = edit(mut from_locked, from_locked_action)
+    assert err3 != ""
+    assert from_locked.marks[0].condition == 3
+}
+
+test "edit split splits line at nearest point and at vertex" {
+    let p = et_base()
+    p.next = 10
+    p.marks.push(et_mark(1, 1, 2, "line", [
+        Point { x: 0.0, y: 0.0 },
+        Point { x: 10.0, y: 0.0 },
+        Point { x: 10.0, y: 10.0 },
+    ]))
+    let a = Action { op: "split", id: 1, points: [Point { x: 4.0, y: 2.0 }] }
+    assert edit(mut p, a) == ""
+    assert p.marks.len() == 2
+    assert p.next == 11
+    assert p.marks[0].points.len() == 2
+    assert et_close(p.marks[0].points[1].x, 4.0)
+    assert et_close(p.marks[0].points[1].y, 0.0)
+    assert p.marks[1].id == 10
+    assert p.marks[1].points.len() == 3
+    assert et_close(p.marks[1].points[0].x, 4.0)
+    assert et_close(p.marks[1].points[0].y, 0.0)
+
+    let p2 = et_base()
+    p2.next = 5
+    p2.marks.push(et_mark(1, 1, 2, "line", [
+        Point { x: 0.0, y: 0.0 },
+        Point { x: 10.0, y: 0.0 },
+        Point { x: 10.0, y: 10.0 },
+    ]))
+    let b = Action { op: "split", id: 1, points: [Point { x: 10.0, y: 0.0 }] }
+    assert edit(mut p2, b) == ""
+    assert p2.marks[0].points.len() == 2
+    assert p2.marks[1].points.len() == 2
+    assert et_close(p2.marks[1].points[0].x, 10.0)
+    assert et_close(p2.marks[1].points[1].y, 10.0)
+
+    let p3 = et_base()
+    p3.marks.push(et_mark(1, 1, 2, "line", [Point { x: 0.0, y: 0.0 }, Point { x: 10.0, y: 0.0 }]))
+    let endpoint = Action { op: "split", id: 1, points: [Point { x: 0.0, y: 0.0 }] }
+    let err = edit(mut p3, endpoint)
+    assert err != ""
+    assert p3.marks.len() == 1
+}
+
+test "edit split splits area with cut and assigns holes" {
+    let p = et_base()
+    p.next = 30
+    let m = et_mark(1, 1, 1, "area", et_square())
+    m.holes.push([
+        Point { x: 1.0, y: 1.0 },
+        Point { x: 2.0, y: 1.0 },
+        Point { x: 2.0, y: 2.0 },
+        Point { x: 1.0, y: 2.0 },
+    ])
+    m.holes.push([
+        Point { x: 8.0, y: 8.0 },
+        Point { x: 8.0, y: 9.0 },
+        Point { x: 9.0, y: 9.0 },
+        Point { x: 9.0, y: 8.0 },
+    ])
+    p.marks.push(move m)
+    let a = Action {
+        op: "split",
+        id: 1,
+        points: [Point { x: 5.0, y: -2.0 }, Point { x: 5.0, y: 12.0 }],
+    }
+    assert edit(mut p, a) == ""
+    assert p.marks.len() == 2
+    assert p.next == 31
+    assert et_close(polygon_area(p.marks[0].points), 50.0)
+    assert et_close(polygon_area(p.marks[1].points), 50.0)
+    assert p.marks[0].id == 1
+    assert p.marks[1].id == 30
+    assert p.marks[0].holes.len() == 1
+    assert p.marks[1].holes.len() == 1
+    assert p.marks[0].holes[0][0].x < 5.0
+    assert p.marks[1].holes[0][0].x > 5.0
+}
+
+test "edit split area rejects crossing hole and non cuts" {
+    let p = et_base()
+    let m = et_mark(1, 1, 1, "area", et_square())
+    m.holes.push([
+        Point { x: 4.0, y: 4.0 },
+        Point { x: 6.0, y: 4.0 },
+        Point { x: 6.0, y: 6.0 },
+        Point { x: 4.0, y: 6.0 },
+    ])
+    p.marks.push(move m)
+    let a = Action {
+        op: "split",
+        id: 1,
+        points: [Point { x: 5.0, y: -2.0 }, Point { x: 5.0, y: 12.0 }],
+    }
+    let err = edit(mut p, a)
+    assert err != ""
+    assert err.contains("hole")
+    assert p.marks.len() == 1
+    assert p.marks[0].holes.len() == 1
+
+    let p2 = et_base()
+    p2.marks.push(et_mark(1, 1, 1, "area", et_square()))
+    let miss = Action {
+        op: "split",
+        id: 1,
+        points: [Point { x: 20.0, y: -2.0 }, Point { x: 20.0, y: 12.0 }],
+    }
+    let err2 = edit(mut p2, miss)
+    assert err2 != ""
+    assert p2.marks.len() == 1
+}
+
+test "edit simplify removes duplicates and collinear points" {
+    let p = et_base()
+    p.marks.push(et_mark(1, 1, 1, "area", [
+        Point { x: 0.0, y: 0.0 },
+        Point { x: 0.0, y: 0.0 },
+        Point { x: 5.0, y: 0.0 },
+        Point { x: 10.0, y: 0.0 },
+        Point { x: 10.0, y: 10.0 },
+        Point { x: 0.0, y: 10.0 },
+    ]))
+    p.marks.push(et_mark(2, 1, 2, "line", [
+        Point { x: 0.0, y: 0.0 },
+        Point { x: 3.0, y: 0.0 },
+        Point { x: 6.0, y: 0.0 },
+        Point { x: 6.0, y: 4.0 },
+    ]))
+    let a = Action { op: "simplify", ids: [1, 2] }
+    assert edit(mut p, a) == ""
+    assert p.marks[0].points.len() == 4
+    assert et_close(polygon_area(p.marks[0].points), 100.0)
+    assert p.marks[1].points.len() == 3
+    assert et_close(p.marks[1].points[1].x, 6.0)
+    assert et_close(p.marks[1].points[1].y, 0.0)
+}
+
+test "edit backout adds contained hole and rejects bad holes" {
+    let p = et_base()
+    p.marks.push(et_mark(1, 1, 1, "area", et_square()))
+    let hole: Vec<Point> = [
+        Point { x: 2.0, y: 2.0 },
+        Point { x: 4.0, y: 2.0 },
+        Point { x: 4.0, y: 4.0 },
+        Point { x: 2.0, y: 4.0 },
+    ]
+    let a = Action { op: "backout", id: 1, points: hole.clone() }
+    assert edit(mut p, a) == ""
+    assert p.marks[0].holes.len() == 1
+    assert et_close(polygon_area(p.marks[0].holes[0]), 4.0)
+
+    let overlap = Action { op: "backout", id: 1, points: hole.clone() }
+    let err = edit(mut p, overlap)
+    assert err != ""
+    assert p.marks[0].holes.len() == 1
+
+    let outside = Action {
+        op: "backout",
+        id: 1,
+        points: [
+            Point { x: 20.0, y: 20.0 },
+            Point { x: 22.0, y: 20.0 },
+            Point { x: 22.0, y: 22.0 },
+            Point { x: 20.0, y: 22.0 },
+        ],
+    }
+    let err2 = edit(mut p, outside)
+    assert err2 != ""
+    assert p.marks[0].holes.len() == 1
+
+    let tiny = Action { op: "backout", id: 1, points: [Point { x: 1.0, y: 1.0 }, Point { x: 2.0, y: 1.0 }] }
+    let err3 = edit(mut p, tiny)
+    assert err3 != ""
+    assert p.marks[0].holes.len() == 1
+
+    let line_p = et_base()
+    line_p.marks.push(et_mark(2, 1, 2, "line", [Point { x: 0.0, y: 0.0 }, Point { x: 1.0, y: 1.0 }]))
+    let bad_kind = Action { op: "backout", id: 2, points: hole.clone() }
+    let err4 = edit(mut line_p, bad_kind)
+    assert err4 != ""
+    assert line_p.marks[0].holes.len() == 0
+}
+
+test "edit assign updates fields single and multiple" {
+    let p = et_base()
+    p.marks.push(et_mark(1, 1, 1, "area", et_square()))
+    p.marks.push(et_mark(2, 1, 1, "area", et_square()))
+    let fields = et_fields([
+        ("area", "Kitchen"),
+        ("text", "Backsplash"),
+        ("repeat", "3"),
+        ("deduct", "yes"),
+    ])
+    let a = Action { op: "assign", id: 1, fields: fields }
+    assert edit(mut p, a) == ""
+    assert p.marks[0].area == "Kitchen"
+    assert p.marks[0].text == "Backsplash"
+    assert p.marks[0].repeat == 3
+    assert p.marks[0].deduct
+    assert p.marks[1].area == ""
+
+    let fields2 = et_fields([("repeat", "2"), ("deduct", "no")])
+    let b = Action { op: "assign", ids: [1, 2], fields: fields2 }
+    assert edit(mut p, b) == ""
+    assert p.marks[0].repeat == 2
+    assert !p.marks[0].deduct
+    assert p.marks[1].repeat == 2
+
+    let bad_repeat = et_fields([("repeat", "0")])
+    let c = Action { op: "assign", id: 1, fields: bad_repeat }
+    assert edit(mut p, c) != ""
+    let bad_bool = et_fields([("deduct", "maybe")])
+    let d = Action { op: "assign", id: 1, fields: bad_bool }
+    assert edit(mut p, d) != ""
+    let unknown = et_fields([("color", "red")])
+    let e = Action { op: "assign", id: 1, fields: unknown }
+    let err = edit(mut p, e)
+    assert err.contains("unknown")
+    assert p.marks[0].repeat == 2
+}
+
+test "edit assign respects locked condition and clears text" {
+    let p = et_base()
+    let m = et_mark(1, 1, 1, "area", et_square())
+    m.text = "old"
+    p.marks.push(move m)
+    p.marks.push(et_mark(2, 1, 3, "area", et_square()))
+    let clear = Action { op: "assign", id: 1, fields: et_fields([("text", "")]) }
+    assert edit(mut p, clear) == ""
+    assert p.marks[0].text == ""
+    let locked = Action { op: "assign", id: 2, fields: et_fields([("area", "Nope")]) }
+    let err = edit(mut p, locked)
+    assert err != ""
+    assert err.contains("locked")
+    assert p.marks[1].area == ""
+}
+
+test "edit returns errors for unknown op and missing marks" {
+    let p = et_base()
+    let a = Action { op: "explode", id: 1 }
+    let err = edit(mut p, a)
+    assert err != ""
+    assert err.contains("unknown")
+    let b = Action { op: "move", id: 77, points: [Point { x: 1.0, y: 1.0 }] }
+    let err2 = edit(mut p, b)
+    assert err2.contains("not found")
+    let c = Action { op: "move", points: [Point { x: 1.0, y: 1.0 }] }
+    let err3 = edit(mut p, c)
+    assert err3 != ""
+}
+test "edit duplicate preserves link target and only parent attachments follow host" {
+    let p = et_base()
+    p.next = 50
+    p.marks.push(et_mark(1, 1, 1, "area", et_square()))
+    p.marks.push(Mark {
+        id: 2,
+        sheet: 1,
+        condition: 0,
+        kind: "link",
+        points: [Point { x: 5.0, y: 5.0 }],
+        target: 2,
+    })
+    let a = Action { op: "duplicate", ids: [1, 2], points: [Point { x: 1.0, y: 1.0 }] }
+    assert edit(mut p, a) == ""
+    let copy_link = et_find(p, 51)
+    assert copy_link != 99999
+    assert p.marks[copy_link].target == 2
+
+    let p2 = et_base()
+    p2.marks.push(et_mark(1, 1, 1, "area", et_square()))
+    p2.marks.push(Mark {
+        id: 2,
+        sheet: 1,
+        condition: 0,
+        kind: "link",
+        points: [Point { x: 5.0, y: 5.0 }],
+        target: 1,
+    })
+    let move_action = Action { op: "move", id: 1, points: [Point { x: 2.0, y: 2.0 }] }
+    assert edit(mut p2, move_action) == ""
+    assert et_close(p2.marks[1].points[0].x, 5.0)
+    assert et_close(p2.marks[1].points[0].y, 5.0)
+}
