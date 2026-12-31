@@ -1,4 +1,4 @@
-import test from 'node:test';
+import { test, onTestFinished } from 'bun:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -165,10 +165,10 @@ function call(lines, name, args) {
   return id;
 }
 
-test('tile_layout is the seventh read-only tool and lays out an area with the real engine', { skip: SKIP_NO_AGENT }, async (t) => {
+test('tile_layout is the seventh read-only tool and lays out an area with the real engine', { skip: SKIP_NO_AGENT }, async () => {
   const dbPath = path.join(makeTempDir(), 'plumb.sqlite');
   const store = openStore(dbPath);
-  t.after(() => store.close());
+  onTestFinished(() => store.close());
 
   const p1 = store.create(makeProject({ name: 'Project One' }));
   const p2 = store.create(makeProject({ name: 'Project Two' }));
@@ -272,10 +272,10 @@ test('tile_layout is the seventh read-only tool and lays out an area with the re
   assert.deepEqual(after.project, p1.project);
 });
 
-test('tile_layout rejects pitched and non-area marks and stays readable after bid acceptance', { skip: SKIP_NO_AGENT }, async (t) => {
+test('tile_layout rejects pitched and non-area marks and stays readable after bid acceptance', { skip: SKIP_NO_AGENT }, async () => {
   const dbPath = path.join(makeTempDir(), 'plumb.sqlite');
   const store = openStore(dbPath);
-  t.after(() => store.close());
+  onTestFinished(() => store.close());
 
   const base = makeProject();
   const pitchedCondition = { ...base.conditions[0], id: 6, name: 'Roof Tile', slope: 0.5 };
@@ -317,10 +317,10 @@ test('tile_layout rejects pitched and non-area marks and stays readable after bi
   assert.equal(store.read(created.id).rev, 1);
 });
 
-test('agent policy allows transform and sheet image fields and denies sheet preparation, sharing, and asset writes', { skip: SKIP_NO_AGENT }, async (t) => {
+test('agent policy allows transform and sheet image fields and denies sheet preparation, sharing, and asset writes', { skip: SKIP_NO_AGENT }, async () => {
   const dbPath = path.join(makeTempDir(), 'plumb.sqlite');
   const store = openStore(dbPath);
-  t.after(() => store.close());
+  onTestFinished(() => store.close());
 
   const created = store.create(makeProject());
   const writeGrant = store.issue(created.id, true, 30);

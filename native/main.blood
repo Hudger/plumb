@@ -1,0 +1,103 @@
+namespace studio
+
+priv fn close_helper(move child: std.sys.IoChild) needs {std.sys.Process,std.sys.Stdio} {
+    child.close_stdin()
+    let result = try child.wait_within(3000000000)
+    if result is .Ok(.Some(_)) {
+        let _ = try child.wait()
+    } else {
+        std.sys.Stdio.eprintln("Plumb: the workspace helper did not close normally.")
+        child.abort()
+    }
+}
+
+priv fn command(mut s: State,mut child: std.sys.IoChild) needs {ui.WindowHost} {
+    if s.command=="secret:paste" {
+        s.command=""
+        if s.chat_open && s.chat.screen=="custom" {
+            if ui.engine.host_clipboard_read(s.window) is .Some(t) {
+                let key=sec_clean_insert("",t.trim())
+                if !key.is_empty() { edit(mut s,"api_key",key) }
+            }
+        }
+    } else if s.command=="copy-grant" || s.command=="copy-db" {
+        let text=if s.command=="copy-grant" {s.grant.clone()} else {s.db_path.clone()}
+        s.command=""
+        if text.is_empty() || !ui.engine.host_clipboard_write(s.window,text) { s.error="Could not copy to the clipboard."; return }
+        s.status="Copied to clipboard"
+    } else {
+        dispatch(mut s,mut child)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let qa = args.len()==1 && args[0]=="--qa"
+        let smoke = args.len()==1 && args[0]=="--smoke"
+        if !args.is_empty() && !qa && !smoke { std.sys.Stdio.eprintln("usage: Plumb [--qa | --smoke]"); return 2u8 }
+        let bun = std.sys.Env.var("PLUMB_BUN") ?? "bun"
+        let cmd = std.sys.command(bun)
+        cmd.args = ["desktop/host.mjs"]
+        if qa || smoke { cmd.args.push("--qa") }
+        let options = std.sys.SpawnOptions.piped()
+        options.stderr = .Inherit
+        let child = std.sys.spawn_io(cmd,options) catch { std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("Plumb needs the bundled workspace helper. Launch with bun run start.")
+            return 1u8
+        } }
+        defer close_helper(move child)
+        let s = State { command:"startup" }
+        dispatch(mut s,mut child)
+        if s.id.is_empty() || !s.error.is_empty() {
+            std.sys.Stdio.eprintln("Could not open workspace: ${s.error}")
+            return 1u8
+        }
+        provide { ui.WindowHost } {
+            let r = if qa && std.os.target() is .Linux {
+                ui.app.Runner.open_headless<ui.app.Main,Msg>(.Scale1x)
+            } else { ui.app.Runner.open<ui.app.Main,Msg>() }
+            defer r.close()
+            let _ = r.font(ui.FACE_USER,"target/manrope.woff2",0u8)
+            let step = 0u64
+            let redraw = true
+            r.set_idle_wait_ms(if qa || smoke { 24u64 } else { 250u64 })
+            while r.next(
+                mut s,
+                { st, mut sh => { sh.window_with(ui.app.MAIN,"Plumb",ui.app.WindowSpec {
+                    kind:.Standard {initial_size:ui.Size {w:1480.0,h:960.0}},
+                    theme:if st.dark { .Dark } else { .Light }
+                }) } },
+                { _id, st, mut v => { draw(st,mut v) } },
+                { mut st, move msg, mut _cmds => { update(mut st,move msg) } },
+            ) {
+                let handle = r.window_handle(ui.app.MAIN)
+                if handle == 0 { continue }
+                if s.window != handle { s.window = handle; s.refresh = true; s.image = ui.ImageId.none() }
+                if s.command.is_empty() && s.chat.busy { s.command = "chat"; s.argument = "poll" }
+                if !s.command.is_empty() {
+                    command(mut s,mut child)
+                    r.set_idle_wait_ms(if qa || smoke { 24u64 } else if s.chat.busy { 85u64 } else { 250u64 })
+                    r.invalidate(ui.app.MAIN)
+                }
+                if s.refresh { paint_sheet(mut s,mut r,mut child); r.invalidate(ui.app.MAIN) }
+                if qa || smoke {
+                    if !s.error.is_empty() { std.sys.Stdio.eprintln("QA step $step: ${s.error}"); return 1u8 }
+                    if redraw { redraw = false; r.invalidate(ui.app.MAIN); continue }
+                    if smoke {
+                        if s.image.is_none() { return 1u8 }
+                        std.sys.Stdio.eprintln("PASS native window and drawing")
+                        return 0u8
+                    }
+                    if !qa_turn(mut s,mut r,step) { std.sys.Stdio.eprintln("Failed native step $step"); return 1u8 }
+                    if step == QA_LAST { std.sys.Stdio.eprintln("PASS native desktop journey"); return 0u8 }
+                    step += 1
+                    redraw = true
+                    r.invalidate(ui.app.MAIN)
+                }
+            }
+            if qa || smoke { return 1u8 }
+        }
+        0u8
+    }
+}

@@ -1,0 +1,311 @@
+namespace studio
+
+priv fn ft_state() -> State {
+    State { project: plan.sample(), sheet: 1 }
+}
+
+priv fn field_text(s: State, key: str) -> str {
+    s.action.fields.get(key) ?? "<missing>"
+}
+
+test "project panel seeds from the project and queues op project on save" {
+    let s = ft_state()
+    open_form(mut s, "project")
+    assert s.panel == "project"
+    assert value(s, "name") == "Juniper House"
+    assert value(s, "unit") == "ft"
+    assert value(s, "markup") == "12"
+    assert value(s, "tax") == "5"
+    assert form_action(mut s, "form:pick-unit", 1)
+    assert value(s, "unit") == "m"
+    edit(mut s, "name", "Juniper House II")
+    assert form_action(mut s, "form:save", 0)
+    assert s.command == "apply" && s.action.op == "project"
+    assert field_text(s, "name") == "Juniper House II"
+    assert field_text(s, "unit") == "m"
+    assert s.panel == "" && s.error == ""
+}
+
+test "project save rejects tax over 100 without queueing" {
+    let s = ft_state()
+    open_form(mut s, "project")
+    edit(mut s, "tax", "101")
+    assert form_action(mut s, "form:save", 0)
+    assert s.command == "" && s.action.op == ""
+    assert s.panel == "project" && !s.error.is_empty()
+}
+
+test "new project panel sets command new with op project" {
+    let s = ft_state()
+    open_form(mut s, "new")
+    assert value(s, "name") == "New project"
+    assert value(s, "status") == "Bidding"
+    edit(mut s, "client", "Acme Builders")
+    assert form_action(mut s, "form:save", 0)
+    assert s.command == "new" && s.action.op == "project"
+    assert field_text(s, "client") == "Acme Builders"
+    assert field_text(s, "name") == "New project"
+    assert s.panel == ""
+}
+
+test "new condition preselects kind from the tool and queues id 0" {
+    let s = ft_state()
+    s.tool = "area"
+    open_form(mut s, "condition", 0)
+    assert value(s, "kind") == "area"
+    assert value(s, "color") == "#7342f4"
+    assert value(s, "basis") == "primary"
+    edit(mut s, "name", "Stone floor")
+    edit(mut s, "material", "12.50")
+    assert form_action(mut s, "form:pick-kind", 1)
+    assert value(s, "kind") == "line"
+    assert form_action(mut s, "form:save", 0)
+    assert s.command == "apply" && s.action.op == "condition" && s.action.id == 0
+    assert field_text(s, "name") == "Stone floor"
+    assert field_text(s, "kind") == "line"
+    assert field_text(s, "material") == "12.50"
+}
+
+test "existing condition seeds rates as plain dollars and saves by id" {
+    let s = ft_state()
+    open_form(mut s, "condition", 4)
+    assert s.condition == 4 && s.editing == 4
+    assert value(s, "name") == "White oak"
+    assert value(s, "kind") == "area"
+    assert value(s, "material") == "6.75"
+    assert value(s, "labor") == "3.1"
+    edit(mut s, "waste", "9")
+    assert form_action(mut s, "form:save", 0)
+    assert s.action.op == "condition" && s.action.id == 4
+    assert field_text(s, "waste") == "9"
+    assert plan.apply(mut s.project, s.action.clone()) == ""
+    assert s.project.conditions[0].waste == 9.0
+    assert s.project.conditions[0].material == 675u64
+}
+
+test "condition save rejects a bad color and an empty name" {
+    let s = ft_state()
+    open_form(mut s, "condition", 4)
+    edit(mut s, "color", "red")
+    assert form_action(mut s, "form:save", 0)
+    assert s.command == "" && s.panel == "condition" && !s.error.is_empty()
+    edit(mut s, "color", "#168e77")
+    edit(mut s, "name", "")
+    assert form_action(mut s, "form:save", 0)
+    assert s.command == "" && !s.error.is_empty()
+}
+
+test "bid panel defaults accepted to no and queues by id" {
+    let s = ft_state()
+    s.project.bids.push(plan.Bid { id: 30, name: "Alternate 1", kind: "alternate" })
+    open_form(mut s, "bid", 30)
+    assert value(s, "name") == "Alternate 1"
+    assert value(s, "accepted") == "no"
+    assert form_action(mut s, "form:pick-bidkind", 1)
+    assert value(s, "kind") == "change"
+    assert form_action(mut s, "form:save", 0)
+    assert s.action.op == "bid" && s.action.id == 30
+    assert field_text(s, "kind") == "change"
+    assert field_text(s, "accepted") == "no"
+}
+
+test "sheet panel seeds position and queues sheet fields" {
+    let s = ft_state()
+    open_form(mut s, "sheet", 2)
+    assert s.sheet == 2
+    assert value(s, "name").contains("A102")
+    assert value(s, "position") == "2"
+    assert form_action(mut s, "form:pick-rotation", 1)
+    assert value(s, "rotation") == "90"
+    assert form_action(mut s, "form:save", 0)
+    assert s.action.op == "sheet" && s.action.sheet == 2
+    assert field_text(s, "rotation") == "90"
+    assert field_text(s, "position") == "2"
+}
+
+test "printed scale preset queues scale without verified" {
+    let s = ft_state()
+    s.project.sheets[0].ppi = 100.0
+    open_form(mut s, "sheet", 1)
+    assert form_action(mut s, "form:pick-preset", 6)
+    assert value(s, "preset") == "48"
+    assert form_action(mut s, "form:preset", 1)
+    assert s.command == "apply" && s.action.op == "scale" && s.action.sheet == 1
+    assert field_text(s, "preset") == "48"
+    assert !s.action.fields.contains("verified")
+}
+
+test "access ops are left for the host" {
+    let s = ft_state()
+    open_form(mut s, "sheet", 1)
+    assert !form_action(mut s, "replace-sheet", 1)
+    assert !form_action(mut s, "share-scale", 1)
+    assert !form_action(mut s, "suggest-sheet", 1)
+    assert !form_action(mut s, "image", 1)
+    open_form(mut s, "condition", 0)
+    assert !form_action(mut s, "suggest-condition", 0)
+    open_form(mut s, "image", 1)
+    assert !form_action(mut s, "tool:deskew", 1)
+    assert !form_action(mut s, "unknown-op", 0)
+}
+
+test "image panel seeds values, saves yes-no fields and resets explicitly" {
+    let s = ft_state()
+    open_form(mut s, "image", 1)
+    assert value(s, "brightness") == "100"
+    assert value(s, "invert") == "no"
+    assert form_action(mut s, "form:yes-invert", 1)
+    assert value(s, "invert") == "yes"
+    edit(mut s, "brightness", "10")
+    assert form_action(mut s, "form:save", 0)
+    assert s.command == "" && !s.error.is_empty()
+    edit(mut s, "brightness", "110")
+    assert form_action(mut s, "form:save", 0)
+    assert s.action.op == "sheet" && s.action.sheet == 1
+    assert field_text(s, "invert") == "yes"
+    assert field_text(s, "brightness") == "110"
+    open_form(mut s, "image", 1)
+    assert form_action(mut s, "form:reset-image", 1)
+    assert s.action.op == "sheet"
+    assert field_text(s, "brightness") == "100"
+    assert field_text(s, "mirrorX") == "no"
+    assert field_text(s, "deskew") == "0"
+}
+
+test "scale panel keeps tool and points, then queues the measured distance" {
+    let s = ft_state()
+    s.tool = "scale"
+    s.points = [plan.Point { x: 0.0, y: 0.0 }, plan.Point { x: 30.0, y: 40.0 }]
+    open_form(mut s, "scale")
+    assert s.tool == "scale" && s.points.len() == 2
+    assert value(s, "verified") == "yes"
+    assert form_action(mut s, "form:yes-verified", 0)
+    assert value(s, "verified") == "no"
+    edit(mut s, "distance", "25")
+    assert form_action(mut s, "form:save", 0)
+    assert s.action.op == "scale" && s.action.sheet == 1
+    assert s.action.points.len() == 2
+    assert field_text(s, "distance") == "25"
+    assert field_text(s, "verified") == "no"
+    assert s.points.len() == 0 && s.panel == ""
+    assert plan.apply(mut s.project, s.action.clone()) == ""
+    assert s.project.sheets[0].scale == 0.5 && !s.project.sheets[0].verified
+}
+
+test "scale save without two distinct points queues nothing" {
+    let s = ft_state()
+    s.tool = "scale"
+    s.points = [plan.Point { x: 5.0, y: 5.0 }]
+    open_form(mut s, "scale")
+    edit(mut s, "distance", "25")
+    assert form_action(mut s, "form:save", 0)
+    assert s.command == "" && s.panel == "scale" && !s.error.is_empty()
+}
+
+test "transform queues only effective fields for the selection" {
+    let s = ft_state()
+    s.selected = [9, 16]
+    open_form(mut s, "transform")
+    assert value(s, "angle") == "0" && value(s, "scale") == "1"
+    assert form_action(mut s, "form:save", 0)
+    assert s.command == "" && !s.error.is_empty()
+    edit(mut s, "angle", "90")
+    assert form_action(mut s, "form:pick-flip", 1)
+    assert form_action(mut s, "form:save", 0)
+    assert s.action.op == "transform" && s.action.ids.len() == 2
+    assert field_text(s, "angle") == "90"
+    assert field_text(s, "flip") == "horizontal"
+}
+
+test "assign panel saves a single mark then a location for many marks" {
+    let s = ft_state()
+    s.selected = [9]
+    open_form(mut s, "assign")
+    assert s.editing == 9
+    assert value(s, "area") == "Kitchen"
+    edit(mut s, "area", "East wing")
+    edit(mut s, "text", "Check backsplash")
+    assert form_action(mut s, "form:save", 0)
+    assert s.action.op == "assign" && s.action.id == 9 && s.action.ids.len() == 0
+    assert field_text(s, "area") == "East wing"
+    assert field_text(s, "text") == "Check backsplash"
+    s.selected = [9, 10]
+    open_form(mut s, "assign")
+    assert form_action(mut s, "form:save", 0)
+    assert s.action.op == "assign" && s.action.ids.len() == 2
+    assert !s.action.fields.contains("repeat")
+    assert field_text(s, "area") == ""
+}
+
+test "annotation link panel requires a label and queues a draw action" {
+    let s = ft_state()
+    s.tool = "link"
+    s.points = [plan.Point { x: 10.0, y: 10.0 }]
+    open_form(mut s, "annotation")
+    assert s.tool == "link" && s.points.len() == 1
+    assert value(s, "target") == "1"
+    assert form_action(mut s, "form:save", 0)
+    assert s.command == "" && !s.error.is_empty()
+    edit(mut s, "text", "See revision")
+    assert form_action(mut s, "form:pick-target", 2)
+    assert value(s, "target") == "3"
+    assert form_action(mut s, "form:save", 0)
+    assert s.action.op == "draw" && s.action.sheet == 1
+    assert field_text(s, "kind") == "link"
+    assert field_text(s, "target") == "3"
+    assert field_text(s, "text") == "See revision"
+    assert s.points.len() == 0
+}
+
+test "alignment panel queues overlay and offsets as a sheet action" {
+    let s = ft_state()
+    open_form(mut s, "alignment", 1)
+    assert value(s, "overlay") == "0"
+    assert value(s, "zoom") == "1"
+    assert form_action(mut s, "form:pick-overlay", 1)
+    assert value(s, "overlay") == "2"
+    edit(mut s, "dx", "1.5")
+    assert form_action(mut s, "form:save", 0)
+    assert s.action.op == "sheet" && s.action.sheet == 1
+    assert field_text(s, "overlay") == "2"
+    assert field_text(s, "dx") == "1.5"
+}
+
+test "tiles panel sets the tiles command and rejects non-area marks" {
+    let s = ft_state()
+    s.selected = [16]
+    open_form(mut s, "tiles")
+    assert form_action(mut s, "form:save", 0)
+    assert s.command == "" && s.panel == "tiles" && !s.error.is_empty()
+    s.selected = [9]
+    open_form(mut s, "tiles")
+    assert value(s, "width") == "1" && value(s, "offsetX") == "0"
+    edit(mut s, "width", "2")
+    assert form_action(mut s, "form:save", 0)
+    assert s.command == "tiles" && s.action.op == "tiles" && s.action.id == 9
+    assert field_text(s, "width") == "2"
+    assert s.panel == ""
+}
+
+test "draw_form renders content for representative panels" {
+    let s = ft_state()
+    open_form(mut s, "project")
+    let v = ui.View.empty<Msg>(360.0, 900.0)
+    draw_form(mut v, s)
+    assert v.node_count() > 10u64
+    open_form(mut s, "condition", 0)
+    let v2 = ui.View.empty<Msg>(360.0, 1200.0)
+    draw_form(mut v2, s)
+    assert v2.node_count() > 10u64
+    s.project.sheets[0].ppi = 100.0
+    s.tool = "link"
+    s.points = [plan.Point { x: 1.0, y: 1.0 }]
+    open_form(mut s, "sheet", 1)
+    let v3 = ui.View.empty<Msg>(360.0, 1200.0)
+    draw_form(mut v3, s)
+    assert v3.node_count() > 10u64
+    open_form(mut s, "annotation")
+    let v4 = ui.View.empty<Msg>(360.0, 600.0)
+    draw_form(mut v4, s)
+    assert v4.node_count() > 3u64
+}

@@ -1,4 +1,4 @@
-import test from 'node:test';
+import { test, onTestFinished } from 'bun:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -26,6 +26,12 @@ function decide(localChanged, remoteChanged) {
 const wasmPath = new URL('../target/plumb.wasm', import.meta.url);
 const hasWasm = fs.existsSync(wasmPath);
 const runEngine = hasWasm ? engine(fs.readFileSync(wasmPath)) : null;
+const sampleGround = path.resolve('target', 'sample-ground.png');
+const skipMissingSample = hasWasm && !fs.existsSync(sampleGround)
+  ? 'sample assets not present in target/'
+  : false;
+const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+const skipReadOnlyRoot = isRoot ? 'running as root bypasses read-only directory permissions' : false;
 
 async function realValidate(project) {
   if (!runEngine) {
@@ -41,18 +47,17 @@ async function realValidate(project) {
   return output.project;
 }
 
-function makeTempDir(t, prefix = 'plumb-share-') {
-  const scratchRoot = '/var/tmp/james/opencode';
-  return fs.mkdtempSync(path.join(fs.existsSync(scratchRoot) ? scratchRoot : os.tmpdir(), prefix));
+function makeTempDir(prefix = 'plumb-share-') {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-function setupReplica(t, label, options = {}) {
-  const base = makeTempDir(t, `plumb-${label}-`);
+function setupReplica(label, options = {}) {
+  const base = makeTempDir(`plumb-${label}-`);
   const dbPath = path.join(base, 'plumb.sqlite');
   const userData = path.join(base, 'userData');
   fs.mkdirSync(userData, { mode: 0o700 });
   const store = openStore(dbPath, options.storeOptions);
-  t.after(() => store.close());
+  onTestFinished(() => store.close());
   const share = createShare({
     store,
     userData,
@@ -96,16 +101,16 @@ function listSnapshots(shareDir) {
     .sort();
 }
 
-test('another connection editing during validation prevents stale publication', async (t) => {
-  const dir = makeTempDir(t);
+test('another connection editing during validation prevents stale publication', async () => {
+  const dir = makeTempDir();
   let beforeCommit;
-  const a = setupReplica(t, 'concurrent', { validate: async project => {
+  const a = setupReplica('concurrent', { validate: async project => {
     const result = await realValidate(project);
     if (beforeCommit) beforeCommit();
     return result;
   } });
   const writer = openStore(a.dbPath);
-  t.after(() => writer.close());
+  onTestFinished(() => writer.close());
   const { id, rev } = a.store.create(makeProject(), { 'plan-a': { src: PNG_1 } });
   beforeCommit = () => {
     const current = writer.read(id);
@@ -117,11 +122,11 @@ test('another connection editing during validation prevents stale publication', 
   assert.equal(a.store.read(id).rev, rev + 1);
 });
 
-test('publish, join, push, pull, current, conflict, and fork across two independent stores', async (t) => {
+test('publish, join, push, pull, current, conflict, and fork across two independent stores', async () => {
   assert.ok(hasWasm, 'target/plumb.wasm must exist for real-engine validation');
-  const shareDir = makeTempDir(t, 'plumb-shared-');
-  const a = setupReplica(t, 'a');
-  const b = setupReplica(t, 'b');
+  const shareDir = makeTempDir('plumb-shared-');
+  const a = setupReplica('a');
+  const b = setupReplica('b');
 
   // Create project on A with asset, grant, and revision history.
   const pA1 = a.store.create(makeProject(), {
@@ -275,18 +280,13 @@ test('publish, join, push, pull, current, conflict, and fork across two independ
   assert.equal(b.store.asset(pBSecondCopy.id, pBSecondCopy.project.sheets[0].asset).src, PNG_1);
 });
 
-test('publish self-contains bundled sample assets without leaking reserved keys', async (t) => {
+test('publish self-contains bundled sample assets without leaking reserved keys', { skip: skipMissingSample }, async () => {
   assert.ok(hasWasm, 'target/plumb.wasm must exist for real-engine validation');
-  const sampleGround = path.resolve('target', 'sample-ground.png');
-  if (!fs.existsSync(sampleGround)) {
-    t.skip('sample assets not present in target/');
-    return;
-  }
-  const shareDir = makeTempDir(t, 'plumb-sample-share-');
-  const a = setupReplica(t, 'sample-a', { storeOptions: { sampleDir: path.resolve('target') } });
+  const shareDir = makeTempDir('plumb-sample-share-');
+  const a = setupReplica('sample-a', { storeOptions: { sampleDir: path.resolve('target') } });
   // Replica B points at an empty sampleDir so it can only succeed if snapshots are self-contained.
-  const emptySamples = makeTempDir(t, 'plumb-empty-samples-');
-  const b = setupReplica(t, 'sample-b', { storeOptions: { sampleDir: emptySamples } });
+  const emptySamples = makeTempDir('plumb-empty-samples-');
+  const b = setupReplica('sample-b', { storeOptions: { sampleDir: emptySamples } });
 
   const sampleProject = runEngine({ action: { op: 'sample' } }).project;
   const pA = a.store.create(sampleProject);
@@ -313,10 +313,10 @@ test('publish self-contains bundled sample assets without leaking reserved keys'
   assert.equal(pulled.record.project.sheets[0].asset, 'sample-floor-plan');
 });
 
-test('handles duplicate starts, stale revisions, and concurrent push races safely', async (t) => {
-  const shareDir = makeTempDir(t, 'plumb-race-');
-  const a = setupReplica(t, 'race-a');
-  const b = setupReplica(t, 'race-b');
+test('handles duplicate starts, stale revisions, and concurrent push races safely', async () => {
+  const shareDir = makeTempDir('plumb-race-');
+  const a = setupReplica('race-a');
+  const b = setupReplica('race-b');
 
   const pA = a.store.create(makeProject({ name: 'Race Base' }), {
     'plan-a': { src: JPEG_1, words: [], text: '' },
@@ -367,8 +367,8 @@ test('handles duplicate starts, stale revisions, and concurrent push races safel
   );
 });
 
-test('rejects symlinks, tampered chains, malformed/oversize payloads, missing assets, and invalid projects before applying', async (t) => {
-  const base = makeTempDir(t, 'plumb-sec-');
+test('rejects symlinks, tampered chains, malformed/oversize payloads, missing assets, and invalid projects before applying', async () => {
+  const base = makeTempDir('plumb-sec-');
   const realShare = path.join(base, 'share');
   const symlinkShare = path.join(base, 'share-link');
   const outsideFile = path.join(base, 'outside.json');
@@ -376,8 +376,8 @@ test('rejects symlinks, tampered chains, malformed/oversize payloads, missing as
   fs.symlinkSync(realShare, symlinkShare);
   fs.writeFileSync(outsideFile, '{}');
 
-  const a = setupReplica(t, 'sec-a');
-  const b = setupReplica(t, 'sec-b');
+  const a = setupReplica('sec-a');
+  const b = setupReplica('sec-b');
   const pA = a.store.create(makeProject(), {
     'plan-a': { src: PNG_1, words: [], text: '' },
   });
@@ -563,7 +563,7 @@ test('rejects symlinks, tampered chains, malformed/oversize payloads, missing as
   assert.equal((await b.share.sync(pB.id, pB.rev)).status, 'current');
 
   // Symlink share-bindings.json in userData rejected.
-  const symlinkUserData = makeTempDir(t, 'plumb-sym-ud-');
+  const symlinkUserData = makeTempDir('plumb-sym-ud-');
   const bindingsLink = path.join(symlinkUserData, 'share-bindings.json');
   fs.symlinkSync(outsideFile, bindingsLink);
   const badShare = createShare({
@@ -575,21 +575,14 @@ test('rejects symlinks, tampered chains, malformed/oversize payloads, missing as
   await assert.rejects(() => badShare.info(pB.id), /regular file/i);
 });
 
-test('handles read-only shared directory without mutating store or bindings', async (t) => {
-  const shareDir = makeTempDir(t, 'plumb-ro-');
-  const a = setupReplica(t, 'ro-a');
-  const b = setupReplica(t, 'ro-b');
+test('handles read-only shared directory without mutating store or bindings', { skip: skipReadOnlyRoot }, async () => {
+  const shareDir = makeTempDir('plumb-ro-');
+  const a = setupReplica('ro-a');
+  const b = setupReplica('ro-b');
 
   const pA = a.store.create(makeProject({ name: 'ReadOnly Test' }), {
     'plan-a': { src: PNG_1, words: [], text: '' },
   });
-
-  // Skip chmod test when running as root (root bypasses DAC permissions).
-  const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
-  if (isRoot) {
-    t.skip('running as root bypasses read-only directory permissions');
-    return;
-  }
 
   fs.chmodSync(shareDir, 0o555);
   try {
@@ -618,9 +611,9 @@ test('handles read-only shared directory without mutating store or bindings', as
   }
 });
 
-test('sync roundtrip with no-op edit back to synced content stays current', async (t) => {
-  const shareDir = makeTempDir(t, 'plumb-noop-');
-  const a = setupReplica(t, 'noop-a');
+test('sync roundtrip with no-op edit back to synced content stays current', async () => {
+  const shareDir = makeTempDir('plumb-noop-');
+  const a = setupReplica('noop-a');
   const p1 = a.store.create(makeProject({ name: 'Stable' }), {
     'plan-a': { src: PNG_1, words: [], text: '' },
   });
@@ -633,9 +626,9 @@ test('sync roundtrip with no-op edit back to synced content stays current', asyn
   assert.deepEqual(listSnapshots(shareDir), ['snap-0000000001.json']);
 });
 
-test('rejects invalid decide return values and invalid constructor arguments', async (t) => {
-  const shareDir = makeTempDir(t, 'plumb-bad-');
-  const a = setupReplica(t, 'bad-a', { decide: () => 'overwrite' });
+test('rejects invalid decide return values and invalid constructor arguments', async () => {
+  const shareDir = makeTempDir('plumb-bad-');
+  const a = setupReplica('bad-a', { decide: () => 'overwrite' });
   const p1 = a.store.create(makeProject(), {
     'plan-a': { src: PNG_1, words: [], text: '' },
   });

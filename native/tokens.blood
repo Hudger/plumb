@@ -1,0 +1,29 @@
+namespace studio
+
+// Generated from loom_draft/profile.json.
+fn token(dark: bool, name: str) -> u32 {
+    match name {
+        "bg" => if dark { 0u32 } else { 16777215u32 },
+        "surface" => if dark { 723723u32 } else { 16777215u32 },
+        "raised" => if dark { 1315860u32 } else { 16777215u32 },
+        "soft" => if dark { 1513239u32 } else { 16185077u32 },
+        "hover" => if dark { 2105376u32 } else { 15724525u32 },
+        "ink" => if dark { 16316664u32 } else { 1578525u32 },
+        "muted" => if dark { 11250603u32 } else { 6447210u32 },
+        "line" => if dark { 2829099u32 } else { 15000545u32 },
+        "edge" => if dark { 4605510u32 } else { 13158341u32 },
+        "fieldEdge" => if dark { 7368816u32 } else { 8749962u32 },
+        "accent" => if dark { 7553780u32 } else { 7553780u32 },
+        "accentHover" => if dark { 6303964u32 } else { 6303964u32 },
+        "accentPress" => if dark { 5187006u32 } else { 5187006u32 },
+        "accentText" => if dark { 12495103u32 } else { 6369756u32 },
+        "onAccent" => if dark { 16777215u32 } else { 16777215u32 },
+        "red" => if dark { 16751787u32 } else { 12068930u32 },
+        "green" => if dark { 8184501u32 } else { 421966u32 },
+        "amber" => if dark { 16761983u32 } else { 9455636u32 },
+        "blue" => if dark { 9358079u32 } else { 2252196u32 },
+        "rose" => if dark { 16753870u32 } else { 11546481u32 },
+        "focus" => if dark { 15066597u32 } else { 6369756u32 },
+        _ => 0u32
+    }
+}

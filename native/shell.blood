@@ -1,0 +1,270 @@
+namespace studio
+
+priv fn active(on: bool) -> str { if on { "active" } else { "" } }
+
+priv fn header(mut v: ui.View<Msg>, s: State, width: f32) {
+    v.row("header",ui.Box {h:.Fixed {pt:60.0},align:.Center,pad:ui.Insets.xy(16.0,0.0),gap:6.0}) { mut v =>
+        let brand = v.style(ui.Style {font:ui.Font.sized(22.0,ui.FACE_SEMIBOLD),color:.Some(color(s,"accentText"))})
+        v.text("brand","Plumb",brand)
+        button(mut v,s,"projects",if width > 1080.0 { s.project.name } else { "Projects" },"list")
+        button(mut v,s,"menu","File","menu")
+        v.spacer("gap",.Fill,.Hug)
+        button(mut v,s,"takeoff","Takeoff","tab:takeoff",0,active(s.tab=="takeoff"))
+        button(mut v,s,"summary","Summary","tab:summary",0,active(s.tab=="summary"))
+        button(mut v,s,"estimate","Estimate","tab:estimate",0,active(s.tab=="estimate"))
+        button(mut v,s,"review","Review","tab:review",0,active(s.tab=="review"))
+        v.spacer("tail",.Fill,.Hug)
+        if width > 1010.0 { button(mut v,s,"export","Export","export") }
+        button(mut v,s,"assistant","Assistant","assistant",0,if s.chat_open { "active" } else { "primary" })
+    }
+}
+
+priv fn rail(mut v: ui.View<Msg>, s: State) {
+    v.col("rail",ui.Box {w:.Fixed {pt:256.0},h:.Fill,pad:ui.Insets.xy(14.0,15.0),gap:10.0}) { mut v =>
+        v.scroll("index",ui.Box.fill()) { mut v =>
+            v.col("sections",ui.Box {gap:5.0}) { mut v =>
+                v.row("sheets",ui.Box {align:.Center}) { mut v =>
+                    text(mut v,s,"title","Sheets",16.0)
+                    v.spacer("gap",.Fill,.Hug)
+                    button(mut v,s,"import","+ Import","import",0,"active")
+                }
+                for page in s.project.sheets {
+                    button(mut v,s,"sheet-${page.id}",page.name,"page",page.id,active(s.sheet==page.id),true)
+                }
+                if s.sheet != 0 {
+                    v.row("options",ui.Box {gap:4.0}) { mut v =>
+                        button(mut v,s,"edit","Sheet setup","sheet",s.sheet)
+                        button(mut v,s,"image","Artwork","image",s.sheet)
+                    }
+                }
+                divider(mut v,s,"pages-end")
+                v.row("conditions",ui.Box {align:.Center}) { mut v =>
+                    text(mut v,s,"title","Conditions",16.0)
+                    v.spacer("gap",.Fill,.Hug)
+                    button(mut v,s,"add","+ New","condition",0,"active")
+                }
+                for c in s.project.conditions {
+                    v.row("c-${c.id}",ui.Box {align:.Center,gap:3.0}) { mut v =>
+                        rpt_swatch(mut v,s,"chip",c.id)
+                        button(mut v,s,"pick",c.name,"pick",c.id,active(c.id==s.condition),true)
+                        let qty = if c.hidden { "Off" } else { "0" }
+                        for line in s.report.lines {
+                            if !c.hidden && line.condition==c.id { qty = "${plan.number(line.qty)} ${line.unit}" }
+                        }
+                        text(mut v,s,"qty",qty,12.0,"muted")
+                    }
+                }
+                if s.condition != 0 {
+                    v.row("edit-condition",ui.Box {gap:2.0}) { mut v =>
+                        button(mut v,s,"rates","Edit rates","condition",s.condition)
+                        button(mut v,s,"hide","Visibility","visibility",s.condition)
+                    }
+                }
+                divider(mut v,s,"scope-line")
+                v.row("bid",ui.Box {align:.Center}) { mut v =>
+                    text(mut v,s,"title","Bid options",16.0)
+                    v.spacer("gap",.Fill,.Hug)
+                    button(mut v,s,"add","+ New","bid",0,"active")
+                }
+                button(mut v,s,"base","Base bid","scope",0,active(s.bid==0),true)
+                for b in s.project.bids {
+                    button(mut v,s,"bid-${b.id}",b.name,"scope",b.id,active(s.bid==b.id),true)
+                }
+                if !s.project.bids.is_empty() {
+                    button(mut v,s,"accepted","Base + accepted","scope",999999999,active(s.bid==999999999),true)
+                    if s.bid != 0 && s.bid != 999999999 { button(mut v,s,"edit-bid","Edit option","bid",s.bid) }
+                }
+            }
+        }
+        divider(mut v,s,"total-line")
+        text(mut v,s,"total-label",if s.tab == "takeoff" { "Sheet total" } else { "Estimate total" },12.0,"muted")
+        text(mut v,s,"total",plan.money(s.report.total),26.0)
+    }
+}
+
+priv fn tool_button(mut v: ui.View<Msg>, s: State, name: str, label: str) {
+    button(mut v,s,name,label,"tool:$name",0,active(s.tool==name))
+}
+
+priv fn toolbar(mut v: ui.View<Msg>, s: State, w: f32) {
+    v.row("tools",ui.Box {h:.Fixed {pt:48.0},gap:2.0,align:.Center,pad:ui.Insets.xy(10.0,0.0)}) { mut v =>
+        tool_button(mut v,s,"select","Select")
+        if w > 670.0 { tool_button(mut v,s,"pan","Pan") }
+        tool_button(mut v,s,"line","Length")
+        tool_button(mut v,s,"area","Area")
+        tool_button(mut v,s,"count","Count")
+        if w > 750.0 { tool_button(mut v,s,"scale","Calibrate") }
+        button(mut v,s,"more","More","tools")
+        v.spacer("stretch",.Fill,.Hug)
+        if !s.points.is_empty() {
+            button(mut v,s,"finish","Finish","finish",0,"primary")
+            button(mut v,s,"cancel","Cancel","tool:select")
+        } else {
+            if w > 620.0 { button(mut v,s,"undo","Undo","undo"); button(mut v,s,"redo","Redo","redo") }
+            if w > 860.0 { button(mut v,s,"minus","–","zoom-out") }
+            button(mut v,s,"fit","Fit","fit")
+            if w > 860.0 { button(mut v,s,"plus","+","zoom-in") }
+        }
+    }
+}
+
+priv fn menu_item(mut v: ui.View<Msg>, s: State, op: str, title: str, id: u64 = 0) {
+    button(mut v,s,"row-$op-$id",title,op,id,"",true)
+}
+
+priv fn options(mut v: ui.View<Msg>, s: State) {
+    if s.panel == "projects" {
+        button(mut v,s,"new","New project","new",0,"primary",true)
+        for i in 0..s.items.len() { menu_item(mut v,s,"open",s.items[i].name,i) }
+        menu_item(mut v,s,"restore","Restore a project package")
+        menu_item(mut v,s,"join","Join shared project")
+    } else if s.panel == "menu" {
+        menu_item(mut v,s,"list","Open project")
+        menu_item(mut v,s,"new","New project")
+        menu_item(mut v,s,"project","Project settings")
+        menu_item(mut v,s,"import","Import drawings")
+        menu_item(mut v,s,"search","Find on plans")
+        menu_item(mut v,s,"duplicate-project","Duplicate project")
+        menu_item(mut v,s,"export","Export files")
+        menu_item(mut v,s,"backup","Save project package")
+        menu_item(mut v,s,"history","Revision history")
+        menu_item(mut v,s,"sharing","Shared drive")
+        menu_item(mut v,s,"agents","Agent access")
+        menu_item(mut v,s,if s.project.locked { "unlock" } else { "lock" },if s.project.locked { "Unlock project" } else { "Lock project" })
+        menu_item(mut v,s,"rail","Toggle project sidebar")
+        menu_item(mut v,s,"dark",if s.dark { "Light appearance" } else { "Dark appearance" })
+    } else if s.panel == "tools" {
+        text(mut v,s,"draw-label","Measure",15.0)
+        for t in ["pan","zoom-region","marquee","scale","arc","circle","attachment","split","backout","place-assembly","symbols","group"] {
+            menu_item(mut v,s,"tool:$t",t)
+        }
+        text(mut v,s,"note-label","Markup",15.0)
+        for t in ["note","zone","link","callout","ink","rectangle","highlight","oval","cloud","arrow","dimension"] {
+            menu_item(mut v,s,"tool:$t",t)
+        }
+        menu_item(mut v,s,"alignment","Align revision")
+        menu_item(mut v,s,"legend","Toggle legend")
+        menu_item(mut v,s,"mode","Cycle revision view")
+    } else if s.panel == "export" {
+        menu_item(mut v,s,"csv","Quantities and prices · CSV")
+        menu_item(mut v,s,"export-pdf","Marked drawing · PDF")
+        menu_item(mut v,s,"export-png","Marked drawing · PNG")
+        menu_item(mut v,s,"backup","Full project package")
+        menu_item(mut v,s,"backup-sheet","Current sheet package")
+    } else if s.panel == "grants" {
+        paragraph(mut v,s,"policy","Access is limited to this project for one hour. Editors can change measurements, but cannot approve a bid.")
+        menu_item(mut v,s,"copy-db","Copy database path")
+        if s.grant.is_empty() {
+            menu_item(mut v,s,"grant-read","Create read-only grant")
+            menu_item(mut v,s,"grant-write","Create editing grant")
+        } else {
+            paragraph(mut v,s,"tip","Copy the new token now. Closing this panel hides it. Keep it private.")
+            button(mut v,s,"copy-token","Copy grant token","copy-grant",0,"primary",true)
+        }
+        for i in 0..s.items.len() {
+            paragraph(mut v,s,"grant-$i",s.items[i].name)
+            menu_item(mut v,s,"revoke","Revoke access",i)
+        }
+    } else if s.panel=="history" {
+        for i in 0..s.items.len() {
+            paragraph(mut v,s,"version-$i",s.items[i].name)
+            menu_item(mut v,s,"restore-revision","Restore revision",i)
+        }
+    } else if s.panel=="review-scope" {
+        paragraph(mut v,s,"intro","Select the notes or a condition to send to your configured guide for review. You’ll confirm the text first.")
+        if !value(s,"review").is_empty() { paragraph(mut v,s,"advice",value(s,"review"),"ink") }
+        if !s.project.notes.is_empty() { menu_item(mut v,s,"review-notes","Review project notes") }
+        for c in s.project.conditions { menu_item(mut v,s,"review-condition",c.name,c.id) }
+    } else if s.panel=="search" {
+        field(mut v,s,"query","Search plans","Sheet name or PDF text")
+        button(mut v,s,"find","Find","find",0,"primary",true)
+        for i in 0..s.hits.len() { menu_item(mut v,s,"hit",s.hits[i].name,i) }
+    } else if s.panel=="candidates" {
+        paragraph(mut v,s,"intro","Review ${s.points.len()} possible matches on the sheet before adding counts.")
+        if !s.points.is_empty() { button(mut v,s,"accept","Add counts","accept-counts",0,"primary",true) }
+    } else if s.panel=="destination" {
+        paragraph(mut v,s,"info","Repeat ${s.selected.len()} measurements. Choose a destination, then place the group.")
+        for page in s.project.sheets { menu_item(mut v,s,"destination",page.name,page.id) }
+    } else if s.panel=="share-scale" {
+        paragraph(mut v,s,"intro","Choose a destination sheet with the same drawing scale. Verify it against a known distance.")
+        for page in s.project.sheets { if page.id!=s.sheet { menu_item(mut v,s,"apply-scale",page.name,page.id) } }
+    } else if s.panel == "selection" {
+        let first = if s.selected.is_empty() { 0u64 } else { s.selected[0] }
+        for t in ["assign","transform","tiles","duplicate","simplify","join-paths","delete"] { menu_item(mut v,s,t,t,first) }
+    } else if s.panel == "sharing" {
+        menu_item(mut v,s,"publish","Publish to shared folder")
+        menu_item(mut v,s,"sync","Sync shared revisions")
+        menu_item(mut v,s,"fork","Fork local copy")
+        menu_item(mut v,s,"join","Join shared project")
+    } else {
+        draw_form(mut v,s)
+    }
+}
+
+priv fn inspector(mut v: ui.View<Msg>, s: State) {
+    v.col("inspector",ui.Box {w:.Fixed {pt:360.0},h:.Fill,pad:ui.Insets.xy(18.0,14.0),gap:12.0}) { mut v =>
+        v.row("title",ui.Box {align:.Center}) { mut v =>
+            text(mut v,s,"name",s.panel,18.0)
+            v.spacer("gap",.Fill,.Hug)
+            button(mut v,s,"close","Close","close")
+        }
+        v.scroll("fields-${s.panel}",ui.Box.fill()) { mut v =>
+            v.col("controls",ui.Box {gap:5.0}) { mut v => options(mut v,s) }
+        }
+    }
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let width = v.width()
+    let height = v.height()
+    let side = if !s.panel.is_empty() { 360.0 } else if s.chat_open { 390.0 } else { 0.0 }
+    let left = s.show_rail && width-side >= 940.0
+    let w = std.num.max(100.0,width-side-if left { 256.0 } else { 0.0 })
+    let h = std.num.max(100.0,height-60.0-2.0-48.0-42.0)
+    let surface = v.style(ui.Style {bg:.Some(color(s,"surface"))})
+    v.col("root",ui.Box {h:.Fill,style:surface}) { mut v =>
+        header(mut v,s,width)
+        divider(mut v,s,"header-line")
+        v.row("work",ui.Box.fill()) { mut v =>
+            if left { rail(mut v,s) }
+            v.col("center",ui.Box {w:.Fixed {pt:w},h:.Fill}) { mut v =>
+                if s.tab == "takeoff" {
+                    toolbar(mut v,s,w)
+                    if s.sheet == 0 {
+                        v.col("empty",ui.Box {h:.Fill,justify:.Center,align:.Center,gap:14.0}) { mut v =>
+                            text(mut v,s,"title","Add a drawing to start measuring",21.0)
+                            button(mut v,s,"import","Import drawings","import",0,"primary")
+                        }
+                    } else {
+                        draw_paper(mut v,s,w,h)
+                    }
+                } else { draw_report(mut v,s) }
+            }
+            if !s.panel.is_empty() { inspector(mut v,s) } else if s.chat_open { draw_chat(mut v,s) }
+        }
+        divider(mut v,s,"footer-line")
+        v.row("footer",ui.Box {h:.Fixed {pt:42.0},align:.Center,gap:10.0,pad:ui.Insets.xy(14.0,0.0)}) { mut v =>
+            if !s.error.is_empty() && s.summary.is_empty() {
+                text(mut v,s,"error",s.error,13.0,"red")
+            } else if !s.summary.is_empty() {
+                button(mut v,s,"approve","Apply proposal","approve",0,"primary")
+                button(mut v,s,"discard","Discard","discard")
+                text(mut v,s,"summary",s.summary,12.0)
+            } else {
+                if !s.tile_cells.is_empty() { button(mut v,s,"hide-layout","Hide tiles","clear-tiles",0,"active") }
+                if !s.selected.is_empty() { button(mut v,s,"selection","${s.selected.len()} selected · Edit","selection",0,"active") }
+                text(mut v,s,"tool",s.tool,13.0,"accentText")
+                for page in s.project.sheets {
+                    if page.id == s.sheet {
+                        text(mut v,s,"page",page.name,12.0)
+                        text(mut v,s,"scale",if page.verified { "${plan.number(page.scale)} ${s.project.unit}/px" } else { "Verify scale" },12.0,if page.verified { "green" } else { "amber" })
+                    }
+                }
+                text(mut v,s,"status",s.status,12.0,"muted")
+                v.spacer("gap",.Fill,.Hug)
+                text(mut v,s,"zoom","${plan.number(s.zoom*100.0)}%",12.0,"muted")
+                text(mut v,s,"revision","Saved locally  ·  Rev ${s.rev}",12.0,"muted")
+            }
+        }
+    }
+}

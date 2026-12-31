@@ -1,0 +1,97 @@
+namespace studio
+
+const QA_LAST: u64 = 13
+
+priv fn input(mut scene: ui.Scene<Msg>,mut s: State,ev: ui.Input) {
+    scene.input_with(mut s,ev,draw,{mut app,move msg,move cmds =>
+        update(mut app,move msg)
+        cmds
+    })
+}
+
+priv fn click(mut scene: ui.Scene<Msg>,mut s: State,id: ui.Id,mark: bool = false) -> bool needs {std.sys.Stdio} {
+    let .Some(box) = scene.rect_of(id) else { std.sys.Stdio.eprintln("Missing control"); return false }
+    if box.w <= 0.0 || box.h <= 0.0 { return false }
+    let pt = if mark { paper_position(s,box.w,box.h,plan.Point {x:615.0,y:394.0}) } else { plan.Point {x:box.w.to_f64()/2.0,y:box.h.to_f64()/2.0} }
+    let x = box.x+pt.x.to_f32()
+    let y = box.y+pt.y.to_f32()
+    if mark {
+        let raw = paper_unproject(s,box.w,box.h,pt)
+        if plan.distance(raw,plan.Point {x:615.0,y:394.0}) > 0.01 { return false }
+    }
+    input(mut scene,mut s,.Move {x,y})
+    input(mut scene,mut s,.Down {x,y})
+    input(mut scene,mut s,.Up {x,y})
+    true
+}
+
+fn qa_turn(mut s: State,mut r: ui.app.Runner<ui.app.Main,Msg>,step: u64) -> bool needs {ui.WindowHost,std.sys.Stdio} {
+    let .Some(ix) = r.find_slot(ui.app.MAIN) else { return false }
+    let .Some(slot) = r.take_slot(ix) else { return false }
+    defer r.restore_slot(ix,move slot)
+    let root = ui.key("root")
+    let header = root.child("header")
+    let center = root.child("work").child("center")
+    let tools = center.child("tools")
+    let marks = plan.sample().marks.len()
+    match step {
+        0 => {
+            if s.image.is_none() || !slot.sh.screenshot("target/qa/takeoff.png") { return false }
+            std.sys.Stdio.eprintln("PASS open sample and render sheet")
+            click(mut slot.session.scene,mut s,tools.child("count"))
+        },
+        1 => s.tool=="count" && click(mut slot.session.scene,mut s,center.child("paper"),true),
+        2 => {
+            if s.project.marks.len()!=marks+1 || s.rev<2 { return false }
+            std.sys.Stdio.eprintln("PASS place count and save revision")
+            click(mut slot.session.scene,mut s,tools.child("undo"))
+        },
+        3 => s.project.marks.len()==marks && click(mut slot.session.scene,mut s,tools.child("redo")),
+        4 => {
+            if s.project.marks.len()!=marks+1 { return false }
+            std.sys.Stdio.eprintln("PASS undo and redo saved geometry")
+            click(mut slot.session.scene,mut s,header.child("estimate"))
+        },
+        5 => {
+            if s.tab!="estimate" || s.report.total<=0 || !slot.sh.screenshot("target/qa/estimate.png") { return false }
+            std.sys.Stdio.eprintln("PASS estimate ${plan.money(s.report.total)}")
+            click(mut slot.session.scene,mut s,header.child("summary"))
+        },
+        6 => s.tab=="summary" && slot.sh.screenshot("target/qa/summary.png") && click(mut slot.session.scene,mut s,header.child("takeoff")),
+        7 => click(mut slot.session.scene,mut s,header.child("assistant")),
+        8 => {
+            if !s.chat_open || !slot.sh.screenshot("target/qa/assistant.png") { return false }
+            std.sys.Stdio.eprintln("PASS assistant sidebar")
+            s.command = "open"
+            s.argument = s.id.clone()
+            true
+        },
+        9 => {
+            if s.project.marks.len()!=marks+1 { return false }
+            s.chat_open=false
+            s.command="export-pdf"
+            true
+        },
+        10 => {
+            if !s.saved_path.ends_with(".pdf") { return false }
+            s.command="import"
+            s.argument=s.saved_path.clone()
+            true
+        },
+        11 => {
+            if s.project.sheets.len()!=4 || s.image.is_none() || s.project.sheets[3].verified { return false }
+            std.sys.Stdio.eprintln("PASS export and reopen marked PDF on unverified sheet")
+            s.command="csv"
+            true
+        },
+        12 => {
+            if !s.saved_path.ends_with(".csv") { return false }
+            s.sheet=1
+            let a=plan.Action {op:"sheet",sheet:1}
+            a.fields.insert("overlay","2")
+            queue(mut s,a)
+            true
+        },
+        _ => s.project.sheets[0].overlay==2 && slot.sh.screenshot("target/qa/overlay.png")
+    }
+}

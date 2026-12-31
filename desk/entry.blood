@@ -55,6 +55,14 @@ pub fn run(move req: Input) -> Output {
     }
     let problem = plan.validate(p)
     if !problem.is_empty() { return Output { project:p, error:problem } }
+    if a.op == "takeoff-context" { return Output { project:p, body:drawing_context(p,a) } }
+    if a.op == "propose" {
+        let result = propose(p,a)
+        return Output { project:result.project, error:result.error, body:result.summary }
+    }
+    if a.op == "chat-context" {
+        return Output { project:p, body:chat_quantities(p,a) }
+    }
     if a.op == "tiles" {
         let layout = plan.tile_layout(p,a)
         let error = layout.error.clone()

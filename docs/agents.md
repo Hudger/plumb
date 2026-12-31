@@ -1,25 +1,25 @@
 # Plumb MCP Agent Server
 
-Plumb exposes a scoped, stdio Model Context Protocol (MCP) server built on Blood's official `mcp` package (`desk/agent.blood`) and a thin Node.js adapter (`desktop/mcp.mjs`).
+Plumb exposes a scoped, stdio Model Context Protocol (MCP) server built on Blood's official `mcp` package (`desk/agent.blood`) and a thin Bun adapter (`desktop/mcp.mjs`).
 
 Blood handles project scope, action policy, validation, takeoff calculations and MCP messages. The SQLite host checks the grant and revision inside each write transaction. The MCP process does not forward grant secrets to WebAssembly.
 
 ## Startup and configuration
 
-In Plumb, open **Project menu → Agent access**. Copy the database path, choose
+In Plumb, open **File → Agent access**. Copy the database path, choose
 read or edit access and put the one-time token in your MCP client’s secret store.
 Grants expire after one hour. Revoke them in the same dialog. Project access
 includes project notes, pricing and marks, but not the image data. This is
 a local process: anyone with direct access to the database file already has
 access to its contents. Protect the file with operating-system permissions.
 
-Build the app, then configure a stdio client with Node.js 24 or newer,
+Build the app, then configure a stdio client with Bun 1.4.2,
 `desktop/mcp.mjs` as its script and the two environment variables below.
 Do not include the token in command-line arguments or commit client config.
 
 ```sh
 # PLUMB_DB and PLUMB_TOKEN are supplied through your client environment.
-node desktop/mcp.mjs
+bun desktop/mcp.mjs
 ```
 
 - `PLUMB_DB` must be an absolute path to an existing regular SQLite file (symlinks, directories, relative paths, and `:memory:` are rejected).
@@ -175,7 +175,7 @@ Request `kind`:
 Run the MCP test suite with:
 
 ```sh
-node --test tests/mcp.test.mjs tests/mcp-layout.test.mjs
+bun test tests/mcp.test.mjs tests/mcp-layout.test.mjs
 ```
 
 Tests verify bridge contract behavior against real SQLite stores and, when `target/plumb.wasm` exports `agent`, full end-to-end stdio JSON-RPC workflows (handshake, discovery, project inspection, marks filtering, estimate reading, CSV export, tile layout, dry-run validation, write apply, idempotent retry, fingerprint conflict, stale revision, read-only denial, revocation, cross-project isolation, and operator-only rejections).

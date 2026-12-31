@@ -1,0 +1,179 @@
+namespace studio
+
+priv fn chat_request(mut s: State, verb: str, index: u64 = 0) {
+    s.command = "chat"
+    s.argument = verb.clone()
+    s.index = index
+}
+
+priv fn activate(mut s: State, op: str, id: u64) {
+    s.error = ""
+    if op == "discard" { s.summary = ""; s.preview = plan.Project {}; s.refresh = true; return }
+    if op == "approve" { s.command = "approve"; return }
+    if !s.summary.is_empty() { s.error = "Apply or discard the proposal before making other changes."; return }
+    if op == "assistant" {
+        s.chat_open = !s.chat_open
+        panel(mut s,"")
+        if s.chat_open && !s.chat.busy { chat_request(mut s,"init") }
+        return
+    }
+    if op == "chat:plan" {
+        let next = if value(s,"propose")=="yes" { "no" } else { "yes" }
+        edit(mut s,"propose",next)
+        return
+    }
+    if op.starts_with("chat:") {
+        if op != "chat:custom-endpoint" { edit(mut s,"api_key","") }
+        chat_request(mut s,op[5..].clone(),id)
+        return
+    }
+    if s.chat.busy && op!="fit" { s.error = "Stop the active request before changing the project."; return }
+    if form_action(mut s,op,id) { return }
+    if op.starts_with("tab:") {
+        s.tab = op[4..].clone()
+        panel(mut s,"")
+        scope_report(mut s)
+        return
+    }
+    if op.starts_with("tool:") {
+        panel(mut s,"")
+        choose_tool(mut s,op[5..].clone())
+        s.refresh = true
+        return
+    }
+    match op {
+        "close" => {
+            if s.panel=="candidates" || s.panel=="search" { s.points.clear(); s.tool="select" }
+            panel(mut s,"")
+        },
+        "dark" => { s.dark = !s.dark; panel(mut s,"") },
+        "rail" => { s.show_rail = !s.show_rail; panel(mut s,"") },
+        "fit" => fit(mut s),
+        "zoom-in" => s.zoom = std.num.min(64.0,s.zoom*1.2),
+        "zoom-out" => s.zoom = std.num.max(0.1,s.zoom/1.2),
+        "finish" => finish_shape(mut s),
+        "legend" => { s.legend = !s.legend; panel(mut s,""); s.refresh = true },
+        "mode" => {
+            s.mode = if s.mode == "both" { "revision" } else if s.mode == "revision" { "base" } else { "both" }
+            s.status = s.mode.clone()
+            s.refresh = true
+            panel(mut s,"")
+        },
+        "page" | "scope" | "trace" => {
+            if op == "scope" { s.bid = id } else { s.tab = "takeoff" }
+            s.selected.clear()
+            s.tile_cells.clear()
+            s.points.clear()
+            panel(mut s,"")
+            s.tool = "select"
+            if op == "page" { s.sheet = id; fit(mut s) }
+            if op == "trace" {
+                for m in s.project.marks {
+                    if m.id == id { s.sheet = m.sheet; s.selected = [id]; fit(mut s) }
+                }
+            }
+            scope_report(mut s)
+            s.refresh = true
+        },
+        "pick" => {
+            s.condition = id
+            let kind = "select"
+            for c in s.project.conditions { if c.id == id { kind = c.kind.clone() } }
+            s.tab = "takeoff"
+            scope_report(mut s)
+            choose_tool(mut s,kind)
+        },
+        "menu" | "export" | "tools" | "selection" | "sharing" | "search" | "share-scale" => {
+            s.chat_open = false
+            panel(mut s,op)
+        },
+        "new" | "project" | "condition" | "bid" | "sheet" | "image" | "scale" | "annotation" | "alignment" | "transform" | "assign" | "tiles" => {
+            s.chat_open = false
+            open_form(mut s,op,id)
+        },
+        "lock" | "unlock" | "visibility" | "freeze" | "delete" | "duplicate" | "simplify" | "join-paths" => {
+            let a = plan.Action {op:op.clone(),id,sheet:s.sheet,bid:s.bid,condition:s.condition,ids:s.selected.clone()}
+            queue(mut s,a)
+        },
+        "open" => {
+            if id < s.items.len() { s.argument = s.items[id].id.clone(); s.command = "open" }
+        },
+        "replace-sheet" => s.command = "replace",
+        "destination" => {
+            if id!=s.sheet { fit(mut s) }
+            s.sheet=id
+            s.refresh=true
+            scope_report(mut s)
+            panel(mut s,"")
+            choose_tool(mut s,"place-assembly")
+            s.status="Click the top-left corner of the new group."
+        },
+        "agents" => s.command = "grants",
+        "grant-read" | "grant-write" => { s.command="grant"; s.argument=if op=="grant-write" { "write" } else { "read" } },
+        "revoke" | "restore-revision" => {
+            if id<s.items.len() { s.command=op.clone(); s.argument=s.items[id].id.clone() }
+        },
+        "backup-sheet" => { s.command="backup"; s.argument="sheet" },
+        "copy-db" | "copy-grant" => s.command=op.clone(),
+        "apply-scale" => queue(mut s,plan.Action {op:"share-scale",sheet:s.sheet,ids:[id]}),
+        "suggest-condition" => { s.command="assist"; s.argument=value(s,"name") },
+        "find" => { s.command="find"; s.argument=value(s,"query") },
+        "hit" => {
+            if id>=s.hits.len() { return }
+            let hit=s.hits[id].clone()
+            s.sheet=hit.sheet
+            s.tab="takeoff"
+            s.tool="select"
+            s.tile_cells.clear()
+            s.selected.clear()
+            s.points=hit.points.clone()
+            if s.points.is_empty() { fit(mut s) } else {
+                for page in s.project.sheets {
+                    if page.id==s.sheet { s.pan_x=page.width/2.0-hit.points[0].x; s.pan_y=page.height/2.0-hit.points[0].y; s.zoom=3.0 }
+                }
+            }
+            scope_report(mut s)
+            s.refresh=true
+        },
+        "clear-tiles" => { s.tile_cells.clear(); s.status=""; s.refresh=true },
+        "accept-counts" => queue(mut s,plan.Action {op:"counts",sheet:s.sheet,bid:s.bid,condition:s.condition,points:s.points.clone()}),
+        "review-scope" => {
+            panel(mut s,"review-scope")
+            s.chat_open = false
+        },
+        "review-notes" => { s.command="assist"; s.argument=s.project.notes.clone() },
+        "review-condition" => {
+            for c in s.project.conditions {
+                if c.id==id { s.command="assist"; s.argument="${c.name} · ${c.kind}" }
+            }
+        },
+        _ => { s.command = op.clone(); s.index = id }
+    }
+}
+
+fn update(mut s: State, move msg: Msg) {
+    if !s.command.is_empty() { return }
+    match move msg {
+        .Act(op,id) => activate(mut s,op,id),
+        .Edit(key,t) => {
+            edit(mut s,key,t)
+            if s.chat_open && s.panel.is_empty() {
+                match key {
+                    "draft" => s.chat.draft = t.clone(),
+                    "threadQuery" => s.chat.threadQuery = t.clone(),
+                    "modelQuery" => s.chat.modelQuery = t.clone(),
+                    "providerQuery" => s.chat.providerQuery = t.clone(),
+                    "includeContext" => s.chat.includeContext = t=="yes",
+                    _ => {}
+                }
+                if key.ends_with("Query") && !s.chat.busy { chat_request(mut s,"filter") }
+            }
+        },
+        .Pointer(kind,x,y,d,shift) => {
+            if s.image.is_none() || s.chat.busy || !s.summary.is_empty() { return }
+            let previous = s.selected.clone()
+            gesture(mut s,kind,x,y,d,shift)
+            if previous != s.selected { s.refresh = true }
+        }
+    }
+}

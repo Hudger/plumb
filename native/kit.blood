@@ -1,0 +1,48 @@
+namespace studio
+
+// Public desktop bindings for the Loom Draft profile. The same tokens
+// drive native controls and the public site.
+fn color(s: State, role: str) -> ui.Color {
+    ui.Color.from_rgb(token(s.dark,role),1.0)
+}
+
+fn text(mut v: ui.View<Msg>, s: State, key: str, label: str, size: f32 = 13.0, role: str = "ink") {
+    let style = v.style(ui.Style { color:.Some(color(s,role)),font:ui.Font.sized(size,ui.FACE_USER) })
+    v.text(key,label,style)
+}
+
+fn paragraph(mut v: ui.View<Msg>, s: State, key: str, label: str, role: str = "muted") {
+    let style = v.style(ui.Style { color:.Some(color(s,role)),font:ui.Font.sized(13.0,ui.FACE_USER) })
+    v.text_box(key,label,.Fill,.Hug,style)
+}
+
+fn button(mut v: ui.View<Msg>, s: State, key: str, label: str, op: str, id: u64 = 0, kind: str = "", wide: bool = false) {
+    let primary = kind == "primary"
+    let fg = if primary { "onAccent" } else if kind == "active" { "accentText" } else if kind == "danger" { "red" } else { "ink" }
+    let bg = if primary { color(s,"accent") } else if kind == "active" { color(s,"soft") } else { ui.Color.clear() }
+    let align: ui.TextAlign = if wide && !primary { .Left } else { .Center }
+    let style = v.style(ui.Style {
+        color:.Some(color(s,fg)), bg:.Some(bg), radius:7.0, focus_for:v.scope_id().child(key)
+        font:ui.Font.aligned(13.0,ui.FACE_SEMIBOLD,align), pad:ui.Insets.xy(10.0,5.0)
+        hover_bg:.Some(color(s,if primary {"accentHover"} else {"hover"})), pressed_bg:.Some(color(s,if primary {"accentPress"} else {"soft"}))
+    })
+    let w: ui.Sizing = if wide { .Fill } else { .Hug }
+    v.button_box(key,label,w,.Fixed {pt:32.0},style,.Act(op.clone(),id))
+}
+
+fn field(mut v: ui.View<Msg>, s: State, key: str, label: str, hint: str = "") {
+    let id = v.scope_id().child(key)
+    let style = v.style(ui.Style {
+        color:.Some(color(s,"ink")), bg:.Some(color(s,"bg")),radius:7.0,focus_for:id
+        border_w:1.0,border:.Some(color(s,"edge")),font:ui.Font.sized(14.0,ui.FACE_USER)
+        pad:ui.Insets.xy(12.0,0.0), caret_ink:.Some(color(s,"accent"))
+    })
+    if !label.is_empty() { text(mut v,s,"label-$key",label,12.0,"muted") }
+    v.field(key,hint,value(s,key),ui.FieldSpec {style,h:.Fixed {pt:36.0}}, |move t| { Msg.Edit(key.clone(),move t) })
+    v.describe_label(label)
+}
+
+fn divider(mut v: ui.View<Msg>, s: State, key: str) {
+    let style = v.style(ui.Style {bg:.Some(color(s,"line"))})
+    v.rect(key,ui.Box {h:.Fixed {pt:1.0},style})
+}

@@ -1,0 +1,297 @@
+namespace studio
+
+// Paper viewport for the native Blood UI: the sheet image plus the pending
+// draft points, projected between raw drawing coordinates and the viewport.
+//
+// Coordinate contract (raw drawing coordinates never change):
+//   raw point -> centre-relative -> +pan -> *zoom -> mirrorX/Y ->
+//   rotation+deskew (clockwise, y-down) -> fit into the viewport with 24px
+//   margins -> viewport-local point.
+// paper_position applies that forward; paper_unproject is its inverse and
+// turns pointer positions back into raw points for gesture(). Pan and zoom
+// live in raw space before any mirror/rotation (see gestures.blood), so a
+// raw eastward pan moves the sheet south on screen when rotation is 90.
+//
+// The host composites s.image already mirrored, then rotated by
+// rotation+deskew, expanded to the rotated bounding box and centred, with
+// no margins of its own. draw_paper only fits that expanded image into the
+// viewport. s.zoom is a factor on the fit (1 = whole expanded sheet inside
+// the 24px margins); s.pan_x/pan_y are raw sheet units.
+//
+// Pan/zoom without layout overflow: the image sits centred in a
+// viewport-size column carrying a large uniform Style.scale about a varying
+// anchor. The anchor translates the presented image by
+// (anchor - 0.5) * (1 - scale) * viewport per axis, and the inner image is
+// sized actual/scale so its presented size is the actual zoomed fit size.
+// The scale grows with zoom and with the pan offset, keeping anchors inside
+// 0..1 and the inner layout box inside the viewport. The draft canvas is a
+// sibling layer at viewport size, so its strokes use paper_position
+// coordinates directly and keep constant pixel widths at any zoom.
+
+priv struct PaperCam {
+    vw: f64
+    vh: f64
+    sheet_w: f64
+    sheet_h: f64
+    fit: f64
+    zoom: f64
+    pan_x: f64
+    pan_y: f64
+    cos_t: f64
+    sin_t: f64
+    flip_x: f64
+    flip_y: f64
+    exp_w: f64
+    exp_h: f64
+    valid: bool
+}
+
+@derive(Copy)
+priv struct PaperOuter {
+    scale: f32
+    anchor_x: f32
+    anchor_y: f32
+    inner_w: f32
+    inner_h: f32
+}
+
+priv fn paper_cam(s: State, w: f32, h: f32) -> PaperCam {
+    let vw: f64 = if std.f32.is_finite(w) && w > 0.0 { w.to_f64() } else { 0.0 }
+    let vh: f64 = if std.f32.is_finite(h) && h > 0.0 { h.to_f64() } else { 0.0 }
+    let zoom: f64 = if s.zoom.is_finite() && s.zoom > 0.0 { s.zoom } else { 1.0 }
+    let pan_x: f64 = if s.pan_x.is_finite() { s.pan_x } else { 0.0 }
+    let pan_y: f64 = if s.pan_y.is_finite() { s.pan_y } else { 0.0 }
+    let sheet_w: f64 = 0.0
+    let sheet_h: f64 = 0.0
+    let rot_deg: f64 = 0.0
+    let flip_x: f64 = 1.0
+    let flip_y: f64 = 1.0
+    let valid: bool = false
+    for page in s.project.sheets {
+        if page.id != s.sheet { continue }
+        if !page.width.is_finite() || !page.height.is_finite() { continue }
+        if page.width <= 0.0 || page.height <= 0.0 { continue }
+        sheet_w = page.width
+        sheet_h = page.height
+        let deskew: f64 = if page.deskew.is_finite() {
+            std.num.clamp(page.deskew, -15.0, 15.0)
+        } else { 0.0 }
+        rot_deg = (page.rotation % 360u64).to_f64() + deskew
+        if page.mirrorX { flip_x = -1.0 }
+        if page.mirrorY { flip_y = -1.0 }
+        valid = true
+    }
+    let theta = rot_deg * std.f64.TAU / 360.0
+    let cos_t = std.f64.cos(theta)
+    let sin_t = std.f64.sin(theta)
+    let exp_w = sheet_w * cos_t.abs() + sheet_h * sin_t.abs()
+    let exp_h = sheet_w * sin_t.abs() + sheet_h * cos_t.abs()
+    let avail_w: f64 = if vw > 48.0 { vw - 48.0 } else { vw }
+    let avail_h: f64 = if vh > 48.0 { vh - 48.0 } else { vh }
+    let fit: f64 = 0.0
+    if valid && exp_w > 0.0 && exp_h > 0.0 {
+        if avail_w > 0.0 && avail_h > 0.0 {
+            fit = std.num.min(avail_w / exp_w, avail_h / exp_h)
+        } else if avail_w > 0.0 {
+            fit = avail_w / exp_w
+        } else if avail_h > 0.0 {
+            fit = avail_h / exp_h
+        }
+    }
+    PaperCam {
+        vw, vh, sheet_w, sheet_h, fit, zoom, pan_x, pan_y,
+        cos_t, sin_t, flip_x, flip_y, exp_w, exp_h, valid
+    }
+}
+
+priv fn paper_project_cam(cam: PaperCam, pt: plan.Point) -> plan.Point {
+    if !cam.valid { return pt }
+    let ux = (pt.x - cam.sheet_w / 2.0 + cam.pan_x) * cam.zoom
+    let uy = (pt.y - cam.sheet_h / 2.0 + cam.pan_y) * cam.zoom
+    let bx = cam.flip_x * ux
+    let by = cam.flip_y * uy
+    let rx = cam.cos_t * bx - cam.sin_t * by
+    let ry = cam.sin_t * bx + cam.cos_t * by
+    plan.Point { x: cam.vw / 2.0 + cam.fit * rx, y: cam.vh / 2.0 + cam.fit * ry }
+}
+
+priv fn paper_unproject_cam(cam: PaperCam, pt: plan.Point) -> plan.Point {
+    if !cam.valid || cam.fit <= 0.0 || cam.zoom <= 0.0 { return pt }
+    let rx = (pt.x - cam.vw / 2.0) / cam.fit
+    let ry = (pt.y - cam.vh / 2.0) / cam.fit
+    let bx = cam.cos_t * rx + cam.sin_t * ry
+    let by = -cam.sin_t * rx + cam.cos_t * ry
+    let ax = cam.flip_x * bx
+    let ay = cam.flip_y * by
+    plan.Point {
+        x: ax / cam.zoom - cam.pan_x + cam.sheet_w / 2.0
+        y: ay / cam.zoom - cam.pan_y + cam.sheet_h / 2.0
+    }
+}
+
+/// Projects a raw drawing point to viewport-local coordinates in a
+/// `w` x `h` paper viewport (see the file header for the full chain).
+/// With no matching sheet this is the identity, so callers never see NaN
+/// from an unloaded project.
+fn paper_position(s: State, w: f32, h: f32, pt: plan.Point) -> plan.Point {
+    paper_project_cam(paper_cam(s, w, h), pt)
+}
+
+/// Inverse of paper_position: a viewport-local point back to raw drawing
+/// coordinates, for turning pointer positions into gesture() inputs.
+fn paper_unproject(s: State, w: f32, h: f32, pt: plan.Point) -> plan.Point {
+    paper_unproject_cam(paper_cam(s, w, h), pt)
+}
+
+priv fn paper_outer(cam: PaperCam) -> PaperOuter {
+    let fallback = PaperOuter { scale: 2.0, anchor_x: 0.5, anchor_y: 0.5, inner_w: 0.0, inner_h: 0.0 }
+    if !cam.valid || cam.vw <= 0.0 || cam.vh <= 0.0 || cam.fit <= 0.0 { return fallback }
+    let centre = paper_project_cam(cam, plan.Point { x: cam.sheet_w / 2.0, y: cam.sheet_h / 2.0 })
+    let off_x = centre.x - cam.vw / 2.0
+    let off_y = centre.y - cam.vh / 2.0
+    let actual_w = cam.exp_w * cam.fit * cam.zoom
+    let actual_h = cam.exp_h * cam.fit * cam.zoom
+    let need_w = actual_w / cam.vw
+    let need_h = actual_h / cam.vh
+    let need_tx = 1.0 + 2.0 * off_x.abs() / cam.vw
+    let need_ty = 1.0 + 2.0 * off_y.abs() / cam.vh
+    let need = std.num.max(std.num.max(need_w, need_h), std.num.max(need_tx, need_ty))
+    let k: f64 = 0.0
+    k = need * 1.15 + 0.25
+    if k < 2.0 { k = 2.0 }
+    if !k.is_finite() || k > 1000000.0 { k = 1000000.0 }
+    let ax: f64 = std.num.clamp(0.5 + off_x / ((1.0 - k) * cam.vw), 0.0, 1.0)
+    let ay: f64 = std.num.clamp(0.5 + off_y / ((1.0 - k) * cam.vh), 0.0, 1.0)
+    PaperOuter {
+        scale: k.to_f32()
+        anchor_x: ax.to_f32()
+        anchor_y: ay.to_f32()
+        inner_w: (actual_w / k).to_f32()
+        inner_h: (actual_h / k).to_f32()
+    }
+}
+
+priv fn paper_dot(mut c: ui.canvas.Ctx, centre: ui.canvas.Pt, ring_style: ui.canvas.StrokeStyle, filled: bool) {
+    let radius: f32 = 5.0
+    if filled {
+        let white = ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
+        let k: u64 = 0
+        while k < 6u64 {
+            let a0 = k.to_f32() * 1.0471976
+            let a1 = (k + 1u64).to_f32() * 1.0471976
+            let p0 = ui.canvas.Pt {
+                x: centre.x + radius * std.f32.cos(a0)
+                y: centre.y + radius * std.f32.sin(a0)
+            }
+            let p1 = ui.canvas.Pt {
+                x: centre.x + radius * std.f32.cos(a1)
+                y: centre.y + radius * std.f32.sin(a1)
+            }
+            c.tri_solid(centre, p0, p1, white, 0u32)
+            k += 1
+        }
+    }
+    c.ring(centre, radius, 0.0, 6.2831855, 1.0, ring_style)
+}
+
+priv fn paint_paper_draft(mut c: ui.canvas.Ctx, pts: Vec<ui.canvas.Pt>, ink: ui.Color, closed: bool) {
+    let n = pts.len()
+    if n == 0u64 { return }
+    let line = ui.canvas.StrokeStyle { width: 2.5, ink, caps: ui.CAP_ROUND }
+    let ring_style = ui.canvas.StrokeStyle { width: 1.8, ink, caps: ui.CAP_ROUND }
+    // One canvas holds 256 strokes; decimate long freehand drafts to a
+    // connected polyline that fits instead of losing the tail.
+    let step: u64 = if n > 240u64 { (n + 239u64) / 240u64 } else { 1u64 }
+    let drawn_last: u64 = 0
+    let i: u64 = step
+    while i < n {
+        c.line(pts[i - step], pts[i], line)
+        drawn_last = i
+        i += step
+    }
+    if drawn_last != n - 1u64 {
+        c.line(pts[drawn_last], pts[n - 1u64], line)
+    }
+    if closed && n >= 3u64 {
+        c.line(pts[n - 1u64], pts[0], line)
+    }
+    if n <= 24u64 {
+        let filled = n <= 16u64
+        for pt in pts {
+            paper_dot(mut c, pt, ring_style, filled)
+        }
+    } else {
+        paper_dot(mut c, pts[0], ring_style, false)
+        paper_dot(mut c, pts[n - 1u64], ring_style, false)
+    }
+}
+
+priv fn paper_reply(cam: PaperCam, move e: ui.InputEvent) -> ui.Reply<Msg> {
+    let shift = e.mods.shift
+    let vx = e.x.to_f64()
+    let vy = e.y.to_f64()
+    match e.kind {
+        ui.InputKind.Down { button, clicks } => {
+            if button is .Left {
+                let raw = paper_unproject_cam(cam, plan.Point { x: vx, y: vy })
+                .Send(.Pointer("down", raw.x, raw.y, clicks.to_f64(), shift))
+            } else {
+                .Pass
+            }
+        }
+        ui.InputKind.Up { button } => {
+            if button is .Left {
+                let raw = paper_unproject_cam(cam, plan.Point { x: vx, y: vy })
+                .Send(.Pointer("up", raw.x, raw.y, 0.0, shift))
+            } else {
+                .Pass
+            }
+        }
+        ui.InputKind.Move => {
+            let raw = paper_unproject_cam(cam, plan.Point { x: vx, y: vy })
+            .Send(.Pointer("move", raw.x, raw.y, 0.0, shift))
+        }
+        ui.InputKind.Cancel => .Send(.Pointer("cancel", 0.0, 0.0, 0.0, shift))
+        ui.InputKind.Wheel { dy, .. } => {
+            let raw = paper_unproject_cam(cam, plan.Point { x: vx, y: vy })
+            .Send(.Pointer("wheel", raw.x, raw.y, dy.to_f64(), shift))
+        }
+        _ => .Pass
+    }
+}
+
+fn draw_paper(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
+    let vw: f32 = if std.f32.is_finite(w) && w > 0.0 { w } else { 0.0 }
+    let vh: f32 = if std.f32.is_finite(h) && h > 0.0 { h } else { 0.0 }
+    let cam = paper_cam(s, vw, vh)
+    let outer = paper_outer(cam)
+    let paper_style = v.style(ui.Style { bg: .Some(color(s, "soft")), clip_children: true })
+    let cam_style = v.style(ui.Style { scale: outer.scale, anchor_x: outer.anchor_x, anchor_y: outer.anchor_y })
+    let ink = color(s, "accent")
+    let image = s.image
+    let pts: Vec<ui.canvas.Pt> = []
+    for pt in s.points {
+        let vp = paper_project_cam(cam, pt)
+        pts.push(ui.canvas.Pt { x: vp.x.to_f32(), y: vp.y.to_f32() })
+    }
+    let closed = (s.tool == "area" || s.tool == "zone" || s.tool == "backout") && s.points.len() >= 3u64
+    v.stack("paper", ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: vh }, style: paper_style }, |mut v| {
+        if cam.valid {
+            v.col(
+                "paper-camera",
+                ui.Box {
+                    w: .Fixed { pt: vw }, h: .Fixed { pt: vh }, style: cam_style,
+                    justify: .Center, align: .Center
+                },
+                |mut v| {
+                    v.image_styled("sheet", ui.Size { w: outer.inner_w, h: outer.inner_h }, image, ui.StyleId.none())
+                }
+            )
+        }
+        v.canvas("paper-draft", ui.Size { w: vw, h: vh }, |mut c, _| {
+            paint_paper_draft(mut c, pts, ink, closed)
+        })
+    })
+    let mask = ui.InputMask.pointer().with(.Wheel)
+    v.on_input_masked(mask, |move e| paper_reply(cam, move e))
+}

@@ -250,25 +250,48 @@ export function createMcpBridge({ store, token, runAgent }) {
 
 function writeLine(stream, line) {
   return new Promise((resolve, reject) => {
-    const onError = (err) => {
+    let settled = false;
+    let callbackCalled = false;
+    let writeOk = false;
+    let drained = false;
+    const cleanup = () => {
+      stream.removeListener('error', onError);
       stream.removeListener('drain', onDrain);
+    };
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
       reject(err);
     };
-    const onDrain = () => {
-      stream.removeListener('error', onError);
+    const succeed = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
       resolve();
     };
+    const check = () => {
+      if (callbackCalled && (writeOk || drained)) succeed();
+    };
+    const onError = (err) => fail(err);
+    const onDrain = () => {
+      drained = true;
+      check();
+    };
     stream.once('error', onError);
-    const ok = stream.write(`${line}\n`, 'utf8', (err) => {
+    writeOk = stream.write(`${line}\n`, 'utf8', (err) => {
       if (err) {
-        onError(err);
-      } else if (ok) {
-        stream.removeListener('error', onError);
-        resolve();
+        fail(err);
+        return;
       }
+      callbackCalled = true;
+      check();
     });
-    if (!ok) {
+    if (settled) return;
+    if (!writeOk) {
       stream.once('drain', onDrain);
+    } else {
+      check();
     }
   });
 }
