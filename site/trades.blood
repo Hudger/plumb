@@ -1,0 +1,147 @@
+namespace site
+
+struct Trade {
+    slug: str
+    name: str
+    heading: str
+    job: str
+    explanation: str
+    check: str
+    alt: str
+    material: u64
+    labor: u64
+    waste: f64 = 0.0
+    unit: str = "ft²"
+}
+
+fn trades() -> Vec<Trade> {
+    [
+        Trade {
+            slug:"landscaping",name:"Landscaping",heading:"Price a paver patio.",job:"Courtyard pavers",
+            explanation:"Trace an 18 ft by 12 ft patio on the landscape plan. Allow 10% for cuts and breakage. Pay installation labor on the 216 ft² laid, not the extra stone.",
+            check:"Round the order up to full pallets. Estimate excavation, base stone and edging separately.",
+            alt:"Garden patio with a grid of limestone pavers beside a lawn",material:650,labor:500,waste:10.0
+        },
+        Trade {
+            slug:"electrical",name:"Electrical",heading:"Count the path lights.",job:"Path lights",
+            explanation:"Place one count on each light symbol along the garden walk. The plan calls for three fixtures per side. Use the fixture schedule to check that all six share a model.",
+            check:"Price the cable route and transformer separately. A fixture count alone doesn’t tell you the cable length.",
+            alt:"Low garden lights along a gravel walkway",material:12500,labor:4500,unit:"ea"
+        },
+        Trade {
+            slug:"fencing",name:"Fencing",heading:"Trace a cedar fence.",job:"Cedar fencing",
+            explanation:"Follow the property line around three sides of the lawn. Two 24 ft returns and a 36 ft back run make 84 linear feet. Leave the front open.",
+            check:"Check corners and end posts before ordering panels. Add gates as separate counts if the plan changes.",
+            alt:"U-shaped cedar fence around a lawn",material:2450,labor:1200,unit:"ft"
+        },
+        Trade {
+            slug:"flooring",name:"Flooring",heading:"Order the white oak.",job:"Dining room flooring",
+            explanation:"Measure the dining room on A101. At 11.2 ft by 11.6 ft, the room needs 129.92 ft² of flooring. Add 8% for offcuts before checking the carton size.",
+            check:"The calculator combines this room with the living room and foyer. Change the waste allowance to compare the whole bid.",
+            alt:"Dining room with white oak plank flooring",material:675,labor:310,waste:8.0
+        }
+    ]
+}
+
+fn trade_project(t: Trade) -> plan.Project {
+    let kind = if t.slug=="electrical" { "count" } else if t.slug=="fencing" { "line" } else { "area" }
+    let p = plan.Project { name:t.job.clone(),next:3,
+        sheets:[plan.Sheet {id:1,name:"Measured detail",asset:"sample-floor-plan",width:600.0,height:440.0,scale:0.1,verified:true}],
+        conditions:[plan.Condition {id:2,name:t.job.clone(),kind:kind.clone(),color:"#6628da",material:t.material,labor:t.labor,waste:t.waste}]
+    }
+    if kind=="count" {
+        for y in [160.0f64,280.0] {
+            for x in [140.0f64,300.0,460.0] {
+                p.marks.push(plan.Mark {id:p.next,sheet:1,condition:2,kind:"count",points:[plan.Point {x,y}]})
+                p.next+=1
+            }
+        }
+    } else {
+        let w = if kind=="line" { 360.0 } else if t.slug=="flooring" { 112.0 } else { 180.0 }
+        let h = if kind=="line" { 240.0 } else if t.slug=="flooring" { 116.0 } else { 120.0 }
+        let x = (600.0-w)/2.0
+        let y = (440.0-h)/2.0
+        p.marks.push(plan.Mark {id:p.next,sheet:1,condition:2,kind:kind.clone(),points:[
+            plan.Point {x,y:y+h},plan.Point {x,y},plan.Point {x:x+w,y},plan.Point {x:x+w,y:y+h}
+        ]})
+        p.next+=1
+    }
+    p
+}
+
+priv fn diagram(t: Trade, measure: plan.Project) -> str {
+    let shape = ""
+    for mark in measure.marks {
+        let path = ""
+        for point in mark.points {
+            path.push("${plan.number(point.x)},${plan.number(point.y)} ")
+            shape.push("<circle cx='${plan.number(point.x)}' cy='${plan.number(point.y)}' r='6' fill='#fff' stroke='#6628da' stroke-width='4'/>")
+        }
+        if mark.kind=="line" { shape.push("<polyline points='$path' fill='none' stroke='#6628da' stroke-width='4'/>") }
+        if mark.kind=="area" { shape.push("<polygon points='$path' fill='#6628da' fill-opacity='.14' stroke='#6628da' stroke-width='3'/>") }
+    }
+    let frame = match t.slug { "fencing"=>"60 50 480 340","electrical"=>"60 85 480 270",_=>"166 120 268 200" }
+    "<svg role='img' aria-label='Measured ${t.job} geometry' viewBox='$frame' xmlns='http://www.w3.org/2000/svg'>$shape</svg>"
+}
+
+fn trade_links(mut v: web.View<()>, current: str) {
+    v.html(web.Html.trusted("<nav class='trade-links' aria-label='Choose a trade'>"))
+    for t in trades() {
+        let selected = if current==t.slug { " aria-current='page'" } else { "" }
+        v.html(web.Html.trusted("<a href='/${t.slug}'$selected>${t.name}</a>"))
+    }
+    v.html(web.Html.trusted("</nav>"))
+}
+
+fn showcase(mut v: web.View<()>) {
+    v.html(web.Html.trusted("<section id='examples' class='wrap examples'><h2>Takeoffs by <em>trade.</em></h2><div class='samples'>"))
+    for t in trades() {
+        let report = plan.report(trade_project(t),1,0,"")
+        let qty = plan.number(report.lines[0].qty)
+        v.html(web.Html.trusted("""
+        <a href="/${t.slug}">
+          <img src="/${t.slug}.webp" width="768" height="512" alt="${t.alt}" loading="lazy">
+          <h3>${t.name} ${loom_draft.icon("arrow-up-right")}</h3>
+          <p>${t.job} · $qty ${t.unit}</p>
+        </a>
+        """))
+    }
+    v.html(web.Html.trusted("</div></section>"))
+}
+
+fn trade_page(mut v: web.View<()>, t: Trade) {
+    let p = trade_project(t)
+    let report = plan.report(p,1,0,"")
+    let line = report.lines[0]
+    let qty = "${plan.number(line.qty)} ${t.unit}"
+    let order = "${plan.number(line.order)} ${t.unit}"
+    let unit = if t.unit=="ea" { "fixture" } else { t.unit.clone() }
+    let next = loom_draft.icon("arrow-right")
+    let link = if t.slug=="flooring" { "/estimating" } else { "/get-started" }
+    let label = if t.slug=="flooring" { "Try the calculator" } else { "Get Plumb" }
+    v.html(web.Html.trusted("<section class='wrap example'>"))
+    trade_links(mut v,t.slug)
+    v.html(web.Html.trusted("""
+    <div class="split example-body">
+      <div class="study">
+        <img src="/${t.slug}.webp" width="768" height="512" alt="${t.alt}">
+        <details><summary>View measured geometry</summary>${diagram(t,p)}</details>
+      </div>
+      <div>
+        <p class="kicker">${t.name} takeoff</p>
+        <h1>${t.heading}</h1>
+        <p>${t.explanation}</p>
+        <dl class="pricing">
+          <div><dt>Measured</dt><dd>$qty</dd></div>
+          <div><dt>Order with ${plan.number(t.waste)}% waste</dt><dd>$order</dd></div>
+          <div><dt>Materials · ${plan.money(t.material.to_i64())} per $unit</dt><dd>${plan.money(line.material)}</dd></div>
+          <div><dt>Labor · ${plan.money(t.labor.to_i64())} per $unit</dt><dd>${plan.money(line.labor)}</dd></div>
+          <div><dt>Direct cost</dt><dd>${plan.money(report.total)}</dd></div>
+        </dl>
+        <small>Example rates in USD, before tax and markup. Costs use the full order quantity before rounding.</small>
+        <p>${t.check}</p>
+        <a class="btn" href="$link">$label $next</a>
+      </div>
+    </div></section>
+    """))
+}

@@ -1,0 +1,22 @@
+namespace site
+
+test "worked bids use measured geometry, order allowances and installed labor" {
+    let cases=trades()
+    assert cases.len()==4
+    let costs=[262440i64,102000,306600,134987]
+    let units=[216.0f64,6.0,84.0,129.92]
+    let labor=[108000i64,27000,100800,40275]
+    for i in 0..cases.len() {
+        let p=trade_project(cases[i])
+        assert plan.validate(p).is_empty()
+        let r=plan.report(p,1,0,"")
+        assert r.lines.len()==1
+        assert (r.lines[0].qty-units[i]).abs()<0.00001
+        assert r.lines[0].labor==labor[i]
+        assert r.total==costs[i]
+        let html=web.render_html { v => trade_page(mut v,cases[i]) }
+        assert html.contains(plan.money(costs[i]))
+        assert html.contains("aria-current='page'")
+        assert html.contains("View measured geometry")
+    }
+}

@@ -7,7 +7,8 @@ const out = 'target/site/'
 const read = path => readFileSync(path, 'utf8')
 const copy = (from, name) => copyFileSync(from, out + name)
 mkdirSync(out, { recursive: true })
-const allowed = new Set(['index.html', 'site.css', '_headers', 'manrope.woff2', 'manrope-license.txt', 'lucide-license.txt',
+const trades = ['landscaping','electrical','fencing','flooring']
+const allowed = new Set(['meadow.webp', ...trades.flatMap(name=>[name+'.html',name+'.webp']), 'index.html', 'site.css', '_headers', 'manrope.woff2', 'manrope-license.txt', 'lucide-license.txt',
   '404.html','agents.html','takeoff.html','estimating.html','get-started.html','robots.txt','sitemap.xml','juniper.webp','social.jpg','arrow-right.svg',
   'takeoff.png', 'summary.png', 'overlay.png', 'estimate.png', 'drafting-compass.svg', 'arrow-down.svg', 'arrow-up-right.svg', 'expand.svg'])
 for (const file of readdirSync(out, { withFileTypes: true })) {
@@ -15,6 +16,7 @@ for (const file of readdirSync(out, { withFileTypes: true })) {
 }
 copy('site/_headers', '_headers')
 copy('site/juniper.webp','juniper.webp')
+for(const name of ['meadow',...trades]) copy(`site/${name}.webp`,`${name}.webp`)
 copy('site/social.jpg','social.jpg')
 execFileSync('blood', ['build', 'site.main', '-o', 'target/site-build'], { stdio: 'inherit' })
 execFileSync('target/site-build', { stdio: 'inherit' })

@@ -16,7 +16,7 @@ priv fn navigation(route: str) -> str {
     <a class="skip" href="#main">Skip to content</a>
     <header class="mast wrap">
       <a class="brand" href="/">$compass Plumb</a>
-      <nav aria-label="Product">$links</nav>
+      <nav aria-label="Product"><a href="/#examples">Trades</a>$links</nav>
       <a class="git" href="$REPO">GitHub $arrow</a>
       <a class="btn ink" href="/get-started">Get Plumb ${loom_draft.icon("arrow-right")}</a>
     </header>
@@ -58,18 +58,19 @@ priv fn home(mut v: web.View<()>) {
     <section class="hero">
       <div class="wrap stage">
         <div class="copy">
-          <h1>From plans<br>to <em>priced bids.</em></h1>
-          <p>Plumb is open-source construction takeoff software. Measure plans, price materials and labor, and trace every quantity back to the drawing.</p>
-          <div class="actions"><a href="/get-started" class="btn">Get Plumb $next</a><a class="link" href="/estimating">Try an estimate $next</a></div>
+          <h1>From site plan<br>to <em>priced bid.</em></h1>
+          <p>Trace a patio, measure a fence run and count path lights. Plumb turns landscape and construction plans into material orders and labor estimates.</p>
+          <div class="actions"><a href="/get-started" class="btn">Get Plumb $next</a><a class="link" href="/landscaping">Price this patio $next</a></div>
           <small>Free for macOS, Windows and Linux</small>
         </div>
         <div class="model">
-          <img src="/juniper.webp" width="1536" height="1024" alt="Architectural study of room measurements, with the dining floor lifted above the plan" fetchpriority="high">
-          <a class="tag" href="/takeoff#dining">Dining <b>129.92 ft²</b> ${loom_draft.icon("arrow-up-right")}</a>
+          <img src="/meadow.webp" width="1536" height="1024" alt="Landscape plan with a measured paver patio, lawn, stepping stones and planted borders" fetchpriority="high">
+          <a class="tag" href="/landscaping">Patio <b>216 ft²</b> ${loom_draft.icon("arrow-up-right")}</a>
         </div>
       </div>
     </section>
     """))
+    showcase(mut v)
     tour(mut v)
     v.html(web.Html.trusted("""
     <section class="band"><div class="wrap split">
@@ -100,11 +101,13 @@ priv fn page_body(route: str) -> str {
     web.render_html { v =>
         if route == "/" {
             home(mut v)
+        } else if route=="/landscaping" || route=="/electrical" || route=="/fencing" || route=="/flooring" {
+            for t in trades() { if route=="/${t.slug}" { trade_page(mut v,t) } }
         } else if route == "/takeoff" {
             intro(mut v,"Follow a <em>takeoff.</em>","Explore the sample project from its first measured room through the final estimate. Choose a view below to see the actual desktop app.")
             tour(mut v)
             v.html(web.Html.trusted("""
-            <section class="wrap split lesson" id="dining"><h2>Where did <em>129.92 ft²</em> come from?</h2><div>
+            <section class="wrap split lesson" id="dining"><div><img class="detail-model" src="/juniper.webp" width="1536" height="1024" alt="A scale model of the house with its dining floor highlighted"><h2>Where did <em>129.92 ft²</em> come from?</h2></div><div>
             <p>The dining room on A101 measures 11.2 feet by 11.6 feet. Multiply those lengths to get 129.92 square feet. The living room adds 198.56 ft² and the foyer adds 152.32 ft². Together they account for all 480.8 ft² of white oak.</p>
             <p>In Plumb, open Summary, expand White oak and select Trace beside Dining. The app returns to the mark behind the number.</p>
             <a class="btn" href="/estimating">Price the flooring ${loom_draft.icon("arrow-right")}</a></div></section>
@@ -193,7 +196,7 @@ priv fn document(route: str, name: str, description: str) -> str {
     <meta property="og:title" content="$title"><meta property="og:description" content="$summary">
     <meta property="og:url" content="$url"><meta property="og:image" content="$ORIGIN/social.jpg">
     <meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
-    <meta property="og:image:alt" content="Architectural model with a violet dining floor lifted above the plan">
+    <meta property="og:image:alt" content="A garden site model with the paver patio outlined in violet">
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="$title"><meta name="twitter:description" content="$summary">
     <meta name="twitter:image" content="$ORIGIN/social.jpg">
@@ -208,10 +211,14 @@ priv fn document(route: str, name: str, description: str) -> str {
 pub fn main() fails { std.sys.IoError } {
     provide { std.sys.Host } {
         let sitemap = "<?xml version='1.0' encoding='UTF-8'?><urlset xmlns='http://www.sitemaps.org/schemas/sitemap/0.9'>"
-        for route in ["/","/takeoff","/estimating","/agents","/get-started","/404"] {
+        for route in ["/","/landscaping","/electrical","/fencing","/flooring","/takeoff","/estimating","/agents","/get-started","/404"] {
             let file = if route == "/" { "/index" } else { route.clone() }
             let title = match route {
-                "/" => "Plumb | Open-source construction takeoff and estimating software",
+                "/" => "Plumb | Open-source landscape and construction takeoff software",
+                "/landscaping" => "Landscape takeoff example: patio pavers, waste and labor | Plumb",
+                "/electrical" => "Electrical takeoff example: count and price path lights | Plumb",
+                "/fencing" => "Fence takeoff example: linear feet and installed cost | Plumb",
+                "/flooring" => "Flooring takeoff example: white oak and offcuts | Plumb",
                 "/takeoff" => "PDF takeoff software: measured floor plan walkthrough | Plumb",
                 "/estimating" => "Flooring waste calculator and worked estimate | Plumb",
                 "/agents" => "Construction estimating with a local MCP server | Plumb",
@@ -219,7 +226,11 @@ pub fn main() fails { std.sys.IoError } {
                 _ => "Page not found | Plumb"
             }
             let description = match route {
-                "/" => "Measure PDFs, count fixtures and price construction bids on your desktop. Plumb is free, open-source takeoff software for Mac, Windows and Linux.",
+                "/" => "Measure patios, fences, lighting and flooring from PDF plans. Plumb is free, open-source construction takeoff and estimating software for Mac, Windows and Linux.",
+                "/landscaping" => "Calculate a paver order for a 216 ft² patio with 10% waste. Compare installed area, material cost and labor in a worked landscape estimate.",
+                "/electrical" => "Count six path light fixtures from a garden lighting plan and estimate material and installation costs separately.",
+                "/fencing" => "Measure three fence runs totaling 84 linear feet and price cedar fencing by the foot. See which extras to check before ordering.",
+                "/flooring" => "Trace a 129.92 ft² dining room and calculate a white oak order with 8% waste, material rates and installed labor.",
                 "/takeoff" => "Follow a residential takeoff from a calibrated PDF drawing to an itemized estimate. See room measurements, revision overlays and material quantities.",
                 "/estimating" => "Compare flooring orders at four waste allowances in a worked 480.8 ft² example. Check how waste affects material cost, installed labor and the total bid.",
                 "/agents" => "Connect an MCP client to Plumb with a scoped, revocable grant. Inspect construction quantities, trace measurements and export an estimate locally.",
