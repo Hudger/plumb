@@ -148,3 +148,55 @@ details[open]{padding-bottom:24px}
   .model img{animation:reveal .65s ease-out}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+.copy h1{font-size:clamp(54px,6.6vw,104px)}
+.model{width:64%;right:-6%}
+.model img{mask-image:linear-gradient(90deg,transparent,#000 6%,#000 96%,transparent),linear-gradient(0deg,transparent,#000 7%,#000 95%,transparent)}
+.tag{left:66%;top:14%}
+.examples{padding-block:clamp(42px,5vw,78px);border-bottom:1px solid var(--rule)}
+.examples h2{font-size:clamp(38px,4.2vw,62px);margin-bottom:32px}
+.samples{display:grid;grid-template-columns:repeat(4,1fr);gap:clamp(14px,1.8vw,28px)}
+.samples a{display:block;min-width:0}
+.samples img,.study img,.detail-model{display:block;width:100%;height:auto;border-radius:13px}
+.samples h3{display:flex;justify-content:space-between;align-items:center;margin:16px 0 2px}
+.samples p{font-size:clamp(13px,1vw,16px);line-height:1.5}
+.samples .glyph{width:19px;height:19px;color:var(--violet)}
+.samples a:hover .glyph{transform:translate(2px,-2px)}
+.example{padding-block:clamp(20px,3vw,52px)}
+.trade-links{display:flex;gap:clamp(16px,3vw,48px);font-weight:650;flex-wrap:wrap}
+.trade-links a{padding-block:10px;border-bottom:2px solid transparent}
+.trade-links [aria-current]{color:var(--violet);border-color:currentColor}
+.example-body{padding-top:clamp(32px,4vw,64px);align-items:start;gap:6%}
+.example-body h1{font-size:clamp(54px,5.6vw,81px)}
+.example-body .kicker{margin:0 0 16px;color:var(--violet)}
+.study details{margin-top:22px}
+.study svg{width:100%;max-height:320px;margin-block:16px;background:linear-gradient(90deg,#6d47930a 1px,transparent 1px),linear-gradient(#6d47930a 1px,transparent 1px);background-size:16px 16px}
+.pricing{margin:26px 0 14px;font-variant-numeric:tabular-nums}
+.pricing div{display:flex;gap:14px;justify-content:space-between;align-items:baseline;padding:9px 0;border-top:1px solid var(--rule)}
+.pricing dd{font-weight:690;white-space:nowrap;margin-left:auto;text-align:right}
+.pricing div:last-child{font-size:1.34em;font-weight:690;color:var(--violet)}
+.detail-model{margin-bottom:22px}
+@media(max-width:1120px){
+  .mast nav{gap:1.8vw}.mast .brand{margin-right:0}
+  .samples{grid-template-columns:repeat(2,1fr);row-gap:26px}
+  .copy h1{font-size:6.55vw}
+  .copy p{max-width:33ch}
+}
+@media(max-width:850px){
+  .model{width:105%;right:auto;margin:2% -2.5% 0}
+  .copy h1{font-size:10.8vw}
+  .copy p{max-width:42ch}
+  .example-body{gap:28px}
+  .trade-links{gap:14px;font-size:14px}
+}
+@media(max-width:540px){
+  .copy h1{font-size:13.6vw}
+  .model{width:110%;margin:22px -5% 0}
+  .samples h3{font-size:1.04rem;margin-top:8px}
+  .samples .glyph{width:15px;height:15px}
+  .samples p{font-size:12px}
+  .tag{top:8%;left:63%}
+  .mast nav a,.trade-links a{font-size:clamp(11px,3.3vw,14px)}
+  .trade-links{gap:8px;justify-content:space-between}
+  .pricing{font-size:14px}
+}
