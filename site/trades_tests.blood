@@ -20,3 +20,23 @@ test "worked bids use measured geometry, order allowances and installed labor" {
         assert html.contains("View measured geometry")
     }
 }
+
+test "field revisions reconcile deductions, separate runs, allowances and counts" {
+    let expected=[297540i64,162760,391324,485557]
+    let main_qty=[196.0f64,6.0,84.0,421.92]
+    let runs=[72.0f64,90.0,84.0,60.8]
+    let count=[2.0f64,1.0,1.0,2.0]
+    let cases=trades()
+    for i in 0..cases.len() {
+        let project=field_detail(cases[i])
+        assert plan.validate(project).is_empty()
+        let r=plan.report(project,1,0,"")
+        assert r.lines.len()==3
+        assert (r.lines[0].qty-main_qty[i]).abs()<0.00001
+        assert (r.lines[1].qty-runs[i]).abs()<0.00001
+        assert r.lines[2].qty==count[i]
+        assert r.total==expected[i]
+        let html=measured_detail(cases[i])
+        assert html.contains(plan.money(expected[i]))
+    }
+}
