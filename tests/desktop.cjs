@@ -97,6 +97,7 @@ app.once('browser-window-created',(_event,win)=>{
       assert.equal(wc.getURL(),'plumb://app/index.html')
       console.log('Loaded',win.isVisible(),await query('[document.readyState,document.body.innerText.slice(0,140),!!window.plumb]'))
       win.show()
+      win.focus()
       await wait("document.querySelector('#base')?.naturalWidth>0")
       console.log('Image ready')
       await shot('takeoff')
@@ -153,10 +154,8 @@ app.once('browser-window-created',(_event,win)=>{
       await choose('close')
       await choose('compare')
       await shown('select[name=overlay]')
-      await click('select[name=overlay]')
-      for(const keyCode of ['Home','Down','Enter']){
-        wc.sendInputEvent({type:'keyDown',keyCode});wc.sendInputEvent({type:'keyUp',keyCode})
-      }
+      // Native select popups on macOS run outside the renderer event queue.
+      await query("document.querySelector('select[name=overlay]').value='2'")
       await wait("document.querySelector('select[name=overlay]').value==='2'")
       await click('dialog button[type=submit]')
       await wait("document.querySelector('#compare')?.hidden===false")

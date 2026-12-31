@@ -14,6 +14,9 @@ A standalone checkout must build using only public dependencies.
 - `npm start` launches the desktop. `npm run test:desktop` exercises the UI
   with disposable user data. Set `PLUMB_SCREENSHOTS` to a directory to capture
   the journey. On headless Linux use Xvfb with a 1680×1100 or larger display.
+- Run `gh workflow run native-desktop.yml --ref <branch>` for native Windows
+  and macOS journeys. The manual run shares a pinned Blood WebAssembly build,
+  not a user profile. Check the per-platform screenshots and journey logs.
 - For bundles run `npm run build -- --release` and follow
   [packaging](docs/packaging.md). Never commit build outputs or local data.
 

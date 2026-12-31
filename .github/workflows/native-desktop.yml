@@ -1,0 +1,76 @@
+name: Native desktop journeys
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  engine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - name: Build the portable Blood application
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/blood"
+          curl -fsSL --retry 2 https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-linux-x86_64.tar.gz -o "$RUNNER_TEMP/blood.tar.gz"
+          echo "48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6  $RUNNER_TEMP/blood.tar.gz" | sha256sum --check -
+          tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
+          export PATH="$RUNNER_TEMP/blood:/usr/lib/llvm-18/bin:$PATH"
+          blood pkg fetch
+          npm ci
+          npm run build -- --release
+          sha256sum target/plumb.wasm > target/engine.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: engine-${{ github.sha }}
+          path: |
+            target/plumb.wasm
+            target/engine.sha256
+          if-no-files-found: error
+          retention-days: 3
+
+  desktop:
+    needs: engine
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: engine-${{ github.sha }}
+          path: target
+      - name: Launch Electron and exercise the native desktop
+        shell: bash
+        env:
+          PLUMB_SCREENSHOTS: ${{ github.workspace }}/evidence
+        run: |
+          set -euo pipefail
+          mkdir evidence
+          node -e "console.log(process.platform,process.arch,require('node:os').release(),process.env.GITHUB_SHA)" > evidence/platform.txt
+          node -e "const fs=require('node:fs'), hash=require('node:crypto').createHash('sha256').update(fs.readFileSync('target/plumb.wasm')).digest('hex');require('node:assert/strict').equal(hash,fs.readFileSync('target/engine.sha256','utf8').slice(0,64)); console.log(hash)" >> evidence/platform.txt
+          npm ci
+          npm run build -- --assets
+          npm run test:desktop 2>&1 | tee evidence/journeys.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: desktop-${{ matrix.os }}-${{ github.sha }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14
