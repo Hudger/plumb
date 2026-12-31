@@ -8,11 +8,14 @@ const read = path => readFileSync(path, 'utf8')
 const copy = (from, name) => copyFileSync(from, out + name)
 mkdirSync(out, { recursive: true })
 const allowed = new Set(['index.html', 'site.css', '_headers', 'manrope.woff2', 'manrope-license.txt', 'lucide-license.txt',
+  '404.html','agents.html','takeoff.html','estimating.html','get-started.html','robots.txt','sitemap.xml','juniper.webp','social.jpg','arrow-right.svg',
   'takeoff.png', 'summary.png', 'overlay.png', 'estimate.png', 'drafting-compass.svg', 'arrow-down.svg', 'arrow-up-right.svg', 'expand.svg'])
 for (const file of readdirSync(out, { withFileTypes: true })) {
   if (!file.isFile() || !allowed.has(file.name)) throw Error('Unexpected file in site output: ' + file.name)
 }
 copy('site/_headers', '_headers')
+copy('site/juniper.webp','juniper.webp')
+copy('site/social.jpg','social.jpg')
 execFileSync('blood', ['build', 'site.main', '-o', 'target/site-build'], { stdio: 'inherit' })
 execFileSync('target/site-build', { stdio: 'inherit' })
 
@@ -27,7 +30,7 @@ const profile = JSON.parse(read('loom_draft/profile.json'))
 const palette = Object.entries(profile.light).map(([name, value]) =>
   `--${name}: #${value.toString(16).padStart(6, '0')};`).join('\n')
 let css = `:root {${palette} --radius: ${profile.radius}px;}\n`
-for (const name of ['drafting-compass', 'arrow-down', 'arrow-up-right', 'expand']) {
+for (const name of ['drafting-compass', 'arrow-down', 'arrow-up-right', 'expand','arrow-right']) {
   const key = name.split('-').map(word => word[0].toUpperCase() + word.slice(1)).join('')
   const paths = icons[key].map(([tag, attrs]) =>
     `<${tag} ${Object.entries(attrs).map(([k,v]) => `${k}="${v}"`).join(' ')}/>`).join('')

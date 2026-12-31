@@ -1,95 +1,155 @@
 namespace site
 
-priv fn page() -> str {
-    web.page(web.Head {
-        title: "Plumb · Construction takeoff and estimating"
-        description: "Open-source desktop software for construction estimators. Measure plans, trace quantities and price a bid on your own computer."
-        styles: ["site.css"]
-        icon: "drafting-compass.svg"
-    }) { v =>
-        let brand = loom_draft.icon("drafting-compass")
-        let out = loom_draft.icon("arrow-up-right")
-        let down = loom_draft.icon("arrow-down")
-        let repo = "https://github.com/Hudger/plumb"
-        v.html(web.Html.trusted("""
-<header id="top">
-  <a class="brand" href="#top">$brand Plumb</a>
-  <nav aria-label="Main">
-    <a href="#tour">Product tour</a>
-    <a href="$repo#readme">GitHub $out</a>
-    <a class="button" href="#install">Get Plumb $down</a>
-  </nav>
-</header>
-<main>
-  <section class="intro">
-    <h1>Measure plans.<br><em>Price the work.</em></h1>
-    <div>
-      <p>Open-source construction takeoff for Mac, Windows and Linux. Trace every quantity back to the drawing and keep your estimates on your computer.</p>
-      <a class="button" href="#install">Get Plumb $down</a>
-    </div>
-  </section>
-  <section id="tour" aria-label="Product tour">
-    <fieldset>
-      <legend class="hidden">Explore Juniper House, the sample project</legend>
-      <span class="project">Juniper House</span>
-      <label><input type="radio" name="view" checked value="takeoff">Takeoff</label>
-      <label><input type="radio" name="view" value="summary">Summary</label>
-      <label><input type="radio" name="view" value="overlay">Revisions</label>
-      <label><input type="radio" name="view" value="estimate">Estimate</label>
-      <div class="plates" aria-live="polite">
-"""))
-        plate(mut v, "takeoff", "Ground floor plan with flooring areas, a cabinet run and six door counts", "Measure the ground floor.", "Calibrate the sheet against a known distance. Trace the oak flooring, draw a line along the cabinets and count the interior doors.")
-        plate(mut v, "summary", "White oak quantities broken down by room with a Trace control for each mark", "Check the oak flooring.", "Expand White oak in Summary. Of the 480.8 ft² measured, 129.92 ft² comes from Dining. Select Trace to see the room on the plan.")
-        plate(mut v, "overlay", "A102 kitchen extension shown in blue over the original ground floor plan", "Spot the kitchen extension.", "Overlay sheet A102 on A101. The new kitchen wall appears in blue. Switch between sheets to check the original footprint.")
-        plate(mut v, "estimate", "Juniper House estimate showing material, labor, markup and tax for a total of 18,670.59 dollars", "Allow for waste.", "Adjust the flooring waste allowance. The material order grows while labor stays tied to the measured area. Check markup and tax before exporting the bid.")
-        v.html(web.Html.trusted("""
+priv const REPO: str = "https://github.com/Hudger/plumb"
+priv const ORIGIN: str = "https://plumb.hudger.com"
+
+priv fn navigation(route: str) -> str {
+    let compass = loom_draft.icon("drafting-compass")
+    let arrow = loom_draft.icon("arrow-up-right")
+    let links = ""
+    for link in ["takeoff","estimating","agents"] {
+        let label = match link { "takeoff" => "Product tour", "estimating" => "Try an estimate", _ => "Agents" }
+        let active = if route == "/$link" { " aria-current='page'" } else { "" }
+        links.push("<a href='/$link'$active>$label</a>")
+    }
+    """
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="mast wrap">
+      <a class="brand" href="/">$compass Plumb</a>
+      <nav aria-label="Product">$links</nav>
+      <a class="git" href="$REPO">GitHub $arrow</a>
+      <a class="btn ink" href="/get-started">Get Plumb ${loom_draft.icon("arrow-right")}</a>
+    </header>
+    """
+}
+
+priv fn foot() -> str {
+    """
+    <footer class="foot wrap">
+      <div><a class="brand" href="/">${loom_draft.icon("drafting-compass")} Plumb</a>
+      <p>Open-source takeoff software by <a href="https://hudger.com/">Hudger</a>.</p></div>
+      <nav aria-label="Resources"><a href="/takeoff">Product tour</a><a href="/estimating">Waste calculator</a><a href="/agents">Agent access</a><a href="/get-started">Installation</a><a href="$REPO/blob/main/LICENSE">MIT license</a></nav>
+    </footer>
+    """
+}
+
+priv fn tour(mut v: web.View<()>) {
+    v.html(web.Html.trusted("""
+    <section id="tour" class="tour wrap" aria-label="Juniper House project tour">
+      <fieldset>
+        <legend class="hidden">Choose a view of the Juniper House project</legend>
+        <span class="project">Juniper House</span>
+        <label><input type="radio" name="view" checked value="takeoff">Takeoff</label>
+        <label><input type="radio" name="view" value="summary">Summary</label>
+        <label><input type="radio" name="view" value="overlay">Revisions</label>
+        <label><input type="radio" name="view" value="estimate">Estimate</label>
+        <div class="plates" aria-live="polite">
+    """))
+    plate(mut v, "takeoff", "Ground floor plan with measured rooms, cabinets and six door counts", "Measure the ground floor.", "Check the 44-foot dimension on sheet A101. Trace the oak flooring, draw a line along the cabinets and count the interior doors.")
+    plate(mut v, "summary", "White oak quantities by room with a Trace control beside each mark", "Check the oak flooring.", "Expand White oak in Summary. Dining accounts for 129.92 of the 480.8 square feet. Select Trace to see the room on the plan.")
+    plate(mut v, "overlay", "A102 kitchen extension shown in blue over the original ground floor plan", "Spot the extension.", "Overlay A102 on A101. The new kitchen wall appears in blue. Switch between sheets to check the original footprint.")
+    plate(mut v, "estimate", "Juniper House estimate including materials, labor, markup and tax", "Price the work.", "Check the material order against measured quantities. Review rates, markup and tax before you send the bid.")
+    v.html(web.Html.trusted("</div></fieldset></section>"))
+}
+
+priv fn home(mut v: web.View<()>) {
+    let next = loom_draft.icon("arrow-right")
+    v.html(web.Html.trusted("""
+    <section class="hero">
+      <div class="wrap stage">
+        <div class="copy">
+          <h1>From plans<br>to <em>priced bids.</em></h1>
+          <p>Plumb is open-source construction takeoff software. Measure plans, price materials and labor, and trace every quantity back to the drawing.</p>
+          <div class="actions"><a href="/get-started" class="btn">Get Plumb $next</a><a class="link" href="/estimating">Try an estimate $next</a></div>
+          <small>Free for macOS, Windows and Linux</small>
+        </div>
+        <div class="model">
+          <img src="/juniper.webp" width="1536" height="1024" alt="Architectural study of room measurements, with the dining floor lifted above the plan" fetchpriority="high">
+          <a class="tag" href="/takeoff#dining">Dining <b>129.92 ft²</b> ${loom_draft.icon("arrow-up-right")}</a>
+        </div>
       </div>
-    </fieldset>
-  </section>
-  <section class="rows">
-    <h2>On the job</h2>
-    <div>
-      <details>
-        <summary>Bring in your own plans</summary>
-        <p>Start a new project in feet or meters. Import a multipage PDF, TIFF or raster image. Search PDF text and verify the scale on each sheet before measuring.</p>
-      </details>
-      <details>
-        <summary>Separate the bid options</summary>
-        <p>Keep base work, alternates and change orders separate. Check for missing rates, review the accepted scope and compare quantities between saved revisions.</p>
-      </details>
-      <details>
-        <summary>Hand off the estimate</summary>
-        <p>Export a marked plan or estimate as a PDF, save quantities as CSV or share a .plumb package that opens as a separate project. Keep the original drawings for dimensional checks.</p>
-      </details>
-      <details>
-        <summary>Connect a local agent</summary>
-        <p>Give an agent read-only access to one project for an hour through the local MCP server. Revoke access at any time. Optional AI helpers can spot scope questions in the text you choose to share.</p>
-        <a href="$repo/blob/main/docs/agents.md">Agent guide $out</a>
-      </details>
-    </div>
-  </section>
-  <section id="install" class="rows">
-    <div>
-      <h2>Get Plumb</h2>
-      <p>Build the desktop app from source. You’ll need Blood 0.0.26, Clang, wasm-ld, Git and Node.js 24 or newer.</p>
-      <a class="button" href="$repo#readme">Source on GitHub $out</a>
-    </div>
-    <div>
-      <pre><code>git clone https://github.com/Hudger/plumb.git
-cd plumb
-blood pkg fetch
-npm ci
-npm run build
-npm start</code></pre>
-      <p>Plumb opens Juniper House, a sample job you can edit without an account. Choose <strong>Plumb → New project</strong> to start your own.</p>
-    </div>
-  </section>
-</main>
-<footer>
-  <a class="brand" href="#top">$brand Plumb</a>
-  <a href="$repo/blob/main/LICENSE">MIT license $out</a>
-</footer>
-"""))
+    </section>
+    """))
+    tour(mut v)
+    v.html(web.Html.trusted("""
+    <section class="band"><div class="wrap split">
+      <div><p class="kicker">Try a real calculation</p><h2>What does an extra <em>7% cost?</em></h2>
+        <p>Take the oak allowance from 8% to 15%. Watch the order size and the bid change while measured labor stays put.</p><a class="link" href="/estimating">See how it’s calculated $next</a></div>
+    """))
+    demo(mut v)
+    v.html(web.Html.trusted("""
+    </div></section>
+    <section class="wrap split faq">
+      <h2>Before you <em>start.</em></h2>
+      <div>
+        <details open><summary>What is construction takeoff?</summary><p>Takeoff is the process of measuring lengths, areas and counts from drawings to determine the quantities a job needs. Estimating applies prices to those quantities. Plumb keeps the two connected.</p></details>
+        <details><summary>Can I use Plumb offline?</summary><p>Yes. After installation you can import files, measure, price, save and export on your computer without an account. Optional model services can require a connection.</p></details>
+        <details><summary>Which drawings can I open?</summary><p>Plumb reads multipage PDFs, TIFFs and raster images including PNG and JPEG. Use a known dimension to verify scale on each sheet.</p></details>
+        <details><summary>Is Plumb free for commercial use?</summary><p>Yes. Plumb is MIT licensed. You can build it from source and use it for paid work. Third-party model providers may charge for optional AI features.</p></details>
+        <details><summary>Can I connect an agent?</summary><p>Yes. The local MCP server lets you grant access to one project at a time. Start with read-only access and revoke it when you’re done.</p><a class="link" href="/agents">Explore agent access $next</a></details>
+      </div>
+    </section>
+    """))
+}
+
+priv fn intro(mut v: web.View<()>, title: str, text: str) {
+    v.html(web.Html.trusted("<section class='wrap intro'><h1>$title</h1><p>$text</p></section>"))
+}
+
+priv fn page_body(route: str) -> str {
+    web.render_html { v =>
+        if route == "/" {
+            home(mut v)
+        } else if route == "/takeoff" {
+            intro(mut v,"Follow a <em>takeoff.</em>","Explore the sample project from its first measured room through the final estimate. Choose a view below to see the actual desktop app.")
+            tour(mut v)
+            v.html(web.Html.trusted("""
+            <section class="wrap split lesson" id="dining"><h2>Where did <em>129.92 ft²</em> come from?</h2><div>
+            <p>The dining room on A101 measures 11.2 feet by 11.6 feet. Multiply those lengths to get 129.92 square feet. The living room adds 198.56 ft² and the foyer adds 152.32 ft². Together they account for all 480.8 ft² of white oak.</p>
+            <p>In Plumb, open Summary, expand White oak and select Trace beside Dining. The app returns to the mark behind the number.</p>
+            <a class="btn" href="/estimating">Price the flooring ${loom_draft.icon("arrow-right")}</a></div></section>
+            """))
+        } else if route == "/estimating" {
+            intro(mut v,"Flooring waste <em>calculator.</em>","Try the Juniper House bid. Pick a waste percentage to calculate a material order for 480.8 square feet of white oak using Plumb’s estimating engine.")
+            v.html(web.Html.trusted("<section class='wrap split calculator'><div><img src='/takeoff.png' width='1500' height='980' alt='White oak rooms marked green on the sample takeoff'><a href='/takeoff#dining' class='link'>Where the dimensions come from ${loom_draft.icon("arrow-right")}</a></div>"))
+            demo(mut v)
+            v.html(web.Html.trusted("""
+            </section><section class="wrap split lesson">
+            <h2>How much flooring <em>should I order?</em></h2>
+            <div><p>Multiply the measured area by 1 plus the waste percentage divided by 100. At 8% waste, 480.8 × 1.08 = 519.264 ft². Plumb displays 519.26 ft² and calculates material cost before rounding the order for display.</p>
+            <p>Labor in this example is based on 480.8 ft² installed. The project price also includes other work, markup and tax. Check the layout and round up to your supplier’s pack size before ordering.</p>
+            <a href="/get-started" class="btn">Build your own estimate ${loom_draft.icon("arrow-right")}</a></div></section>
+            """))
+        } else if route == "/agents" {
+            intro(mut v,"Agents for <em>estimators.</em>","Connect an MCP client to a single Plumb project. The local server uses the same measurements, prices and validation rules as the desktop app.")
+            v.html(web.Html.trusted("""
+            <section class="wrap split lesson"><h2>Start with <em>read-only.</em></h2><div>
+              <h3>1. Give access to one job</h3><p>Open Agent access from the project menu. Create a read-only grant and store the token privately. Check its expiration time. Never paste it into a prompt.</p>
+              <h3>2. Connect your client</h3><p>Run the stdio server from the Plumb checkout with Bun. Supply the database path and grant using your client’s environment settings.</p>
+              <pre><code>bun desktop/mcp.mjs</code></pre><a class="link" href="$REPO/blob/main/docs/agents.md">Server configuration and tool reference ${loom_draft.icon("arrow-up-right")}</a>
+              <h3>3. Ask a specific question</h3><blockquote>Which rooms account for the oak order? Show measured area separately from waste.</blockquote>
+              <p>An agent can inspect marks, read the estimate or export CSV. Editing requires a separate grant. Approval, plan imports and destructive changes stay with the operator.</p>
+              <h3>Do I need an AI account?</h3><p>No. Desktop takeoff, pricing and the local server work without model credentials. Optional assistants can use a provider you configure.</p>
+            </div></section>
+            """))
+        } else if route == "/get-started" {
+            intro(mut v,"Get <em>Plumb.</em>","Build the open-source desktop app from source on macOS, Windows or Linux. The sample project opens without a login or model key.")
+            v.html(web.Html.trusted("""
+            <section class="wrap split lesson" id="install">
+              <div><h2>Install from <em>source.</em></h2><p>Start with Git, <a class="link" href="https://github.com/anomalyco/blood">Blood 0.0.26</a>, Clang and wasm-ld. The build guide lists the runtime and graphics libraries for your platform.</p>
+              <a href="$REPO#get-started" class="btn">Open the build guide ${loom_draft.icon("arrow-up-right")}</a></div>
+              <div><pre><code>git clone https://github.com/Hudger/plumb.git
+            cd plumb
+            blood pkg fetch</code></pre>
+              <p>After fetching the Blood packages, follow the <a class="link" href="$REPO#get-started">build and launch steps</a> for the version you checked out.</p>
+              <h3>Make your first measurement</h3><p>Choose New project. Pick feet or meters before importing your PDF. Calibrate the sheet by marking both ends of a known dimension and entering the distance. Check a second dimension before pricing.</p>
+              <p>Trace a length, outline an area or count individual fixtures. Edits save locally.</p>
+              <h3>Need a desktop bundle?</h3><p>The packaging guide covers supported targets, requirements and launch warnings.</p><a class="link" href="$REPO/blob/main/docs/packaging.md">Packaging guide ${loom_draft.icon("arrow-up-right")}</a></div>
+            </section>
+            """))
+        } else {
+            intro(mut v,"Page <em>not found.</em>","<a class='link' href='/'>Return to Plumb</a>")
+        }
     }
 }
 
@@ -98,9 +158,9 @@ priv fn plate(mut v: web.View<()>, name: str, alt: str, title: str, caption: str
     v.el("figure") { f =>
         f.attr("class",name)
         f.el("a") { link =>
-            link.attr("href","$name.png")
+            link.attr("href","/$name.png")
             link.attr("aria-label","Open full image: $alt")
-            link.html(web.Html.trusted("<img src='$name.png' width='1500' height='980' alt='${web.escape_html(alt)}'><span>$expand Full size</span>"))
+            link.html(web.Html.trusted("<img src='/$name.png' width='1500' height='980' alt='${web.escape_html(alt)}'><span>$expand Full size</span>"))
         }
         f.el("figcaption") { c =>
             c.el("h2") { h => h.text(title) }
@@ -109,8 +169,68 @@ priv fn plate(mut v: web.View<()>, name: str, alt: str, title: str, caption: str
     }
 }
 
+priv fn document(route: str, name: str, description: str) -> str {
+    let url = "$ORIGIN$route"
+    let title = web.escape_html(name)
+    let summary = web.escape_html(description)
+    let policy = if route == "/404" { "noindex" } else { "index,follow,max-image-preview:large,max-snippet:-1" }
+    let schema = """
+    {"@context":"https://schema.org","@graph":[
+      {"@type":"Organization","@id":"https://hudger.com/#organization","name":"Hudger","url":"https://hudger.com/"},
+      {"@type":"WebSite","@id":"$ORIGIN/#website","url":"$ORIGIN/","name":"Plumb","publisher":{"@id":"https://hudger.com/#organization"}},
+      {"@type":"WebPage","@id":"$url#page","url":"$url","name":${std.json.encode(name)},"description":${std.json.encode(description)},"inLanguage":"en","isPartOf":{"@id":"$ORIGIN/#website"},"about":{"@id":"$ORIGIN/#app"}},
+      {"@type":"SoftwareApplication","@id":"$ORIGIN/#app","name":"Plumb","applicationCategory":"BusinessApplication","applicationSubCategory":"Construction takeoff and estimating","operatingSystem":"macOS, Windows, Linux","url":"$ORIGIN/","installUrl":"$ORIGIN/get-started","screenshot":"$ORIGIN/takeoff.png","image":"$ORIGIN/social.jpg","isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"license":"$REPO/blob/main/LICENSE","sameAs":"$REPO","publisher":{"@id":"https://hudger.com/#organization"}}
+    ]}
+    """
+    """
+    <!doctype html>
+    <html lang="en"><head>
+    <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>$title</title><meta name="description" content="$summary">
+    <meta name="robots" content="$policy"><link rel="canonical" href="$url">
+    <meta name="theme-color" content="#fcfaf7">
+    <meta property="og:type" content="website"><meta property="og:site_name" content="Plumb">
+    <meta property="og:title" content="$title"><meta property="og:description" content="$summary">
+    <meta property="og:url" content="$url"><meta property="og:image" content="$ORIGIN/social.jpg">
+    <meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="Architectural model with a violet dining floor lifted above the plan">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="$title"><meta name="twitter:description" content="$summary">
+    <meta name="twitter:image" content="$ORIGIN/social.jpg">
+    <link rel="icon" type="image/svg+xml" href="/drafting-compass.svg">
+    <link rel="preload" href="/manrope.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="/site.css">
+    <script type="application/ld+json">$schema</script>
+    </head><body>${navigation(route)}<main id="main">${page_body(route)}</main>${foot()}</body></html>
+    """
+}
+
 pub fn main() fails { std.sys.IoError } {
     provide { std.sys.Host } {
-        std.sys.write_text("target/site/index.html",page())?
+        let sitemap = "<?xml version='1.0' encoding='UTF-8'?><urlset xmlns='http://www.sitemaps.org/schemas/sitemap/0.9'>"
+        for route in ["/","/takeoff","/estimating","/agents","/get-started","/404"] {
+            let file = if route == "/" { "/index" } else { route.clone() }
+            let title = match route {
+                "/" => "Plumb | Open-source construction takeoff and estimating software",
+                "/takeoff" => "PDF takeoff software: measured floor plan walkthrough | Plumb",
+                "/estimating" => "Flooring waste calculator and worked estimate | Plumb",
+                "/agents" => "Construction estimating with a local MCP server | Plumb",
+                "/get-started" => "Install Plumb on macOS, Windows and Linux",
+                _ => "Page not found | Plumb"
+            }
+            let description = match route {
+                "/" => "Measure PDFs, count fixtures and price construction bids on your desktop. Plumb is free, open-source takeoff software for Mac, Windows and Linux.",
+                "/takeoff" => "Follow a residential takeoff from a calibrated PDF drawing to an itemized estimate. See room measurements, revision overlays and material quantities.",
+                "/estimating" => "Compare flooring orders at four waste allowances in a worked 480.8 ft² example. Check how waste affects material cost, installed labor and the total bid.",
+                "/agents" => "Connect an MCP client to Plumb with a scoped, revocable grant. Inspect construction quantities, trace measurements and export an estimate locally.",
+                "/get-started" => "Build Plumb from source, open the sample job and calibrate your first PDF. Includes prerequisites and commands for macOS, Windows and Linux.",
+                _ => "Find the Plumb product tour, estimating example or setup guide."
+            }
+            if route != "/404" { sitemap.push("<url><loc>$ORIGIN$route</loc></url>") }
+            std.sys.write_text("target/site$file.html",document(route,title,description))?
+        }
+        sitemap.push("</urlset>")
+        std.sys.write_text("target/site/sitemap.xml",sitemap)?
+        std.sys.write_text("target/site/robots.txt","User-agent: *\nAllow: /\nSitemap: $ORIGIN/sitemap.xml\n")?
     }
 }
