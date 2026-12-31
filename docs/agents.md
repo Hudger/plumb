@@ -148,7 +148,7 @@ Rejected via agents (operator-only in Plumb desktop):
 
 | Category | Rejected operation / field | Operator-only alternative |
 |---|---|---|
-| Destructive | `delete`, `delete-project`, `archive`, `unarchive`, `restore`, `purge` | Open the project in Plumb desktop to delete marks or archive/restore projects. |
+| Destructive | `join-paths`, `delete`, `delete-project`, `archive`, `unarchive`, `restore`, `purge` | Open the project in Plumb desktop to join paths, delete marks or archive/restore projects. |
 | Imports / asset writes | `add-sheet`, `sheet.fields.asset`, `import`, `upload`, `asset` | Import PDF, TIFF, PNG, or JPEG plans in Plumb desktop. |
 | Sheet preparation | `replace-sheet`, `share-scale` | Replace a sheet's artwork (keeping or remapping its marks and requiring fresh scale verification) and copy a calibrated scale to other sheets in Plumb desktop. `tile_layout` and `inspect_project` never return sheet artwork. |
 | Sharing / joins | `share`, `join`, `fork`, `sync`, `exchange` | Share a project, join or fork a shared copy, sync a shared project, and prepare sheet packages in Plumb desktop. |

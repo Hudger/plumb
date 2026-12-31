@@ -334,8 +334,9 @@ export function bindCanvas(args) {
   // Print replay variables (see print.css): the projected rectangle's
   // fit factors plus its angle/flip, so printed output fits the page
   // without clipping the deskewed corners.
-  const projBounds = projectedBounds(W, H, proj);
-  paper.style.setProperty('--proj-angle', proj.deskew + 'deg');
+  const bounds = projectedBounds(W, H, proj);
+  const projBounds = camera.rot % 180 ? { width: bounds.height, height: bounds.width } : bounds;
+  paper.style.setProperty('--proj-angle', (camera.rot + proj.deskew) + 'deg');
   paper.style.setProperty('--proj-sx', proj.mirrorX ? '-1' : '1');
   paper.style.setProperty('--proj-sy', proj.mirrorY ? '-1' : '1');
   paper.style.setProperty(

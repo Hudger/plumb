@@ -440,12 +440,12 @@ async function find(text){
   if(searchText)for(const s of p().sheets){
     const data=await asset(s.asset)
     if(ticket!==generation)return
-    const words=(data.words||[]).filter(w=>w&&typeof w.text==='string'&&[w.x,w.y,w.w,w.h].every(Number.isFinite))
+    const words=(Array.isArray(data.words)?data.words:[]).filter(w=>w&&typeof w.text==='string'&&[w.x,w.y,w.w,w.h].every(Number.isFinite))
     const matches=rows=>run({action:{op:'search',fields:{query:searchText}},rows}).hits
     if(!words.length&&!data.text?.trim())scans++
     const found=words.length?matches(words.map(w=>w.text)):[]
     for(const {first,last} of found)search.push({s,hits:words.slice(first,last+1)})
-    if(!found.length&&matches([s.name,data.text||'']).length)search.push({s,hits:[]})
+    if(!found.length&&(matches([s.name]).length||matches([data.text||'']).length))search.push({s,hits:[]})
     if(search.length>=500){search.length=500;break}
   }
   dialog('Find on plans',`<form class="row" data-op="search"><input name="query" aria-label="Search text" placeholder="Sheet name or PDF text" required maxlength="512" value="${esc(text)}"><button class="primary">Find</button></form><p>${searchText?`${search.length===500?'First ':''}${search.length} results. `:''}${scans?`${scans} sheets without searchable text. `:''}Scanned images need a text layer.</p>${list(search.map(({s,hits},i)=>['hit',s.name+(hits.length?' · '+hits.map(w=>w.text).join(' ').slice(0,65):''),'search',i]))}`)

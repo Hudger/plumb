@@ -20,11 +20,13 @@
   cursor: move;
 }
 
+@media screen {
 .plumb-overlay .picked .po-shape {
   stroke: var(--po-accent);
   stroke-dasharray: 6 3;
   filter: drop-shadow(0 0 2px #743ef58c);
   cursor: move;
+}
 }
 
 .plumb-overlay .po-shape {

@@ -300,6 +300,9 @@ priv fn ag_policy_error(p: plan.Project, a: plan.Action, has_project: bool) -> s
         return "Too many points in one action (maximum 4096)."
     }
     match a.op {
+        "join-paths" => {
+            "Joining paths replaces the source geometry and is operator-only. Select and join paths in Plumb desktop."
+        }
         "delete" => {
             "Action 'delete' is destructive and operator-only. Open the project in Plumb desktop to delete marks."
         }

@@ -6,7 +6,13 @@ const path = require('node:path');
 
 const SHARE_FORMAT = 'plumb-share-v1';
 const BINDINGS_FILENAME = 'share-bindings.json';
+const PENDING_FILENAME = 'share-bindings.pending.json';
+const STAGED_BINDINGS_PREFIX = '.share-bindings-stage-';
+const STAGED_BINDINGS_PATTERN = /^\.share-bindings-stage-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json$/;
 const BINDINGS_VERSION = 1;
+const PENDING_VERSION = 1;
+const SNAPSHOT_FILE_MODE = 0o644;
+const PRIVATE_FILE_MODE = 0o600;
 
 const MAX_PROJECT_BYTES = 16 * 1024 * 1024;
 const MAX_SNAPSHOT_BYTES = 128 * 1024 * 1024;
@@ -39,6 +45,17 @@ const BINDING_KEYS = new Set([
   'contentHash',
   'sharedToLocal',
   'localToShared',
+]);
+const PENDING_OPS = new Set(['publish', 'push', 'pull']);
+const PENDING_KEYS = new Set([
+  'version',
+  'op',
+  'projectId',
+  'stagedFile',
+  'stagedHash',
+  'previousBindingsHash',
+  'previousBinding',
+  'nextBinding',
 ]);
 const RESERVED_SAMPLE_KEYS = new Set([
   'sample-floor-plan',
@@ -449,14 +466,37 @@ function readRegularFileBounded(realDir, filename, maxBytes) {
   }
 }
 
-function writeSnapshotAtomic(realDir, filename, rawBytes, store, id, rev) {
-  if (rawBytes.length === 0 || rawBytes.length > MAX_SNAPSHOT_BYTES) {
-    throw new Error('Snapshot exceeds size limit');
+function writeAllSync(fd, rawBytes, errorLabel) {
+  let offset = 0;
+  while (offset < rawBytes.length) {
+    const written = fs.writeSync(fd, rawBytes, offset, rawBytes.length - offset);
+    if (written <= 0) {
+      throw new Error(errorLabel);
+    }
+    offset += written;
   }
-  const finalPath = path.join(realDir, filename);
-  if (path.dirname(finalPath) !== realDir || path.basename(finalPath) !== filename) {
-    throw new Error('Invalid snapshot path');
+}
+
+function assertRegularOrMissing(realDir, filename, nonRegularMessage) {
+  const filePath = path.join(realDir, filename);
+  if (path.dirname(filePath) !== realDir || path.basename(filePath) !== filename) {
+    throw new Error('Invalid file path');
   }
+  try {
+    const existing = fs.lstatSync(filePath);
+    if (existing.isSymbolicLink() || !existing.isFile()) {
+      throw new Error(nonRegularMessage);
+    }
+    return existing;
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return null;
+    }
+    throw err;
+  }
+}
+
+function assertSnapshotSlotAvailable(finalPath) {
   try {
     const existing = fs.lstatSync(finalPath);
     if (existing.isSymbolicLink() || !existing.isFile()) {
@@ -470,9 +510,49 @@ function writeSnapshotAtomic(realDir, filename, rawBytes, store, id, rev) {
       throw err;
     }
   }
+}
 
-  const stageName = `.stage-${crypto.randomUUID()}.tmp`;
-  const stagePath = path.join(realDir, stageName);
+function safeUnlinkRegular(filePath) {
+  let st;
+  try {
+    st = fs.lstatSync(filePath);
+  } catch {
+    return;
+  }
+  if (st.isSymbolicLink() || !st.isFile()) {
+    return;
+  }
+  try {
+    fs.unlinkSync(filePath);
+  } catch {
+    // Best-effort cleanup after commit or rollback.
+  }
+}
+
+function checkLinkedStageIdentity(finalPath, stageDev, stageIno) {
+  let st;
+  try {
+    st = fs.lstatSync(finalPath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return 'absent';
+    }
+    return 'unknown';
+  }
+  if (st.isSymbolicLink() || !st.isFile()) {
+    return 'other';
+  }
+  if (st.dev === stageDev && st.ino === stageIno) {
+    return 'matched';
+  }
+  return 'other';
+}
+
+function writeStagedPrivateFile(realDir, filename, rawBytes) {
+  const stagePath = path.join(realDir, filename);
+  if (path.dirname(stagePath) !== realDir || path.basename(stagePath) !== filename) {
+    throw new Error('Invalid file path');
+  }
   let fd;
   let stageCreated = false;
   let stageDev = null;
@@ -481,26 +561,18 @@ function writeSnapshotAtomic(realDir, filename, rawBytes, store, id, rev) {
     fd = fs.openSync(
       stagePath,
       fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY | NOFOLLOW_FLAG,
-      0o600,
+      PRIVATE_FILE_MODE,
     );
     stageCreated = true;
     const fstat = fs.fstatSync(fd);
     stageDev = fstat.dev;
     stageIno = fstat.ino;
-    let offset = 0;
-    while (offset < rawBytes.length) {
-      const written = fs.writeSync(fd, rawBytes, offset, rawBytes.length - offset);
-      if (written <= 0) {
-        throw new Error('Failed to write snapshot');
-      }
-      offset += written;
-    }
+    writeAllSync(fd, rawBytes, 'Failed to write bindings');
     fs.fsyncSync(fd);
     fs.closeSync(fd);
     fd = undefined;
-    store.publishAtRevision(id, rev, () => fs.linkSync(stagePath, finalPath));
-    fsyncDirBestEffort(realDir);
-  } finally {
+    return { path: stagePath, dev: stageDev, ino: stageIno };
+  } catch (err) {
     if (fd !== undefined) {
       try {
         fs.closeSync(fd);
@@ -510,66 +582,55 @@ function writeSnapshotAtomic(realDir, filename, rawBytes, store, id, rev) {
     }
     if (stageCreated && stageDev !== null && stageIno !== null) {
       unlinkOwnedStage(stagePath, stageDev, stageIno);
+    }
+    throw err;
+  }
+}
+
+function overwriteStagedPrivateFile(stagePath, stageDev, stageIno, rawBytes) {
+  let fd;
+  try {
+    fd = fs.openSync(stagePath, fs.constants.O_WRONLY | NOFOLLOW_FLAG);
+    const fstat = fs.fstatSync(fd);
+    if (!fstat.isFile() || fstat.dev !== stageDev || fstat.ino !== stageIno) {
+      throw new Error('Staged bindings file changed unexpectedly');
+    }
+    let offset = 0;
+    while (offset < rawBytes.length) {
+      const written = fs.writeSync(fd, rawBytes, offset, rawBytes.length - offset, offset);
+      if (written <= 0) {
+        throw new Error('Failed to write bindings');
+      }
+      offset += written;
+    }
+    fs.ftruncateSync(fd, rawBytes.length);
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = undefined;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close error during cleanup.
+      }
     }
   }
 }
 
 function writePrivateFileAtomic(realDir, filename, rawBytes) {
   const finalPath = path.join(realDir, filename);
-  if (path.dirname(finalPath) !== realDir || path.basename(finalPath) !== filename) {
-    throw new Error('Invalid file path');
-  }
-  try {
-    const existing = fs.lstatSync(finalPath);
-    if (existing.isSymbolicLink() || !existing.isFile()) {
-      throw new Error('Symlinks and non-regular files are not allowed');
-    }
-  } catch (err) {
-    if (!err || err.code !== 'ENOENT') {
-      throw err;
-    }
-  }
-
+  assertRegularOrMissing(realDir, filename, 'Symlinks and non-regular files are not allowed');
   const stageName = `.stage-${crypto.randomUUID()}.tmp`;
-  const stagePath = path.join(realDir, stageName);
-  let fd;
-  let stageCreated = false;
-  let stageDev = null;
-  let stageIno = null;
+  const staged = writeStagedPrivateFile(realDir, stageName, rawBytes);
+  let stagedOwned = true;
   try {
-    fd = fs.openSync(
-      stagePath,
-      fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY | NOFOLLOW_FLAG,
-      0o600,
-    );
-    stageCreated = true;
-    const fstat = fs.fstatSync(fd);
-    stageDev = fstat.dev;
-    stageIno = fstat.ino;
-    let offset = 0;
-    while (offset < rawBytes.length) {
-      const written = fs.writeSync(fd, rawBytes, offset, rawBytes.length - offset);
-      if (written <= 0) {
-        throw new Error('Failed to write bindings');
-      }
-      offset += written;
-    }
-    fs.fsyncSync(fd);
-    fs.closeSync(fd);
-    fd = undefined;
-    fs.renameSync(stagePath, finalPath);
-    stageCreated = false;
+    fs.renameSync(staged.path, finalPath);
+    stagedOwned = false;
     fsyncDirBestEffort(realDir);
   } finally {
-    if (fd !== undefined) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // Ignore close error during cleanup.
-      }
-    }
-    if (stageCreated && stageDev !== null && stageIno !== null) {
-      unlinkOwnedStage(stagePath, stageDev, stageIno);
+    if (stagedOwned) {
+      unlinkOwnedStage(staged.path, staged.dev, staged.ino);
     }
   }
 }
@@ -854,30 +915,187 @@ function validateBindingRecord(raw) {
   };
 }
 
-function loadBindings(userData, createDirIfMissing) {
+function copyBindingsMap(bindings) {
+  const out = Object.create(null);
+  const ids = Object.keys(bindings);
+  for (let i = 0; i < ids.length; i += 1) {
+    const id = ids[i];
+    out[id] = bindings[id];
+  }
+  return out;
+}
+
+function bindingsEqual(a, b) {
+  if (a === null || b === null) {
+    return a === b;
+  }
+  return canonicalJson(a) === canonicalJson(b);
+}
+
+function validatePendingRecord(raw) {
+  if (!isPlainObject(raw)) {
+    throw new Error('Invalid pending share binding');
+  }
+  const keys = Object.keys(raw);
+  for (let i = 0; i < keys.length; i += 1) {
+    if (!PENDING_KEYS.has(keys[i])) {
+      throw new Error('Invalid pending share binding field');
+    }
+  }
+  if (raw.version !== PENDING_VERSION) {
+    throw new Error('Unsupported pending share binding version');
+  }
+  if (typeof raw.op !== 'string' || !PENDING_OPS.has(raw.op)) {
+    throw new Error('Invalid pending share binding op');
+  }
+  const projectId = assertNonEmptyString(raw.projectId, 'project id', MAX_KEY_LENGTH);
+  if (FORBIDDEN_KEYS.has(projectId)) {
+    throw new Error('Invalid project id');
+  }
+  if (typeof raw.stagedFile !== 'string' || !STAGED_BINDINGS_PATTERN.test(raw.stagedFile)) {
+    throw new Error('Invalid pending staged bindings file');
+  }
+  if (typeof raw.stagedHash !== 'string' || !SHA256_HEX_PATTERN.test(raw.stagedHash)) {
+    throw new Error('Invalid pending staged bindings hash');
+  }
+  if (
+    raw.previousBindingsHash !== null &&
+    (typeof raw.previousBindingsHash !== 'string' || !SHA256_HEX_PATTERN.test(raw.previousBindingsHash))
+  ) {
+    throw new Error('Invalid pending previous bindings hash');
+  }
+  const previousBinding = raw.previousBinding === null ? null : validateBindingRecord(raw.previousBinding);
+  const nextBinding = validateBindingRecord(raw.nextBinding);
+  if (raw.op === 'publish') {
+    if (previousBinding !== null || nextBinding.rev !== 1) {
+      throw new Error('Invalid pending publish binding');
+    }
+  } else if (raw.op === 'push') {
+    if (
+      previousBinding === null ||
+      nextBinding.shareId !== previousBinding.shareId ||
+      nextBinding.directory !== previousBinding.directory ||
+      nextBinding.rev !== previousBinding.rev + 1
+    ) {
+      throw new Error('Invalid pending push binding');
+    }
+  } else if (raw.op === 'pull') {
+    if (
+      previousBinding === null ||
+      nextBinding.shareId !== previousBinding.shareId ||
+      nextBinding.directory !== previousBinding.directory ||
+      nextBinding.rev <= previousBinding.rev ||
+      nextBinding.localRev <= previousBinding.localRev
+    ) {
+      throw new Error('Invalid pending pull binding');
+    }
+  }
+  return {
+    version: PENDING_VERSION,
+    op: raw.op,
+    projectId,
+    stagedFile: raw.stagedFile,
+    stagedHash: raw.stagedHash,
+    previousBindingsHash: raw.previousBindingsHash,
+    previousBinding,
+    nextBinding,
+  };
+}
+
+function readPendingRecord(realUserData) {
+  const existing = assertRegularOrMissing(
+    realUserData,
+    PENDING_FILENAME,
+    'Pending bindings file must be a regular file',
+  );
+  if (existing === null) {
+    return null;
+  }
+  const rawBytes = readRegularFileBounded(realUserData, PENDING_FILENAME, MAX_BINDINGS_BYTES);
+  const parsed = parseJsonStrict(rawBytes.toString('utf8'), 'pending share bindings');
+  return validatePendingRecord(parsed);
+}
+
+function tryValidateStagedFile(realUserData, stagedFile, stagedHash) {
+  try {
+    const existing = assertRegularOrMissing(
+      realUserData,
+      stagedFile,
+      'Staged bindings file must be a regular file',
+    );
+    if (existing === null) {
+      return false;
+    }
+    const rawBytes = readRegularFileBounded(realUserData, stagedFile, MAX_BINDINGS_BYTES);
+    return sha256Hex(rawBytes) === stagedHash;
+  } catch {
+    return false;
+  }
+}
+
+function inspectSnapshotForRecovery(realUserData, pending) {
+  const { op, previousBinding, nextBinding } = pending;
+  const expectedPrev = op === 'push' ? previousBinding.hash : null;
+  const realDir = validateShareDir(nextBinding.directory, realUserData);
+  if (realDir !== nextBinding.directory) {
+    throw new Error('Shared directory changed');
+  }
+  const filename = snapshotFilename(nextBinding.rev);
+  const filePath = path.join(realDir, filename);
+  if (path.dirname(filePath) !== realDir || path.basename(filePath) !== filename) {
+    throw new Error('Invalid snapshot path');
+  }
+  let stat;
+  try {
+    stat = fs.lstatSync(filePath);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return { status: 'missing', realDir };
+    }
+    throw err;
+  }
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new Error('Symlinks and non-regular files are not allowed');
+  }
+  const bytes = readRegularFileBounded(realDir, filename, MAX_SNAPSHOT_BYTES);
+  const rawHash = sha256Hex(bytes);
+  if (rawHash === nextBinding.hash) {
+    const parsed = parseSnapshotHeader(bytes, nextBinding.rev, expectedPrev, nextBinding.shareId);
+    if (parsed.rawHash !== nextBinding.hash) {
+      throw new Error('Snapshot hash mismatch during recovery');
+    }
+    return { status: 'match', realDir };
+  }
+  // Only treat a valid competing snapshot (not corrupt/tampered bytes) as
+  // proof that our staged snapshot was never linked.
+  const parsed = parseSnapshotHeader(
+    bytes,
+    nextBinding.rev,
+    op === 'push' ? expectedPrev : null,
+    op === 'push' ? nextBinding.shareId : null,
+  );
+  if (op === 'publish' && parsed.snapshot.shareId === nextBinding.shareId) {
+    throw new Error('Pending publish snapshot conflicts with existing snapshot');
+  }
+  return { status: 'mismatch', realDir };
+}
+
+function loadBindingsRaw(userData, createDirIfMissing) {
   const realUserData = createDirIfMissing ? ensureUserDataDir(userData) : readExistingUserDataDir(userData);
   const bindings = Object.create(null);
   if (realUserData === null) {
-    return { realUserData: null, bindings };
+    return { realUserData: null, bindings, bindingsHash: null, exists: false };
   }
-  const filePath = path.join(realUserData, BINDINGS_FILENAME);
-  let exists = true;
-  try {
-    const stat = fs.lstatSync(filePath);
-    if (stat.isSymbolicLink() || !stat.isFile()) {
-      throw new Error('Bindings file must be a regular file');
-    }
-  } catch (err) {
-    if (err && err.code === 'ENOENT') {
-      exists = false;
-    } else {
-      throw err;
-    }
-  }
-  if (!exists) {
-    return { realUserData, bindings };
+  const existing = assertRegularOrMissing(
+    realUserData,
+    BINDINGS_FILENAME,
+    'Bindings file must be a regular file',
+  );
+  if (existing === null) {
+    return { realUserData, bindings, bindingsHash: null, exists: false };
   }
   const rawBytes = readRegularFileBounded(realUserData, BINDINGS_FILENAME, MAX_BINDINGS_BYTES);
+  const bindingsHash = sha256Hex(rawBytes);
   const parsed = parseJsonStrict(rawBytes.toString('utf8'), 'share bindings');
   if (!isPlainObject(parsed) || parsed.version !== BINDINGS_VERSION || !isPlainObject(parsed.bindings)) {
     throw new Error('Malformed share bindings');
@@ -890,13 +1108,77 @@ function loadBindings(userData, createDirIfMissing) {
     }
     bindings[projectId] = validateBindingRecord(parsed.bindings[projectId]);
   }
-  return { realUserData, bindings };
+  return { realUserData, bindings, bindingsHash, exists: true };
 }
 
 function saveBindings(realUserData, bindings) {
   const payload = { version: BINDINGS_VERSION, bindings };
   const rawText = serializeBoundedJson(payload, MAX_BINDINGS_BYTES, 'Share bindings');
-  writePrivateFileAtomic(realUserData, BINDINGS_FILENAME, Buffer.from(rawText, 'utf8'));
+  const rawBytes = Buffer.from(rawText, 'utf8');
+  writePrivateFileAtomic(realUserData, BINDINGS_FILENAME, rawBytes);
+  return sha256Hex(rawBytes);
+}
+
+function prepareBindingsCommit(realUserData, state, op, projectId, nextBinding) {
+  const previousBinding = Object.hasOwn(state.bindings, projectId) ? state.bindings[projectId] : null;
+  assertRegularOrMissing(realUserData, BINDINGS_FILENAME, 'Bindings file must be a regular file');
+  assertRegularOrMissing(realUserData, PENDING_FILENAME, 'Pending bindings file must be a regular file');
+
+  const nextBindings = copyBindingsMap(state.bindings);
+  nextBindings[projectId] = nextBinding;
+  const stagedPayload = { version: BINDINGS_VERSION, bindings: nextBindings };
+  const stagedRawText = serializeBoundedJson(stagedPayload, MAX_BINDINGS_BYTES, 'Share bindings');
+  const stagedBytes = Buffer.from(stagedRawText, 'utf8');
+  const stagedHash = sha256Hex(stagedBytes);
+  const stagedFile = `${STAGED_BINDINGS_PREFIX}${crypto.randomUUID()}.json`;
+
+  const pendingRecord = {
+    version: PENDING_VERSION,
+    op,
+    projectId,
+    stagedFile,
+    stagedHash,
+    previousBindingsHash: state.bindingsHash,
+    previousBinding,
+    nextBinding,
+  };
+  const pendingRawText = serializeBoundedJson(pendingRecord, MAX_BINDINGS_BYTES, 'Pending share bindings');
+  const pendingBytes = Buffer.from(pendingRawText, 'utf8');
+
+  // Stage and fsync the full replacement bindings file first, then atomically
+  // publish the pending journal before any external snapshot link or store save.
+  const staged = writeStagedPrivateFile(realUserData, stagedFile, stagedBytes);
+  fsyncDirBestEffort(realUserData);
+  try {
+    writePrivateFileAtomic(realUserData, PENDING_FILENAME, pendingBytes);
+  } catch (err) {
+    unlinkOwnedStage(staged.path, staged.dev, staged.ino);
+    fsyncDirBestEffort(realUserData);
+    throw err;
+  }
+
+  const bindingsPath = path.join(realUserData, BINDINGS_FILENAME);
+  const pendingPath = path.join(realUserData, PENDING_FILENAME);
+  return {
+    staged,
+    stagedHash,
+    pendingRecord,
+    commit() {
+      assertRegularOrMissing(realUserData, BINDINGS_FILENAME, 'Bindings file must be a regular file');
+      fs.renameSync(staged.path, bindingsPath);
+      fsyncDirBestEffort(realUserData);
+      safeUnlinkRegular(pendingPath);
+      fsyncDirBestEffort(realUserData);
+      state.bindings[projectId] = nextBinding;
+      state.bindingsHash = stagedHash;
+      state.exists = true;
+    },
+    rollback() {
+      safeUnlinkRegular(pendingPath);
+      unlinkOwnedStage(staged.path, staged.dev, staged.ino);
+      fsyncDirBestEffort(realUserData);
+    },
+  };
 }
 
 function createShare(options) {
@@ -1080,10 +1362,220 @@ function createShare(options) {
     };
   }
 
+  async function reconcilePending(bindingsState, options) {
+    const { realUserData } = bindingsState;
+    if (realUserData === null) {
+      return bindingsState;
+    }
+    const pending = readPendingRecord(realUserData);
+    if (pending === null) {
+      return bindingsState;
+    }
+    const { persist, targetProjectId } = options;
+    if (!persist && targetProjectId !== null && pending.projectId !== targetProjectId) {
+      return bindingsState;
+    }
+
+    const pendingPath = path.join(realUserData, PENDING_FILENAME);
+    const stagedPath = path.join(realUserData, pending.stagedFile);
+    const bindingsPath = path.join(realUserData, BINDINGS_FILENAME);
+    const currentBinding = Object.hasOwn(bindingsState.bindings, pending.projectId)
+      ? bindingsState.bindings[pending.projectId]
+      : null;
+
+    function clearPendingFiles() {
+      safeUnlinkRegular(pendingPath);
+      safeUnlinkRegular(stagedPath);
+      fsyncDirBestEffort(realUserData);
+    }
+
+    function commitRecoveredBinding() {
+      if (persist) {
+        if (
+          bindingsState.bindingsHash === pending.previousBindingsHash &&
+          tryValidateStagedFile(realUserData, pending.stagedFile, pending.stagedHash)
+        ) {
+          assertRegularOrMissing(realUserData, BINDINGS_FILENAME, 'Bindings file must be a regular file');
+          fs.renameSync(stagedPath, bindingsPath);
+          fsyncDirBestEffort(realUserData);
+          safeUnlinkRegular(pendingPath);
+          fsyncDirBestEffort(realUserData);
+          bindingsState.bindings[pending.projectId] = pending.nextBinding;
+          bindingsState.bindingsHash = pending.stagedHash;
+          bindingsState.exists = true;
+          return;
+        }
+        const merged = copyBindingsMap(bindingsState.bindings);
+        merged[pending.projectId] = pending.nextBinding;
+        const nextHash = saveBindings(realUserData, merged);
+        clearPendingFiles();
+        bindingsState.bindings = merged;
+        bindingsState.bindingsHash = nextHash;
+        bindingsState.exists = true;
+        return;
+      }
+      bindingsState.bindings[pending.projectId] = pending.nextBinding;
+    }
+
+    if (
+      bindingsState.bindingsHash === pending.stagedHash ||
+      bindingsEqual(currentBinding, pending.nextBinding)
+    ) {
+      if (persist) {
+        clearPendingFiles();
+      }
+      return bindingsState;
+    }
+
+    if (!bindingsEqual(currentBinding, pending.previousBinding)) {
+      throw new Error('Pending share binding conflicts with current bindings');
+    }
+
+    if (pending.op === 'publish' || pending.op === 'push') {
+      const inspection = inspectSnapshotForRecovery(realUserData, pending);
+      if (inspection.status === 'match') {
+        commitRecoveredBinding();
+        return bindingsState;
+      }
+      if (persist) {
+        clearPendingFiles();
+      }
+      return bindingsState;
+    }
+
+    // op === 'pull': reconcile against the local store before deciding.
+    const localRecord = store.read(pending.projectId);
+    if (localRecord.rev < pending.nextBinding.localRev) {
+      if (persist) {
+        clearPendingFiles();
+      }
+      return bindingsState;
+    }
+    let candidateProject = null;
+    if (localRecord.rev === pending.nextBinding.localRev) {
+      candidateProject = localRecord.project;
+    } else if (typeof store.revision === 'function') {
+      const revRecord = store.revision(pending.projectId, pending.nextBinding.localRev);
+      candidateProject = revRecord && revRecord.project ? revRecord.project : null;
+    } else {
+      throw new Error('Pending pull conflicts with newer local revision');
+    }
+    if (candidateProject === null) {
+      throw new Error('Pending pull conflicts with newer local revision');
+    }
+    const candidateState = await buildSharedState(
+      pending.projectId,
+      candidateProject,
+      pending.nextBinding.localToShared,
+      pending.nextBinding.sharedToLocal,
+    );
+    if (candidateState.contentHash === pending.nextBinding.contentHash) {
+      commitRecoveredBinding();
+      return bindingsState;
+    }
+    if (persist) {
+      clearPendingFiles();
+    }
+    return bindingsState;
+  }
+
+  async function loadBindings(createDirIfMissing, targetProjectId = null) {
+    const bindingsState = loadBindingsRaw(userData, createDirIfMissing);
+    return reconcilePending(bindingsState, {
+      persist: createDirIfMissing,
+      targetProjectId,
+    });
+  }
+
+  function publishSnapshotWithBindings(
+    bindingsState,
+    id,
+    rev,
+    realDir,
+    filename,
+    rawBytes,
+    op,
+    nextBinding,
+  ) {
+    if (rawBytes.length === 0 || rawBytes.length > MAX_SNAPSHOT_BYTES) {
+      throw new Error('Snapshot exceeds size limit');
+    }
+    const finalPath = path.join(realDir, filename);
+    if (path.dirname(finalPath) !== realDir || path.basename(finalPath) !== filename) {
+      throw new Error('Invalid snapshot path');
+    }
+    assertSnapshotSlotAvailable(finalPath);
+    fs.accessSync(realDir, fs.constants.W_OK);
+
+    // Stage and fsync bindings + pending journal BEFORE creating or linking
+    // the snapshot so readonly/full userData never links a snapshot.
+    const pendingCommit = prepareBindingsCommit(bindingsState.realUserData, bindingsState, op, id, nextBinding);
+
+    const stageName = `.stage-${crypto.randomUUID()}.tmp`;
+    const stagePath = path.join(realDir, stageName);
+    let fd;
+    let stageCreated = false;
+    let stageDev = null;
+    let stageIno = null;
+    let linkAttempted = false;
+    let linkSucceeded = false;
+
+    try {
+      fd = fs.openSync(
+        stagePath,
+        fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY | NOFOLLOW_FLAG,
+        SNAPSHOT_FILE_MODE,
+      );
+      stageCreated = true;
+      const fstat = fs.fstatSync(fd);
+      stageDev = fstat.dev;
+      stageIno = fstat.ino;
+      writeAllSync(fd, rawBytes, 'Failed to write snapshot');
+      fs.fsyncSync(fd);
+      fs.closeSync(fd);
+      fd = undefined;
+
+      store.publishAtRevision(id, rev, () => {
+        linkAttempted = true;
+        fs.linkSync(stagePath, finalPath);
+        linkSucceeded = true;
+      });
+      fsyncDirBestEffort(realDir);
+    } catch (err) {
+      if (!linkSucceeded) {
+        if (!linkAttempted) {
+          pendingCommit.rollback();
+        } else {
+          const outcome = checkLinkedStageIdentity(finalPath, stageDev, stageIno);
+          if (outcome === 'absent' || outcome === 'other') {
+            pendingCommit.rollback();
+          }
+          // If 'matched' or 'unknown', keep pending/staged intact for recovery.
+        }
+      }
+      throw err;
+    } finally {
+      if (fd !== undefined) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // Ignore close error during cleanup.
+        }
+      }
+      if (stageCreated && stageDev !== null && stageIno !== null) {
+        unlinkOwnedStage(stagePath, stageDev, stageIno);
+      }
+    }
+
+    // Snapshot is durably linked; commit the pre-staged bindings file.
+    // If renameSync fails, pending + staged remain on disk for safe recovery.
+    pendingCommit.commit();
+  }
+
   function info(id) {
     return withLock(async () => {
       assertNonEmptyString(id, 'project id', MAX_KEY_LENGTH);
-      const { bindings } = loadBindings(userData, false);
+      const { bindings } = await loadBindings(false, id);
       const binding = Object.hasOwn(bindings, id) ? bindings[id] : null;
       return formatInfo(binding);
     });
@@ -1093,7 +1585,8 @@ function createShare(options) {
     return withLock(async () => {
       assertNonEmptyString(id, 'project id', MAX_KEY_LENGTH);
       assertRevision(rev);
-      const { realUserData, bindings } = loadBindings(userData, true);
+      const bindingsState = await loadBindings(true, id);
+      const { realUserData, bindings } = bindingsState;
       if (Object.hasOwn(bindings, id)) {
         throw new Error('Project is already shared');
       }
@@ -1125,15 +1618,6 @@ function createShare(options) {
       const rawBytes = Buffer.from(rawText, 'utf8');
       const rawHash = sha256Hex(rawBytes);
 
-      try {
-        writeSnapshotAtomic(realDir, snapshotFilename(1), rawBytes, store, id, rev);
-      } catch (err) {
-        if (err && err.code === 'EEXIST') {
-          throw new Error('Shared folder already contains a project');
-        }
-        throw err;
-      }
-
       const binding = {
         shareId,
         directory: realDir,
@@ -1144,44 +1628,109 @@ function createShare(options) {
         sharedToLocal: state.sharedToLocal,
         localToShared: state.localToShared,
       };
-      bindings[id] = binding;
-      saveBindings(realUserData, bindings);
+      try {
+        publishSnapshotWithBindings(
+          bindingsState,
+          id,
+          rev,
+          realDir,
+          snapshotFilename(1),
+          rawBytes,
+          'publish',
+          binding,
+        );
+      } catch (err) {
+        if (err && err.code === 'EEXIST') {
+          throw new Error('Shared folder already contains a project');
+        }
+        throw err;
+      }
       return formatInfo(binding);
     });
   }
 
   function join(directory) {
     return withLock(async () => {
-      const { realUserData, bindings } = loadBindings(userData, true);
+      const bindingsState = await loadBindings(true, null);
+      const { realUserData, bindings } = bindingsState;
       const realDir = validateShareDir(directory, realUserData);
       const revs = scanSnapshotRevs(realDir);
       const loaded = verifyChainAndLoadLatest(realDir, revs, null);
       const remote = await prepareRemotePayload(loaded.snapshot);
-      fs.accessSync(realUserData, fs.constants.W_OK);
       const { localProject, newLocalAssets, sharedToLocal, localToShared } = buildFreshLocalAssets(
         remote.sharedProject,
         remote.sharedAssets,
       );
-      const record = store.create(localProject, newLocalAssets);
-      bindings[record.id] = {
+
+      // Pre-stage a full-sized private bindings file BEFORE store.create so
+      // readonly/full userData or symlinked bindings fail without creating an
+      // orphaned local project.
+      let probeId = '00000000-0000-0000-0000-000000000000';
+      if (Object.hasOwn(bindings, probeId)) {
+        probeId = crypto.randomUUID();
+      }
+      const baseBinding = {
         shareId: loaded.shareId,
         directory: realDir,
         rev: loaded.latestRev,
         hash: loaded.rawHash,
-        localRev: record.rev,
+        localRev: 1,
         contentHash: remote.contentHash,
         sharedToLocal,
         localToShared,
       };
-      saveBindings(realUserData, bindings);
-      return record;
+      const probeBindings = copyBindingsMap(bindings);
+      probeBindings[probeId] = baseBinding;
+      const probeBytes = Buffer.from(
+        serializeBoundedJson(
+          { version: BINDINGS_VERSION, bindings: probeBindings },
+          MAX_BINDINGS_BYTES,
+          'Share bindings',
+        ),
+        'utf8',
+      );
+      const probeFile = `${STAGED_BINDINGS_PREFIX}${crypto.randomUUID()}.json`;
+      assertRegularOrMissing(realUserData, BINDINGS_FILENAME, 'Bindings file must be a regular file');
+      const staged = writeStagedPrivateFile(realUserData, probeFile, probeBytes);
+      let stagedOwned = true;
+      try {
+        const record = store.create(localProject, newLocalAssets);
+        const nextBindings = copyBindingsMap(bindings);
+        nextBindings[record.id] = {
+          ...baseBinding,
+          localRev: record.rev,
+        };
+        const finalBytes = Buffer.from(
+          serializeBoundedJson(
+            { version: BINDINGS_VERSION, bindings: nextBindings },
+            MAX_BINDINGS_BYTES,
+            'Share bindings',
+          ),
+          'utf8',
+        );
+        const bindingsPath = path.join(realUserData, BINDINGS_FILENAME);
+        if (finalBytes.length === probeBytes.length) {
+          overwriteStagedPrivateFile(staged.path, staged.dev, staged.ino, finalBytes);
+          assertRegularOrMissing(realUserData, BINDINGS_FILENAME, 'Bindings file must be a regular file');
+          fs.renameSync(staged.path, bindingsPath);
+          stagedOwned = false;
+          fsyncDirBestEffort(realUserData);
+        } else {
+          writePrivateFileAtomic(realUserData, BINDINGS_FILENAME, finalBytes);
+        }
+        return record;
+      } finally {
+        if (stagedOwned) {
+          unlinkOwnedStage(staged.path, staged.dev, staged.ino);
+        }
+      }
     });
   }
 
   function fork(id) {
     return withLock(async () => {
       assertNonEmptyString(id, 'project id', MAX_KEY_LENGTH);
-      const { realUserData, bindings } = loadBindings(userData, false);
+      const { realUserData, bindings } = await loadBindings(false, id);
       if (realUserData === null || !Object.hasOwn(bindings, id)) {
         throw new Error('Project is not shared');
       }
@@ -1206,7 +1755,8 @@ function createShare(options) {
     return withLock(async () => {
       assertNonEmptyString(id, 'project id', MAX_KEY_LENGTH);
       assertRevision(rev);
-      const { realUserData, bindings } = loadBindings(userData, true);
+      const bindingsState = await loadBindings(true, id);
+      const { realUserData, bindings } = bindingsState;
       if (!Object.hasOwn(bindings, id)) {
         throw new Error('Project is not shared');
       }
@@ -1267,7 +1817,6 @@ function createShare(options) {
           throw new Error('Invalid sync decision');
         }
         const remote = await prepareRemotePayload(loaded.snapshot);
-        fs.accessSync(realUserData, fs.constants.W_OK);
         const { localProject, newLocalAssets, sharedToLocal, localToShared } = buildPullLocalAssets(
           id,
           remote.sharedProject,
@@ -1275,18 +1824,35 @@ function createShare(options) {
           binding.sharedToLocal,
           binding.localToShared,
         );
-        const record = store.save(id, localRecord.rev, localProject, newLocalAssets, 'sync');
-        bindings[id] = {
+        const expectedLocalRev = localRecord.rev + 1;
+        const nextBinding = {
           shareId: loaded.shareId,
           directory: realDir,
           rev: loaded.latestRev,
           hash: loaded.rawHash,
-          localRev: record.rev,
+          localRev: expectedLocalRev,
           contentHash: remote.contentHash,
           sharedToLocal,
           localToShared,
         };
-        saveBindings(realUserData, bindings);
+        // Stage and fsync bindings + pending journal BEFORE saving to store
+        // so readonly/full userData never leaves the store ahead of bindings.
+        const pendingCommit = prepareBindingsCommit(realUserData, bindingsState, 'pull', id, nextBinding);
+        let record;
+        try {
+          record = store.save(id, localRecord.rev, localProject, newLocalAssets, 'sync');
+        } catch (err) {
+          pendingCommit.rollback();
+          throw err;
+        }
+        if (record.rev === expectedLocalRev) {
+          pendingCommit.commit();
+        } else {
+          const adjusted = { ...nextBinding, localRev: record.rev };
+          bindings[id] = adjusted;
+          saveBindings(realUserData, bindings);
+          pendingCommit.rollback();
+        }
         return { status: 'pull', record };
       }
 
@@ -1315,16 +1881,7 @@ function createShare(options) {
         const rawBytes = Buffer.from(rawText, 'utf8');
         const rawHash = sha256Hex(rawBytes);
 
-        try {
-          writeSnapshotAtomic(realDir, snapshotFilename(nextRev), rawBytes, store, id, rev);
-        } catch (err) {
-          if (err && err.code === 'EEXIST') {
-            return { status: 'conflict', record: localRecord };
-          }
-          throw err;
-        }
-
-        bindings[id] = {
+        const nextBinding = {
           shareId: binding.shareId,
           directory: realDir,
           rev: nextRev,
@@ -1334,7 +1891,23 @@ function createShare(options) {
           sharedToLocal: state.sharedToLocal,
           localToShared: state.localToShared,
         };
-        saveBindings(realUserData, bindings);
+        try {
+          publishSnapshotWithBindings(
+            bindingsState,
+            id,
+            rev,
+            realDir,
+            snapshotFilename(nextRev),
+            rawBytes,
+            'push',
+            nextBinding,
+          );
+        } catch (err) {
+          if (err && err.code === 'EEXIST') {
+            return { status: 'conflict', record: localRecord };
+          }
+          throw err;
+        }
         return { status: 'push', record: localRecord };
       }
 
