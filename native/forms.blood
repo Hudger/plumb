@@ -223,15 +223,16 @@ priv fn annotation_points_ok(tool: str, count: u64) -> bool {
 priv fn seed_project(mut s: State, is_new: bool) {
     let p = s.project.clone()
     if is_new {
+        let fresh = plan.Project {}
         edit(mut s, "name", "New project")
         edit(mut s, "client", "")
         edit(mut s, "number", "")
         edit(mut s, "due", "")
         edit(mut s, "estimator", "")
-        edit(mut s, "status", "Bidding")
-        edit(mut s, "unit", p.unit)
-        edit(mut s, "markup", form_num(p.markup))
-        edit(mut s, "tax", form_num(p.tax))
+        edit(mut s, "status", fresh.status)
+        edit(mut s, "unit", fresh.unit)
+        edit(mut s, "markup", form_num(fresh.markup))
+        edit(mut s, "tax", form_num(fresh.tax))
         edit(mut s, "notes", "")
         return
     }
@@ -505,6 +506,12 @@ priv fn draw_sheet(mut v: ui.View<Msg>, s: State) {
     paragraph(mut v, s, "scale-hint", "Printed scales require a correctly sized PDF. Verify against a known distance before pricing.")
     if page.ppi > 0.0 { draw_preset_picker(mut v, s) }
     button(mut v, s, "suggest-sheet", "Read title and scale from PDF", "suggest-sheet", s.sheet)
+    let pdf_scale = value(s, "pdfScale")
+    if !pdf_scale.is_empty() {
+        let pdf_label = value(s, "pdfLabel", pdf_scale)
+        paragraph(mut v, s, "pdf-scale-hint", "Detected scale ${pdf_label}. Applying sets an unverified scale; verify against a known distance before pricing.")
+        button(mut v, s, "apply-pdf-scale", "Apply detected scale ${pdf_label}", "form:pdf-scale", s.sheet, "primary", true)
+    }
     if page.ppi > 0.0 && !value(s, "preset").is_empty() {
         paragraph(mut v, s, "preset-hint", "Applying a printed scale recalculates measurements on this sheet and clears its scale verification.")
         button(mut v, s, "apply-preset", "Apply printed scale", "form:preset", s.sheet, "primary", true)
@@ -531,6 +538,7 @@ priv fn draw_condition(mut v: ui.View<Msg>, s: State) {
     if !is_new {
         let c = condition_by(s.project, s.editing)
         if c.locked { paragraph(mut v, s, "condition-warn", "This condition is locked. Unlock it before editing.", "red") }
+        button(mut v, s, "condition-freeze", if c.locked { "Unlock condition" } else { "Lock condition" }, "form:freeze", s.editing)
     }
     paragraph(mut v, s, "condition-hint", if is_new { "Name the work, then choose how it is measured from the plans." } else { "" })
     section_head(mut v, s, "head-details", "Details")
@@ -741,6 +749,10 @@ priv fn num_field(s: State, key: str, label: str, allow_empty: bool) -> Option<f
 }
 
 priv fn save_condition(mut s: State) -> bool {
+    if s.editing != 0 {
+        let existing = condition_by(s.project, s.editing)
+        if existing.id != 0 && existing.locked { return form_fail(mut s, "Unlock the condition first.") }
+    }
     if trimmed_field(s, "name").is_empty() { return form_fail(mut s, "Enter a condition name.") }
     let kind = value(s, "kind", "line")
     if !is_measure_kind(kind) { return form_fail(mut s, "Choose a measurement type.") }
@@ -797,6 +809,29 @@ priv fn save_preset(mut s: State) -> bool {
     let fields: Map<str, str> = Map.new()
     fields.insert("preset", preset.clone())
     queue(mut s, plan.Action { op: "scale", sheet: s.sheet, fields })
+    finish(mut s)
+    true
+}
+
+priv fn save_pdf_scale(mut s: State) -> bool {
+    let page = sheet_by(s.project, s.sheet)
+    if page.ppi <= 0.0 { return form_fail(mut s, "Use a known distance on this sheet.") }
+    let raw = trimmed_field(s, "pdfScale")
+    if raw.is_empty() { return form_fail(mut s, "No detected scale to apply.") }
+    let .Some(ratio) = parse_num(raw) else { return form_fail(mut s, "Detected scale is not a number.") }
+    if ratio <= 0.0 || ratio > 100.0 { return form_fail(mut s, "Enter a positive scale in project units.") }
+    let fields: Map<str, str> = Map.new()
+    fields.insert("scale", raw.clone())
+    fields.insert("verified", "no")
+    queue(mut s, plan.Action { op: "scale", sheet: s.sheet, fields })
+    finish(mut s)
+    true
+}
+
+priv fn save_freeze(mut s: State) -> bool {
+    if s.editing == 0 { return form_fail(mut s, "Save the condition first.") }
+    if condition_by(s.project, s.editing).id == 0 { return form_fail(mut s, "Condition not found.") }
+    queue(mut s, plan.Action { op: "freeze", id: s.editing })
     finish(mut s)
     true
 }
@@ -969,13 +1004,16 @@ priv fn save_form(mut s: State) -> bool {
 }
 
 /// Handle a button press from a form panel. Returns true when the op was
-/// handled here (save, picker choice, preset apply, image reset);
+/// handled here (save, picker choice, preset apply, detected PDF scale apply,
+/// condition freeze toggle, image reset);
 /// returns false for access ops the host dispatches (tool:deskew,
 /// replace-sheet, share-scale, suggest-sheet, suggest-condition, image)
 /// and for unknown ops. The host calls this on every Act first.
 fn form_action(mut s: State, op: str, id: u64) -> bool {
     if op == "form:save" { return save_form(mut s) }
     if op == "form:preset" { return save_preset(mut s) }
+    if op == "form:pdf-scale" { return save_pdf_scale(mut s) }
+    if op == "form:freeze" { return save_freeze(mut s) }
     if op == "form:reset-image" {
         let fields: Map<str, str> = Map.new()
         fields.insert("deskew", "0")

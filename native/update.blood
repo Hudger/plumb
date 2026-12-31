@@ -8,9 +8,22 @@ priv fn chat_request(mut s: State, verb: str, index: u64 = 0) {
 
 priv fn activate(mut s: State, op: str, id: u64) {
     s.error = ""
-    if op == "discard" { s.summary = ""; s.preview = plan.Project {}; s.refresh = true; return }
+    if op == "discard" || op=="close" && s.panel=="proposal" {
+        s.summary = ""
+        s.preview = plan.Project {}
+        panel(mut s,"")
+        s.refresh = true
+        return
+    }
     if op == "approve" { s.command = "approve"; return }
-    if !s.summary.is_empty() { s.error = "Apply or discard the proposal before making other changes."; return }
+    if !s.summary.is_empty() {
+        if op=="zoom-in" || op=="zoom-out" || op=="fit" {
+            if op=="fit" { fit(mut s) } else { s.zoom=std.num.clamp(if op=="zoom-in" {s.zoom*1.2} else {s.zoom/1.2},0.1,64.0) }
+            return
+        }
+        s.error = "Apply or discard the proposal before making other changes."
+        return
+    }
     if op == "assistant" {
         s.chat_open = !s.chat_open
         panel(mut s,"")
@@ -20,6 +33,8 @@ priv fn activate(mut s: State, op: str, id: u64) {
     if op == "chat:plan" {
         let next = if value(s,"propose")=="yes" { "no" } else { "yes" }
         edit(mut s,"propose",next)
+        s.chat.includeContext = next=="yes"
+        edit(mut s,"includeContext",next)
         return
     }
     if op.starts_with("chat:") {
@@ -83,7 +98,8 @@ priv fn activate(mut s: State, op: str, id: u64) {
             scope_report(mut s)
             choose_tool(mut s,kind)
         },
-        "menu" | "export" | "tools" | "selection" | "sharing" | "search" | "share-scale" => {
+        "sharing" => { s.chat_open=false; s.command="sharing" },
+        "menu" | "export" | "tools" | "selection" | "search" | "share-scale" => {
             s.chat_open = false
             panel(mut s,op)
         },
@@ -136,6 +152,16 @@ priv fn activate(mut s: State, op: str, id: u64) {
             s.refresh=true
         },
         "clear-tiles" => { s.tile_cells.clear(); s.status=""; s.refresh=true },
+        "toggle-match" => {
+            if id>=s.hits.len() { return }
+            let k="omit-$id"
+            let next=if value(s,k)=="yes" {"no"} else {"yes"}
+            edit(mut s,k,next)
+            s.points.clear()
+            for i in 0..s.hits.len() {
+                if !s.hits[i].points.is_empty() && value(s,"omit-$i")!="yes" { s.points.push(s.hits[i].points[0]) }
+            }
+        },
         "accept-counts" => queue(mut s,plan.Action {op:"counts",sheet:s.sheet,bid:s.bid,condition:s.condition,points:s.points.clone()}),
         "review-scope" => {
             panel(mut s,"review-scope")
@@ -152,9 +178,9 @@ priv fn activate(mut s: State, op: str, id: u64) {
 }
 
 fn update(mut s: State, move msg: Msg) {
-    if !s.command.is_empty() { return }
+    if !s.command.is_empty() && !(s.command=="chat" && s.argument=="filter") { return }
     match move msg {
-        .Act(op,id) => activate(mut s,op,id),
+        .Act(op,id) => { s.command=""; s.argument=""; activate(mut s,op,id) },
         .Edit(key,t) => {
             edit(mut s,key,t)
             if s.chat_open && s.panel.is_empty() {
@@ -163,7 +189,10 @@ fn update(mut s: State, move msg: Msg) {
                     "threadQuery" => s.chat.threadQuery = t.clone(),
                     "modelQuery" => s.chat.modelQuery = t.clone(),
                     "providerQuery" => s.chat.providerQuery = t.clone(),
-                    "includeContext" => s.chat.includeContext = t=="yes",
+                    "includeContext" => {
+                        s.chat.includeContext = t=="yes"
+                        if t!="yes" { edit(mut s,"propose","no") }
+                    },
                     _ => {}
                 }
                 if key.ends_with("Query") && !s.chat.busy { chat_request(mut s,"filter") }

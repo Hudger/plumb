@@ -46,6 +46,7 @@ export const TARGET_ASSETS = Object.freeze([
   'target/plumb.wasm',
   'target/manrope.woff2',
   'target/manrope-semibold.woff2',
+  'target/tools.json',
   'target/notices.txt',
   'target/sample-ground.png',
   'target/sample-revision.png',
@@ -74,7 +75,6 @@ export const ROOT_DIR = path.resolve(SCRIPT_DIR, '..');
 
 const VERSION_PATTERN = /^\d+\.\d+\.\d+$/;
 const APP_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 ._-]*$/;
-const WGPU_LICENSE_LINK = 'https://github.com/gfx-rs/wgpu-native/blob/v29.0.1.1/LICENSE';
 
 function usageError(message) {
   return new Error(message + '\n\n' + USAGE);
@@ -546,37 +546,8 @@ export async function resolveWgpu(rootDir, target, options = {}) {
       // Try the next location.
     }
   }
-  let licenseText;
-  let licenseSource;
-  if (licensePath) {
-    licenseText = await readFile(licensePath, 'utf8');
-    licenseSource = licensePath;
-  } else {
-    let tag = '';
-    const tagCandidates = [
-      path.join(libDir, '..', 'wgpu-native', 'wgpu-native-meta', 'wgpu-native-git-tag'),
-      path.join(libDir, '..', 'wgpu-native-meta', 'wgpu-native-git-tag'),
-    ];
-    for (const candidate of tagCandidates) {
-      try {
-        tag = (await readFile(candidate, 'utf8')).trim();
-        if (tag) break;
-      } catch {
-        // Optional metadata only.
-      }
-    }
-    licenseText = [
-      'libwgpu_native.so (wgpu-native' + (tag ? ' ' + tag : '') + ')',
-      'Copyright 2019-2023 WebGPU-Native developers',
-      'SPDX-License-Identifier: BSD-3-Clause',
-      '',
-      'The full license text was not found beside the shared library on this build host.',
-      'Obtain it from: ' + WGPU_LICENSE_LINK,
-      'Or set PLUMB_WGPU_LICENSE=/absolute/path/to/wgpu-native-LICENSE when packaging.',
-      '',
-    ].join('\n');
-    licenseSource = 'generated notice (license not found locally)';
-  }
+  const licenseSource = licensePath ?? path.join(rootDir, 'docs/licenses/wgpu-native.txt');
+  const licenseText = await readFile(licenseSource, 'utf8');
   return Object.freeze({ libPath, licenseText, licenseSource });
 }
 
@@ -669,6 +640,7 @@ async function copyRuntimePackages({ installDir, appRootAbs, packages }) {
 }
 
 async function copyLicenses({ rootDir, installDir, appRootAbs, packages, wgpu }) {
+  await copyFileInto(path.join(rootDir, 'docs/licenses/bun.md'), path.join(appRootAbs, 'licenses/bun.md'));
   await copyFileInto(
     path.join(rootDir, 'LICENSE'),
     path.join(appRootAbs, 'LICENSE'),

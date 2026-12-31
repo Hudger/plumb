@@ -1,5 +1,6 @@
 import {mkdirSync,readFileSync,writeFileSync,copyFileSync} from 'node:fs'
 import {Resvg} from '@resvg/resvg-js'
+import {createRequire} from 'node:module'
 
 const release=process.argv.includes('--release')
 const out='target/'
@@ -17,7 +18,18 @@ for(const name of ['ground','revision','detail']){
 }
 copyFileSync('node_modules/@fontsource/manrope/files/manrope-latin-500-normal.woff2',out+'manrope.woff2')
 copyFileSync('node_modules/@fontsource/manrope/files/manrope-latin-600-normal.woff2',out+'manrope-semibold.woff2')
-const notices=['lucide','@fontsource-variable/manrope','pdfjs-dist','utif','pako','@napi-rs/canvas','@resvg/resvg-js'].map(name=>`${name}\n${readFileSync(`node_modules/${name}/LICENSE`,'utf8')}`)
+const glyphs=createRequire(import.meta.url)('lucide')
+const buttons={brand:'DraftingCompass',select:'MousePointer2',pan:'Hand',line:'Waypoints',area:'Pentagon',count:'CircleDot',scale:'Ruler',more:'Layers',undo:'Undo2',redo:'Redo2',fit:'Scan',plus:'Plus',minus:'Minus',assistant:'MessageSquareText',export:'Upload',search:'Search',import:'FilePlus2'}
+const sprites=[]
+for(const [name,key] of Object.entries(buttons)){
+  const paths=glyphs[key].map(([tag,attrs])=>`<${tag} ${Object.entries(attrs).map(([k,v])=>`${k}="${v}"`).join(' ')}/>`).join('')
+  for(const [variant,ink] of Object.entries({normal:'#39343d',accent:'#6628da',light:'#f6f6f5'})){
+    const svg=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="60" height="60" fill="none" stroke="${ink}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`
+    sprites.push({name:`${name}-${variant}`,png:[...new Resvg(svg).render().asPng()]})
+  }
+}
+writeFileSync(out+'tools.json',JSON.stringify(sprites))
+const notices=['lucide','@fontsource/manrope','pdfjs-dist','utif','pako','@napi-rs/canvas','@resvg/resvg-js'].map(name=>`${name}\n${readFileSync(`node_modules/${name}/LICENSE`,'utf8')}`)
 writeFileSync(out+'notices.txt',notices.join('\n\n'))
 if(!process.argv.includes('--assets')&&!process.argv.includes('--engine')){
   build('studio.main',process.platform==='win32'?'Plumb.exe':'Plumb')

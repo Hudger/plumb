@@ -187,6 +187,7 @@ test('publish, join, push, pull, current, conflict, and fork across two independ
   });
 
   // Syncing when neither changed is current.
+  await assert.rejects(() => b.share.sync(pB1.id, pB1.rev, 'different-folder'), /directory changed/i);
   const curB = await b.share.sync(pB1.id, pB1.rev);
   assert.equal(curB.status, 'current');
   assert.equal(curB.record.rev, pB1.rev);

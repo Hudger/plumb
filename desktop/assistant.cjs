@@ -132,7 +132,7 @@ function createAssistant({userData,safeStorage,openExternal,confirm,store,run,co
         proposal=run({project:record.project,action:{op:'propose',sheet:params.sheet,bid:params.bid,fields:{json:result.text}}})
         if(proposal.error||!proposal.project)throw Error(proposal.error||'The model did not return a valid proposal.')
       }
-      const updated=data.append({projectId,threadId:threadId||'',profileId,user:params.question.trim(),assistant:result.text})
+      const updated=data.append({projectId,threadId:threadId||'',profileId,user:params.question.trim(),assistant:proposal?.body||result.text})
       return {thread:updated,inputTokens:result.inputTokens,outputTokens:result.outputTokens,historyCount:messages.length-1,...(proposal?{project:proposal.project,summary:proposal.body||''}:{})}
     }finally{
       if(active===task)active=undefined

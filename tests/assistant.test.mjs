@@ -40,6 +40,7 @@ test('native chat connects, sends a disclosed proposal and rejects stale drafts'
     const result = await done()
     expect(result.project).toEqual({draft:true})
     expect(result.summary).toBe('Draft summary')
+    expect(chat.messages[1].text).toBe('Draft summary')
     expect(proposalCalls).toBe(1)
     expect(approvals[1][0]).toContain('draft proposal')
     expect(JSON.stringify(body)).toContain('Synthetic project and strict JSON schema')

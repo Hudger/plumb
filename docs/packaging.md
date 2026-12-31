@@ -79,6 +79,8 @@ Built assets:
   (the native app binary)
 - `target/plumb.wasm`
 - `target/manrope.woff2`
+- `target/manrope-semibold.woff2`
+- `target/tools.json`
 - `target/notices.txt`
 - `target/sample-ground.png`
 - `target/sample-revision.png`
@@ -102,12 +104,12 @@ Other required inputs: `LICENSE`, `package.json` and `bun.lock`.
 6. Copies `package.json` and `bun.lock` into a clean `install/` directory
    inside staging and runs `bun install --frozen-lockfile --ignore-scripts`
    there with the verified Bun 1.4.2 executable. It never copies the
-   checkout's `node_modules`, so leftover Electron or build-time packages
+   checkout's `node_modules`, so leftover build-time packages
    cannot leak into a bundle. Only the runtime dependency closure is copied
    into the bundle: `@napi-rs/canvas`, `@resvg/resvg-js`, `pdfjs-dist`,
    `utif`, `pako`, and the canvas/resvg native optional packages for the host
    platform and architecture. Development-only packages such as `lucide` and
-   `@fontsource-variable/manrope` are fetched by the frozen install in
+   `@fontsource/manrope` are fetched by the frozen install in
    staging but are not copied into the bundle. Licenses from those runtime
    packages are copied alongside the root `LICENSE` and
    `target/notices.txt`.
@@ -138,7 +140,7 @@ Layout inside the app root:
 - `Plumb` / `Plumb.exe` — native Blood app binary from `target/`
 - `bun` / `bun.exe` — bundled Bun 1.4.2 runtime
 - `desktop/`, `platform/` — first-party runtime modules
-- `target/` — `plumb.wasm`, `manrope.woff2`, `notices.txt` and the
+- `target/` — `plumb.wasm`, both Manrope weights, `tools.json`, `notices.txt` and the
   `sample-*.png` drawings
 - `node_modules/` — runtime packages from the frozen install
 - `LICENSE` and `licenses/` — project and third-party license files
@@ -191,21 +193,20 @@ pass it explicitly:
 License lookup checks `PLUMB_WGPU_LICENSE`, then `LICENSE`, `LICENSE.txt`,
 `LICENSE.md` or `COPYING` beside the shared library and in nearby
 `wgpu-native/` or `wgpu-native-meta/` directories. If no license file is
-present, the bundle still gets `licenses/wgpu-native.txt` with the copyright,
-SPDX identifier and a link to obtain the full BSD-3-Clause license
-(`https://github.com/gfx-rs/wgpu-native/blob/v29.0.1.1/LICENSE`). Set
-`PLUMB_WGPU_LICENSE=/absolute/path/to/LICENSE` to include the full text.
+present, the bundle includes the pinned [wgpu-native MIT license](https://github.com/gfx-rs/wgpu-native/blob/v29.0.1.1/LICENSE.MIT)
+from `docs/licenses/wgpu-native.txt`. The [Bun 1.4.2 notice](https://github.com/oven-sh/bun/blob/bun-v1.4.2/LICENSE.md)
+from `docs/licenses/bun.md` is copied for all hosts.
 
 ## Safety properties
 
-- Host-only output; no network downloads of Electron or other runtimes.
+- Host-only output; no network downloads of additional runtimes.
 - No overwrite, ever: preflight and pre-publication existence checks; the
   final rename only targets a path checked to be absent.
 - No deletion or cleanup of existing files, `dist/`, staging directories or
   the checkout's `node_modules`.
 - Frozen install happens in a fresh clean staging directory, not in the
   checkout. Only allowlisted first-party files, built assets and runtime
-  packages are copied into the bundle; Electron and other stale modules from
+  packages are copied into the bundle; stale modules from
   a developer's `node_modules` are never shipped.
 - The native binary, Bun executable, frozen lockfile and required runtime
   packages are all required; missing inputs fail with a clear error.

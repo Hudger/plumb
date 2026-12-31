@@ -774,7 +774,7 @@ async function handleStartup() {
 function handleList() {
   ensureStore();
   return {
-    items: store.list().map((row) => ({ id: String(row.id), name: String(row.name) })),
+    items: store.list().map(({ id, name, rev, archived }) => ({ id, name, rev, archived })),
   };
 }
 
@@ -1360,7 +1360,17 @@ async function handleShare(req, forcedAction) {
   if (action === 'sync') {
     const id = requireId(req);
     const rev = parseRevision(req);
-    const result = await detail.sync(id, rev);
+    const info = await detail.info(id);
+    if (!info) fail('Project is not shared');
+    const confirmed = await dialogs.confirm({
+      title: 'Sync shared revisions',
+      message: 'Sync the full job with this folder?',
+      detail: `Folder: ${info.directory}\n\nSync can bring in changes or publish drawings, notes and rates to everyone with folder access. If both copies changed, neither will be overwritten.`,
+      label: 'Sync',
+      cancelLabel: 'Cancel',
+    });
+    if (!confirmed) return { status: 'cancelled' };
+    const result = await detail.sync(id, rev, info.directory);
     currentId = id;
     if (result.status === 'pull') resetStack(id);
     return {

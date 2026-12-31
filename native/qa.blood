@@ -1,6 +1,6 @@
 namespace studio
 
-const QA_LAST: u64 = 13
+const QA_LAST: u64 = 28
 
 priv fn input(mut scene: ui.Scene<Msg>,mut s: State,ev: ui.Input) {
     scene.input_with(mut s,ev,draw,{mut app,move msg,move cmds =>
@@ -36,7 +36,7 @@ fn qa_turn(mut s: State,mut r: ui.app.Runner<ui.app.Main,Msg>,step: u64) -> bool
     let marks = plan.sample().marks.len()
     match step {
         0 => {
-            if s.image.is_none() || !slot.sh.screenshot("target/qa/takeoff.png") { return false }
+            if s.image.is_none() || !s.icons.contains("brand-accent") || !slot.sh.screenshot("target/qa/takeoff.png") { return false }
             std.sys.Stdio.eprintln("PASS open sample and render sheet")
             click(mut slot.session.scene,mut s,tools.child("count"))
         },
@@ -53,7 +53,7 @@ fn qa_turn(mut s: State,mut r: ui.app.Runner<ui.app.Main,Msg>,step: u64) -> bool
             click(mut slot.session.scene,mut s,header.child("estimate"))
         },
         5 => {
-            if s.tab!="estimate" || s.report.total<=0 || !slot.sh.screenshot("target/qa/estimate.png") { return false }
+            if s.tab!="estimate" || s.report.total!=1915863 || !slot.sh.screenshot("target/qa/estimate.png") { return false }
             std.sys.Stdio.eprintln("PASS estimate ${plan.money(s.report.total)}")
             click(mut slot.session.scene,mut s,header.child("summary"))
         },
@@ -81,17 +81,145 @@ fn qa_turn(mut s: State,mut r: ui.app.Runner<ui.app.Main,Msg>,step: u64) -> bool
         11 => {
             if s.project.sheets.len()!=4 || s.image.is_none() || s.project.sheets[3].verified { return false }
             std.sys.Stdio.eprintln("PASS export and reopen marked PDF on unverified sheet")
-            s.command="csv"
+            s.command="undo"
             true
         },
         12 => {
-            if !s.saved_path.ends_with(".csv") { return false }
+            if s.project.sheets.len()!=3 { return false }
             s.sheet=1
             let a=plan.Action {op:"sheet",sheet:1}
             a.fields.insert("overlay","2")
             queue(mut s,a)
             true
         },
-        _ => s.project.sheets[0].overlay==2 && slot.sh.screenshot("target/qa/overlay.png")
+        13 => {
+            if s.project.sheets[0].overlay!=2 || !slot.sh.screenshot("target/qa/overlay.png") { return false }
+            s.mode="base"
+            s.zoom=2.4
+            s.pan_x=225.0
+            s.pan_y=145.0
+            s.command="tiles"
+            s.action=plan.Action {op:"tiles",id:9}
+            s.action.fields.insert("width","1")
+            s.action.fields.insert("height","1")
+            true
+        },
+        14 => {
+            if s.tile_cells.len()!=180 || !slot.sh.screenshot("target/qa/tiles.png") { return false }
+            std.sys.Stdio.eprintln("PASS revision overlay and ${s.status}")
+            s.command="grants"
+            true
+        },
+        15 => s.panel=="grants" && click(mut slot.session.scene,mut s,root.child("work").child("inspector").child("fields-grants").child("controls").child("row-grant-read-0")),
+        16 => {
+            if s.grant.is_empty() { return false }
+            s.command="grants"
+            true
+        },
+        17 => {
+            if s.items.len()!=1 || !s.grant.is_empty() { return false }
+            s.argument=s.items[0].id.clone()
+            s.command="revoke"
+            true
+        },
+        18 => {
+            s.command="grants"
+            true
+        },
+        19 => {
+            if !s.items.is_empty() { return false }
+            std.sys.Stdio.eprintln("PASS read-only grant issued and revoked")
+            panel(mut s,"")
+            s.tile_cells.clear()
+            s.refresh=true
+            fit(mut s)
+            s.command="csv"
+            true
+        },
+        20 => {
+            if !s.saved_path.ends_with(".csv") { return false }
+            std.sys.Stdio.eprintln("PASS CSV export")
+            if s.qa_port.is_empty() { return true }
+            let port=std.num.parse_u64(s.qa_port) catch { std.Malformed=>return false,std.Overflow=>return false }
+            if port<1 || port>65535 {return false}
+            s.chat_open=true
+            s.chat.screen="custom"
+            edit(mut s,"name","Local test")
+            edit(mut s,"protocol","chat")
+            edit(mut s,"model","local-qa")
+            edit(mut s,"url","http://127.0.0.1:$port/v1/chat/completions")
+            update(mut s,.Act("chat:custom-endpoint",0))
+            true
+        },
+        21 => {
+            if s.qa_port.is_empty() {return true}
+            if s.chat.profileId.is_empty() {return false}
+            update(mut s,.Edit("draft","How much white oak should I order?"))
+            update(mut s,.Edit("includeContext","yes"))
+            update(mut s,.Act("chat:send",0))
+            true
+        },
+        22 => {
+            if s.qa_port.is_empty() {return true}
+            if s.chat.messages.len()!=2 || !s.chat.messages[1].text.contains("519.26") {return false}
+            if !slot.sh.screenshot("target/qa/conversation.png") {return false}
+            update(mut s,.Edit("draft","Draft a door at x 585, y 402."))
+            update(mut s,.Act("chat:plan",0))
+            update(mut s,.Act("chat:send",0))
+            true
+        },
+        23 => {
+            if s.qa_port.is_empty() {return true}
+            if s.panel!="proposal" || s.project.marks.len()!=marks+1 || s.preview.marks.len()!=marks+2 {return false}
+            if !slot.sh.screenshot("target/qa/proposal.png") {return false}
+            update(mut s,.Act("approve",0))
+            true
+        },
+        24 => {
+            if s.qa_port.is_empty() {return true}
+            if s.project.marks.len()!=marks+2 {return false}
+            s.command="open"
+            s.argument=s.id.clone()
+            true
+        },
+        25 => {
+            if !s.qa_port.is_empty() {
+                if s.project.marks.len()!=marks+2 {return false}
+                std.sys.Stdio.eprintln("PASS local endpoint, draft preview and approved takeoff read-back")
+            }
+            s.chat_open=false
+            let a=plan.Action {op:"bid"}
+            a.fields.insert("name","Add doors")
+            queue(mut s,a)
+            true
+        },
+        26 => {
+            if s.bid==0 || s.bid!=s.project.next-1 || s.report.total!=0 {return false}
+            s.condition=8
+            s.hits=[Hit {points:[plan.Point {x:418.0,y:257.0}]}]
+            panel(mut s,"candidates")
+            review_matches(mut s)
+            if s.points.len()!=1 {return false}
+            update(mut s,.Act("accept-counts",0))
+            true
+        },
+        27 => {
+            if s.project.marks[s.project.marks.len()-1].bid!=s.bid || s.report.total==0 {return false}
+            s.hits=[Hit {points:[plan.Point {x:416.0,y:257.0}]},Hit {points:[plan.Point {x:620.0,y:210.0}]}]
+            panel(mut s,"candidates")
+            review_matches(mut s)
+            if s.points.len()!=1 || value(s,"omit-0")!="yes" || s.points[0].x!=620.0 {return false}
+            update(mut s,.Act("toggle-match",0))
+            if s.points.len()!=2 {return false}
+            std.sys.Stdio.eprintln("PASS new bid selected and duplicate count excluded within scope")
+            update(mut s,.Act("close",0))
+            update(mut s,.Act("sharing",0))
+            true
+        },
+        _ => {
+            if s.panel!="sharing" || s.project.name!="Juniper House" || s.project.sheets.is_empty() {return false}
+            std.sys.Stdio.eprintln("PASS sharing metadata preserves the active project")
+            true
+        }
     }
 }

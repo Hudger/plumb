@@ -74,6 +74,16 @@ priv fn cnv_monogram_text(name: str, id: str) -> str {
 }
 
 priv fn cnv_monogram(mut v: ui.View<Msg>, s: State, key: str, name: str, id: str) {
+    let logo=s.icons.get("provider-$id") ?? ui.ImageId.none()
+    if !logo.is_none() {
+        v.image(key,ui.Size {w:24.0,h:24.0},logo)
+        return
+    }
+    let emblem=s.icons.get("assistant-accent") ?? ui.ImageId.none()
+    if id=="assistant" && !emblem.is_none() {
+        v.image(key,ui.Size {w:21.0,h:21.0},emblem)
+        return
+    }
     let style = v.style(ui.Style {
         bg: .Some(color(s, "soft")), radius: 13.0, color: .Some(color(s, "accentText"))
         font: ui.Font.aligned(12.0, ui.FACE_SEMIBOLD, ui.TextAlign.Center)
@@ -159,6 +169,9 @@ priv fn cnv_model_label(s: State) -> str {
 }
 
 priv fn cnv_model_provider(s: State) -> desk.ChatProvider {
+    for pr in s.chat.profiles {
+        if pr.id==s.chat.profileId && !pr.id.is_empty() { return desk.ChatProvider {name:pr.name.clone(),id:pr.id.clone()} }
+    }
     if !s.chat.modelId.is_empty() {
         for i in 0..s.chat.providers.len() {
             let p = s.chat.providers.get_cloned(i) ?? desk.ChatProvider {}
@@ -166,16 +179,6 @@ priv fn cnv_model_provider(s: State) -> desk.ChatProvider {
             for j in 0..p.models.len() {
                 let m = p.models.get_cloned(j) ?? desk.ChatModel {}
                 if m.id == s.chat.modelId { return p.clone() }
-            }
-        }
-    }
-    if !s.chat.profileId.is_empty() {
-        for i in 0..s.chat.profiles.len() {
-            let pr = s.chat.profiles.get_cloned(i) ?? desk.ChatProfile {}
-            if pr.id != s.chat.profileId || pr.protocol.is_empty() { continue }
-            for j in 0..s.chat.providers.len() {
-                let p = s.chat.providers.get_cloned(j) ?? desk.ChatProvider {}
-                if p.protocol == pr.protocol { return p.clone() }
             }
         }
     }
@@ -306,9 +309,8 @@ priv fn cnv_composer(mut v: ui.View<Msg>, s: State) {
                 let model = cnv_model_label(s)
                 let provider = cnv_model_provider(s)
                 let mark = cnv_monogram_text(provider.name, provider.id)
-                button(mut v, s, "open-models", "${mark} · ${model}", "chat:open-models")
-                button(mut v, s, "bar-providers", "Providers", "chat:open-providers")
-                v.spacer("bar-spacer", .Fill, .Hug)
+                let label=if provider.name.is_empty() { model.clone() } else { "$mark · $model" }
+                button(mut v, s, "open-models", label, "chat:open-models",0,"",true)
                 if s.chat.busy {
                     button(mut v, s, "stop", "Stop", "chat:stop", 0, "danger")
                 } else {
@@ -568,7 +570,7 @@ priv fn cnv_protocol_current(s: State) -> str {
 priv fn cnv_custom_screen(mut v: ui.View<Msg>, s: State) {
     let current = cnv_protocol_current(s)
     v.col("pad", ui.Box { gap: 10.0, pad: ui.Insets.all(14.0) }) { mut v =>
-        cnv_small(mut v, s, "custom-intro", "Use a full HTTPS endpoint, or HTTP on this computer. Keys stay in the system keychain when available, otherwise only in memory.", "muted")
+        cnv_small(mut v, s, "custom-intro", "Use a full HTTPS endpoint, or HTTP on this computer. Plumb saves the profile, but you’ll need to enter the key again after restarting.", "muted")
         cnv_field(mut v, s, "name", "Name", "e.g. Office gateway", s.chat.presets.name.clone())
         text(mut v, s, "label-protocol", "Protocol", 12.0, "muted")
         v.row("protocol-row", ui.Box { gap: 6.0 }) { mut v =>

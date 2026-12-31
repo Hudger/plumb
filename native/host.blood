@@ -19,6 +19,13 @@ struct GuideAdvice {
 struct Item {
     id: str = ""
     name: str = ""
+    archived: bool = false
+    rev: u64 = 0
+}
+
+@derive(std.Json)
+struct SharedInfo {
+    rev: u64 = 0
 }
 
 @derive(std.Json)
@@ -39,6 +46,8 @@ struct Request {
 
 @derive(std.Json)
 struct Reply {
+    share: SharedInfo = SharedInfo {}
+    badges: Vec<Sprite> = []
     hits: Vec<Hit> = []
     suggestion: Option<plan.Suggestion> = .None
     guide: GuideAdvice = GuideAdvice {}
@@ -114,14 +123,15 @@ fn accept_record(mut s: State, reply: Reply) {
     for b in s.project.bids { if b.id == s.bid { has_bid = true } }
     if !has_page { s.sheet = if s.project.sheets.is_empty() { 0u64 } else { s.project.sheets[0].id } }
     if !has_condition { s.condition = if s.project.conditions.is_empty() { 0u64 } else { s.project.conditions[0].id } }
-    if !has_bid { s.bid = 0 }
+    if !has_bid && s.bid!=999999999 { s.bid = 0 }
     scope_report(mut s)
     s.refresh = true
 }
 
-priv fn artwork(s: State, p: plan.Project) -> str {
-    let selected = if s.selected.is_empty() { 0u64 } else { s.selected[0] }
-    let view = desk.View {sheet:s.sheet,bid:s.bid,selected,selection:s.selected.clone(),legend:s.legend}
+priv fn artwork(s: State, p: plan.Project, editing: bool = true) -> str {
+    let selected = if !editing || s.selected.is_empty() { 0u64 } else { s.selected[0] }
+    let view = desk.View {sheet:s.sheet,bid:s.bid,selected,legend:s.legend}
+    if editing { view.selection=s.selected.clone() }
     let svg = desk.overlay(p,view,plan.report(p,s.sheet,s.bid,""))
     for cell in s.tile_cells {
         let ink = if cell.cut { "#e08b15" } else { "#168e77" }
@@ -156,6 +166,27 @@ fn paint_sheet(mut s: State, mut r: ui.app.Runner<ui.app.Main,Msg>, mut child: s
     s.image = id
 }
 
+fn review_matches(mut s: State) {
+    let radius=for page in s.project.sheets {
+        if page.id==s.sheet { break page.width.max(page.height)/145.0 }
+    } else { 0.0 }
+    let occupied: Vec<plan.Point>=[]
+    for m in s.project.marks {
+        if m.kind=="count" && m.sheet==s.sheet && m.bid==s.bid && m.condition==s.condition && !m.points.is_empty() {
+            occupied.push(m.points[0])
+        }
+    }
+    s.points.clear()
+    for i in 0..s.hits.len() {
+        if s.hits[i].points.is_empty() { continue }
+        let pt=s.hits[i].points[0]
+        let duplicate=for other in occupied {
+            if plan.distance(pt,other)<=radius { break true }
+        } else { false }
+        if duplicate { edit(mut s,"omit-$i","yes") } else { s.points.push(pt) }
+    }
+}
+
 fn dispatch(mut s: State, mut child: std.sys.IoChild) {
     let op = s.command.clone()
     s.command = ""
@@ -183,7 +214,10 @@ fn dispatch(mut s: State, mut child: std.sys.IoChild) {
         s.refresh=true
         return
     }
-    if op == "apply" || op == "new" {
+    if op=="template" {
+        req.op="new"
+        req.project=plan.rate_template(s.project)
+    } else if op == "apply" || op == "new" {
         if s.action.op == "delete" || s.action.op == "join-paths" {
             let confirm = call_host(mut child,Request {op:"confirm",argument:"Replace or remove the selected measurements? The current version stays in history."})
             if confirm.status != "ok" { s.error = confirm.error.clone(); return }
@@ -194,14 +228,20 @@ fn dispatch(mut s: State, mut child: std.sys.IoChild) {
         req.action = s.action.clone()
     } else if op == "approve" {
         if s.summary.is_empty() || s.preview_rev != s.rev { s.error = "The drawing changed. Ask for a new proposal."; return }
+        let confirm=call_host(mut child,Request {op:"confirm",argument:"Apply these proposed measurements?\n${s.summary}"})
+        if confirm.status!="ok" { s.error=confirm.error.clone(); return }
         req.op = "save"
         req.project = s.preview.clone()
         req.action = plan.Action {op:"approved-takeoff"}
     } else if op == "open" {
         req.id = req.argument.clone()
+    } else if op=="unarchive" {
+        if s.index>=s.items.len() || !s.items[s.index].archived { s.error="Refresh the project list."; return }
+        req.id=s.items[s.index].id.clone()
+        req.rev=s.items[s.index].rev
     } else if op == "export-png" || op == "export-pdf" {
         req.project = s.project.clone()
-        req.overlay = artwork(s,s.project)
+        req.overlay = artwork(s,s.project,false)
         req.argument = render_mode(s)
     } else if op == "csv" {
         req.project = s.project.clone()
@@ -234,6 +274,7 @@ fn dispatch(mut s: State, mut child: std.sys.IoChild) {
     s.error = reply.error.clone()
     if !reply.status.is_empty() { s.status = reply.status.clone() }
     if op == "chat" {
+        s.badges = reply.badges.clone()
         s.chat = reply.chat.clone()
         if req.argument == "custom-endpoint" { edit(mut s,"api_key","") }
         if !reply.summary.is_empty() {
@@ -242,6 +283,13 @@ fn dispatch(mut s: State, mut child: std.sys.IoChild) {
             s.preview = reply.project.clone()
             s.summary = reply.summary.clone()
             s.preview_rev = s.rev
+            s.tab="takeoff"
+            s.points.clear()
+            s.selected.clear()
+            s.tile_cells.clear()
+            scope_report(mut s)
+            fit(mut s)
+            panel(mut s,"proposal")
             s.refresh = true
         }
         if !s.chat.busy { edit(mut s,"draft",s.chat.draft.clone()) }
@@ -254,13 +302,17 @@ fn dispatch(mut s: State, mut child: std.sys.IoChild) {
         s.points.clear()
         panel(mut s,if op=="find" { "search" } else { "candidates" })
         if op=="find" { edit(mut s,"query",req.argument) }
-        if op=="symbols" { for hit in s.hits { if !hit.points.is_empty() { s.points.push(hit.points[0]) } } }
+        if op=="symbols" { review_matches(mut s) }
         return
     }
     if op=="suggest-sheet" {
         if reply.suggestion is .Some(advice) {
             if !advice.name.is_empty() { edit(mut s,"name",advice.name) }
-            if advice.scale>0.0 { s.status = "Check printed scale: ${advice.label}" }
+            if advice.scale>0.0 {
+                edit(mut s,"pdfScale","${advice.scale}")
+                edit(mut s,"pdfLabel",advice.label)
+                s.status = "Check printed scale: ${advice.label}"
+            }
         }
         return
     }
@@ -270,7 +322,21 @@ fn dispatch(mut s: State, mut child: std.sys.IoChild) {
         if !reply.guide.review.is_empty() { edit(mut s,"review",reply.guide.review) }
         return
     }
-    if op=="publish" { return }
+    if reply.status=="cancelled" { return }
+    if op=="sharing" || op=="publish" {
+        panel(mut s,"sharing")
+        edit(mut s,"folder",reply.path)
+        edit(mut s,"sharedRev","${reply.share.rev}")
+        return
+    }
+    if op=="sync" && reply.status=="conflict" {
+        edit(mut s,"conflict","yes")
+        return
+    }
+    if op=="archive" || op=="unarchive" {
+        if op=="archive" { s.command="startup" } else { s.command="open"; s.argument=reply.id.clone() }
+        return
+    }
     if op=="grant" { s.grant = reply.token.clone(); return }
     if op=="history" || op=="grants" || op=="revoke" {
         if op!="history" {
@@ -282,12 +348,14 @@ fn dispatch(mut s: State, mut child: std.sys.IoChild) {
         panel(mut s,op)
         return
     }
-    if !reply.path.is_empty() { s.saved_path = reply.path.clone(); s.status = "File saved"; panel(mut s,"") }
+    if op!="join" && !reply.path.is_empty() { s.saved_path = reply.path.clone(); s.status = "File saved"; panel(mut s,"") }
     if op == "list" { s.items = reply.items.clone(); panel(mut s,"projects"); return }
     if !reply.id.is_empty() && reply.rev > 0 {
         let next = s.project.next
         accept_record(mut s,reply)
+        if !s.error.is_empty() { return }
         if op == "apply" && s.action.op == "condition" && s.action.id == 0 { s.condition = next }
+        if op=="apply" && s.action.op=="bid" && s.action.id==0 { s.bid=next; scope_report(mut s) }
         if op == "import" && !s.project.sheets.is_empty() { s.sheet = s.project.sheets[s.project.sheets.len()-1].id; fit(mut s); scope_report(mut s) }
     }
 }

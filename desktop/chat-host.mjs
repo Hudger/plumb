@@ -1,14 +1,26 @@
 import { randomUUID } from 'node:crypto'
 import { createAssistant } from './assistant.cjs'
+import { Resvg } from '@resvg/resvg-js'
+
+async function providerIcon(assistant, provider) {
+  try {
+    const data = await assistant.operate('logo', { providerId: provider.id })
+    if (!data) return null
+    const svg = Buffer.from(data.split(',')[1], 'base64')
+    const image = new Resvg(svg, { fitTo:{ mode:'width',value:48 }, font:{ loadSystemFonts:false } })
+    if (image.imagesToResolve().length || !(image.height>0 && image.height<=96)) return null
+    return { name:`provider-${provider.id}`, png:[...image.render().asPng()] }
+  } catch { return null }
+}
 
 // The native client sends the current view with every request. Only completed
 // work belonging to that project may be applied to it by a later poll.
 export function createChatHost({ userData, store, run, confirm, openExternal }) {
-  const assistant = createAssistant({ userData, store, run, confirm, openExternal, adapter: process.env.PLUMB_CHAT || undefined })
+  const assistant = createAssistant({ userData, store, run, confirm, openExternal, adapter: process.env.PLUMB_CHAT || undefined, codexPath:process.env.PLUMB_CODEX || undefined })
   let job = null, closed = false, providers = [], subscriptionModels = []
   const text = x => x == null ? '' : String(x)
-  const model = m => ({ id: text(m.id), name: text(m.name || m.id), context: text(m.context), input: text(m.input), output: text(m.output), reasoning: m.reasoning ? 'Reasoning' : '' })
-  const provider = p => ({ id: p.id, name: p.name, protocol: p.protocol || '', url: p.url || '', modelCount: p.models.length, models: p.models.map(model) })
+  const rate = value => Number.isFinite(value) ? `$${value}/M` : ''
+  const model = m => ({ id:text(m.id), name:text(m.name || m.id), context:m.context ? `${m.context.toLocaleString('en-US')} context` : '', input:rate(m.input), output:rate(m.output), reasoning:m.reasoning ? 'Reasoning' : '' })
   const list = async (id, chat) => {
     const value = await assistant.operate('list', { projectId: id })
     chat.profiles = value.profiles
@@ -21,9 +33,18 @@ export function createChatHost({ userData, store, run, confirm, openExternal }) 
     let all = providers
     if (subscriptionModels.length) all = [{ id: 'codex', name: 'ChatGPT', protocol: 'codex', url: '', models: subscriptionModels }, ...all]
     if (chat.screen === 'models' && chat.providerId) all = all.filter(p => p.id === chat.providerId)
-    chat.providers = all.map(provider).map(p => chat.screen === 'models'
-      ? { ...p, models: p.models.filter(m => `${m.name} ${m.id}`.toLowerCase().includes(q)) } : p)
-      .filter(p => chat.screen === 'models' ? p.models.length : `${p.name} ${p.id}`.toLowerCase().includes(q))
+    // Filter the full catalog before building the visible native rows.
+    const choices = chat.screen === 'models'
+    let remaining = choices ? 80 : 60
+    chat.providers = []
+    for (const p of all) {
+      if (!choices && !`${p.name} ${p.id}`.toLowerCase().includes(q)) continue
+      const models = choices ? p.models.filter(m => `${m.name} ${m.id}`.toLowerCase().includes(q)).slice(0,remaining).map(model) : []
+      if (choices && !models.length) continue
+      chat.providers.push({ id:p.id, name:p.name, protocol:p.protocol||'', url:p.url||'', modelCount:p.models.length, models })
+      remaining -= choices ? models.length : 1
+      if (!remaining) { chat.status='Showing the first matches. Search to narrow results.'; break }
+    }
   }
   function start(req, chat, work) {
     if (job) throw Error('Wait for the current request or stop it first.')
@@ -57,6 +78,7 @@ export function createChatHost({ userData, store, run, confirm, openExternal }) 
         const task = job; job = null; chat.busy = false; chat.status = ''
         if (task.error) { chat.error = task.error; reply.error = task.error; return reply }
         if (task.result?.apply) await task.result.apply(chat)
+        if (task.result?.badges) reply.badges=task.result.badges
         if (task.result?.project) {
           if (store.read(req.id).rev !== task.rev || req.rev !== task.rev) throw Error('The project changed. Ask again to create a current draft.')
           reply.project = task.result.project; reply.summary = task.result.summary
@@ -86,7 +108,8 @@ export function createChatHost({ userData, store, run, confirm, openExternal }) 
         chat.screen = ['open-models','provider-models'].includes(verb) ? 'models' : 'providers'
         if (!providers.length) return start(req, chat, async () => {
           const found = await assistant.operate('catalog')
-          return { apply: async view => { providers = found; await list(req.id, view); display(view) } }
+          const badges = (await Promise.all(found.slice(0,10).filter(p=>!p.offline).map(p=>providerIcon(assistant,p)))).filter(Boolean)
+          return { badges, apply: async view => { providers = found; await list(req.id, view); display(view) } }
         })
         await list(req.id, chat); display(chat); return reply
       }

@@ -269,6 +269,7 @@ fn draw_paper(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
     let cam_style = v.style(ui.Style { scale: outer.scale, anchor_x: outer.anchor_x, anchor_y: outer.anchor_y })
     let ink = color(s, "accent")
     let image = s.image
+    let candidates=s.panel=="candidates"
     let pts: Vec<ui.canvas.Pt> = []
     for pt in s.points {
         let vp = paper_project_cam(cam, pt)
@@ -288,9 +289,21 @@ fn draw_paper(mut v: ui.View<Msg>, s: State, w: f32, h: f32) {
                 }
             )
         }
-        v.canvas("paper-draft", ui.Size { w: vw, h: vh }, |mut c, _| {
-            paint_paper_draft(mut c, pts, ink, closed)
-        })
+        if candidates {
+            for batch in 0..((pts.len()+255)/256) {
+                v.canvas("matches-$batch", ui.Size { w: vw, h: vh }, |mut c, _| {
+                    for i in (batch*256)..((batch+1)*256) {
+                        if i>=pts.len() { break }
+                        let pt=pts[i]
+                        c.line(pt,ui.canvas.Pt {x:pt.x+0.1,y:pt.y},ui.canvas.StrokeStyle {width:8.0,ink,caps:ui.CAP_ROUND})
+                    }
+                })
+            }
+        } else {
+            v.canvas("paper-draft", ui.Size { w: vw, h: vh }, |mut c, _| {
+                paint_paper_draft(mut c, pts, ink, closed)
+            })
+        }
     })
     let mask = ui.InputMask.pointer().with(.Wheel)
     v.on_input_masked(mask, |move e| paper_reply(cam, move e))

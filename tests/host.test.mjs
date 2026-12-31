@@ -169,7 +169,15 @@ test('startup seeds the real sample, lists it, exposes info and survives protoco
     expect(again.rev).toBe(1);
 
     const list = await req(client, { op: 'list' });
-    expect(list.items).toEqual([{ id: start.id, name: 'Juniper House' }]);
+    expect(list.items).toEqual([{ id: start.id, name: 'Juniper House', rev: 1, archived: false }]);
+    const archived = await req(client, { op: 'archive', id: start.id, rev: start.rev });
+    expect(archived.status).toBe('archived');
+    const row = (await req(client, { op: 'list' })).items[0];
+    expect(row.archived).toBe(true);
+    expect(row.rev).toBe(archived.rev);
+    const restored = await req(client, { op: 'unarchive', id: row.id, rev: row.rev });
+    expect(restored.status).toBe('active');
+    expect((await req(client, { op: 'list' })).items[0].archived).toBe(false);
 
     const unknown = await req(client, { op: 'not-a-real-op' });
     expect(typeof unknown.error).toBe('string');
@@ -542,16 +550,20 @@ test('confirm and dialog invocations use fixed OS scripts without user-controlle
   expect(mac[0].command).toBe('/usr/bin/osascript');
   expect(mac[0].args[0]).toBe('-e');
   expect(mac[0].args[1]).toBe(FIXED_DIALOG_SCRIPTS.darwin.confirm);
+  expect(mac[0].args[1].match(/default button 1 cancel button 1/g)).toHaveLength(2);
   expect(mac[0].args[1]).not.toContain(sentinel);
   expect(mac[0].args).toContain(sentinel);
 
   const win = dialogInvocations('win32', 'confirm', { message: sentinel, detail: 'DETAIL', label: 'OK' });
   expect(win[0].args).toContain(FIXED_DIALOG_SCRIPTS.win32.confirm);
+  expect(FIXED_DIALOG_SCRIPTS.win32.confirm).toContain('Button2');
   expect(!win[0].args.some((arg) => String(arg).includes(sentinel))).toBe(true);
   expect(win[0].env.PLUMB_DLG_TEXT).toBe(sentinel);
 
   const linux = dialogInvocations('linux', 'confirm', { message: sentinel, detail: 'DETAIL', label: 'OK' });
   expect(linux.some((inv) => inv.command === 'zenity')).toBe(true);
+  expect(linux[0].args).toContain('--default-cancel');
+  expect(linux[1].args.slice(2,5)).toEqual(['--default', 'cancel', '--menu']);
   expect(linux.every((inv) => inv.command === 'zenity' || inv.command === 'kdialog')).toBe(true);
   expect(linux.some((inv) => inv.args.some((arg) => String(arg).includes(sentinel)))).toBe(true);
 

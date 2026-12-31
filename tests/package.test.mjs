@@ -43,6 +43,7 @@ function writeFile(root, relative, content, mode) {
 
 function makeFixture({ native = true } = {}) {
   const root = mkdtempSync(SCRATCH_PREFIX);
+  writeFile(root, 'docs/licenses/bun.md', 'Bun license fixture');
   for (const name of ['package.json', 'bun.lock', 'LICENSE']) {
     copyFileSync(path.join(ROOT, name), path.join(root, name));
   }
@@ -263,6 +264,7 @@ test('packages a self-contained host bundle with frozen install, launcher and no
     layout.bun,
     'LICENSE',
     'licenses/Plumb-LICENSE.txt',
+    'licenses/bun.md',
     ...TARGET_ASSETS,
     ...FIRST_PARTY_FILES,
   ]) {

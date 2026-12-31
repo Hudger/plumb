@@ -148,6 +148,56 @@ jobs:
             bun run test:desktop 2>&1 | tee target/qa/journeys.txt
           fi
           ls -la target/qa/
+      - name: Package and run the packaged app smoke test
+        shell: bash
+        run: |
+          set -uo pipefail
+          mkdir -p target/qa
+          workspace=$PWD
+          log="$workspace/target/qa/packaged.txt"
+          : > "$log"
+          echo "== bun run package ==" | tee -a "$log"
+          bun run package 2>&1 | tee -a "$log"
+          package_status=${PIPESTATUS[0]}
+          if [ "$package_status" -ne 0 ]; then
+            echo "bun run package failed with exit status $package_status" | tee -a "$log"
+            exit "$package_status"
+          fi
+          case "$RUNNER_OS" in
+            Linux) launcher=$(find "$workspace/dist" -type f -name plumb -print | head -n 1) ;;
+            macOS) launcher=$(find "$workspace/dist" -type f -path "*/Plumb.app/Contents/MacOS/Plumb" -print | head -n 1) ;;
+            Windows) launcher=$(find "$workspace/dist" -type f -name "plumb.cmd" -print | head -n 1) ;;
+            *) echo "unsupported runner OS: $RUNNER_OS" | tee -a "$log"; exit 1 ;;
+          esac
+          if [ -z "$launcher" ] || [ ! -f "$launcher" ]; then
+            echo "packaged launcher not found under $workspace/dist" | tee -a "$log"
+            ls -laR "$workspace/dist" | tee -a "$log" || true
+            exit 1
+          fi
+          outside=$(mktemp -d "${RUNNER_TEMP:-/tmp}/plumb-packaged-smoke.XXXXXX")
+          echo "== packaged --smoke (cwd $outside) ==" | tee -a "$log"
+          echo "launcher: $launcher --smoke" | tee -a "$log"
+          smoke_status=0
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            (cd "$outside" && xvfb-run -a -s "-screen 0 1680x1100x24" "$launcher" --smoke) 2>&1 | tee -a "$log"
+            smoke_status=${PIPESTATUS[0]}
+          elif [ "$RUNNER_OS" = "Windows" ]; then
+            win_launcher=$(cygpath -w "$launcher")
+            (cd "$outside" && cmd.exe //c "$win_launcher --smoke") 2>&1 | tee -a "$log"
+            smoke_status=${PIPESTATUS[0]}
+          else
+            (cd "$outside" && "$launcher" --smoke) 2>&1 | tee -a "$log"
+            smoke_status=${PIPESTATUS[0]}
+          fi
+          if [ "$smoke_status" -ne 0 ]; then
+            echo "packaged --smoke failed with exit status $smoke_status" | tee -a "$log"
+            exit "$smoke_status"
+          fi
+          if ! grep -F "PASS native window and drawing" "$log" > /dev/null; then
+            echo "packaged --smoke did not report success" | tee -a "$log"
+            exit 1
+          fi
+          echo "packaged --smoke passed" | tee -a "$log"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:

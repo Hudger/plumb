@@ -6,9 +6,11 @@ namespace desk
 // <svg viewBox='0 0 sheet.width sheet.height'>: a single
 // <g class='plumb-overlay'> holding one <g data-mark> per visible mark.
 // Marks render back to front (zones and annotation regions first, notes
-// last) and the selected mark renders last so its handles stay reachable.
-// Pointer handling belongs to the caller: every mark group carries
-// data-mark, and the selected mark's vertex handles carry data-vertex.
+// last). Every mark in View.selection highlights in its layer position;
+// the primary View.selected mark renders last so its handles stay
+// reachable. Pointer handling belongs to the caller: every mark group
+// carries data-mark, and the primary mark's vertex handles carry
+// data-vertex.
 
 priv struct Ix {
     conditions: Map<u64, u64>
@@ -544,7 +546,7 @@ priv fn label_svg(x: f64, y: f64, u: f64, anchor: str, primary: str, secondary: 
     out
 }
 
-priv fn mark_svg(p: plan.Project, ctx: Ctx, r: plan.Report, m: plan.Mark, selected: bool) -> str {
+priv fn mark_svg(p: plan.Project, ctx: Ctx, r: plan.Report, m: plan.Mark, selected: bool, handles: bool) -> str {
     let u = ctx.u
     let fallback = default_color(m.kind)
     let cond_name = ""
@@ -681,7 +683,7 @@ priv fn mark_svg(p: plan.Project, ctx: Ctx, r: plan.Report, m: plan.Mark, select
             }
         }
     }
-    if selected {
+    if handles {
         for i in 0..m.points.len() {
             let pt = pt_at(m.points, i)
             out.push("<circle class='po-hit' data-vertex='$i' cx='${coord(pt.x)}' cy='${coord(pt.y)}' r='${coord(16.0 * u)}' fill='#FFFFFF' fill-opacity='0'/>")
@@ -749,9 +751,11 @@ priv fn legend_svg(p: plan.Project, ctx: Ctx, s: View) -> str {
 }
 
 /// Inner SVG fragment of editable takeoff marks for the viewed sheet,
-/// bid and area. The caller owns the surrounding svg element and all
-/// pointer handling; marks expose data-mark and, when selected,
-/// data-vertex handles for delegation.
+/// bid and area. Marks in View.selection highlight in place; the
+/// primary View.selected mark renders last with vertex handles. The
+/// caller owns the surrounding svg element and all pointer handling;
+/// marks expose data-mark and, when primary, data-vertex handles for
+/// delegation.
 pub fn overlay(p: plan.Project, s: View, r: plan.Report) -> str {
     let conditions: Map<u64, u64> = Map.new()
     let readings: Map<u64, u64> = Map.new()
@@ -777,6 +781,12 @@ pub fn overlay(p: plan.Project, s: View, r: plan.Report) -> str {
             let _ = accepted.insert(b.id)
         }
     }
+    let selection: std.Set<u64> = std.Set.new()
+    for id in s.selection {
+        if id != 0u64 {
+            let _ = selection.insert(id)
+        }
+    }
     let .Some(sheet_pos) = sheets.lookup(s.sheet) else { return "" }
     let sheet = p.sheets.get_cloned(sheet_pos) ?? plan.Sheet { id: 0, name: "", asset: "", width: 0.0, height: 0.0 }
     if !sheet.width.is_finite() || !sheet.height.is_finite() || sheet.width < 1.0 || sheet.height < 1.0 { return "" }
@@ -792,13 +802,13 @@ pub fn overlay(p: plan.Project, s: View, r: plan.Report) -> str {
             if m.id == s.selected && s.selected != 0u64 { continue }
             if layer_of(m.kind) != layer { continue }
             if !visible_mark(p, ctx, s, m) { continue }
-            out.push(mark_svg(p, ctx, r, m, false))
+            out.push(mark_svg(p, ctx, r, m, selection.contains(m.id), false))
         }
     }
     if s.selected != 0u64 {
         for m in p.marks {
             if m.id == s.selected && visible_mark(p, ctx, s, m) {
-                out.push(mark_svg(p, ctx, r, m, true))
+                out.push(mark_svg(p, ctx, r, m, true, true))
             }
         }
     }

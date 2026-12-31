@@ -48,6 +48,7 @@ pub fn main() -> u8 {
         } }
         defer close_helper(move child)
         let s = State { command:"startup" }
+        if qa { s.qa_port=std.sys.Env.var("PLUMB_QA_PORT") ?? "" }
         dispatch(mut s,mut child)
         if s.id.is_empty() || !s.error.is_empty() {
             std.sys.Stdio.eprintln("Could not open workspace: ${s.error}")
@@ -74,16 +75,24 @@ pub fn main() -> u8 {
             ) {
                 let handle = r.window_handle(ui.app.MAIN)
                 if handle == 0 { continue }
-                if s.window != handle { s.window = handle; s.refresh = true; s.image = ui.ImageId.none() }
+                if s.window != handle {
+                    s.window = handle
+                    s.refresh = true
+                    s.image = ui.ImageId.none()
+                    s.icons = Map.new()
+                    load_tools(mut s,mut r)
+                }
                 if s.command.is_empty() && s.chat.busy { s.command = "chat"; s.argument = "poll" }
                 if !s.command.is_empty() {
                     command(mut s,mut child)
+                    if !s.badges.is_empty() { upload_icons(mut s,mut r) }
                     r.set_idle_wait_ms(if qa || smoke { 24u64 } else if s.chat.busy { 85u64 } else { 250u64 })
                     r.invalidate(ui.app.MAIN)
                 }
                 if s.refresh { paint_sheet(mut s,mut r,mut child); r.invalidate(ui.app.MAIN) }
                 if qa || smoke {
                     if !s.error.is_empty() { std.sys.Stdio.eprintln("QA step $step: ${s.error}"); return 1u8 }
+                    if s.chat.busy || !s.command.is_empty() { redraw=true; continue }
                     if redraw { redraw = false; r.invalidate(ui.app.MAIN); continue }
                     if smoke {
                         if s.image.is_none() { return 1u8 }

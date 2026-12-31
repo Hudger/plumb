@@ -61,9 +61,9 @@ end run`,
   set okText to item 3 of argv
   set cancelText to item 4 of argv
   if detailText is "" then
-    set answer to display dialog messageText buttons {cancelText, okText} default button 2 cancel button 1 with title "Plumb"
+    set answer to display dialog messageText buttons {cancelText, okText} default button 1 cancel button 1 with title "Plumb"
   else
-    set answer to display dialog (messageText & return & return & detailText) buttons {cancelText, okText} default button 2 cancel button 1 with title "Plumb"
+    set answer to display dialog (messageText & return & return & detailText) buttons {cancelText, okText} default button 1 cancel button 1 with title "Plumb"
   end if
   return button returned of answer
 end run`,
@@ -220,7 +220,7 @@ function invocationFor(kind, options, platform, envBase) {
   } else {
     const escaped = (opts.message + (opts.detail ? '\n\n' + opts.detail : ''))
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    zenityArgs.push('--question', titleArg, `--text=${escaped}`, `--ok-label=${opts.label}`, `--cancel-label=${opts.cancelLabel}`);
+    zenityArgs.push('--question', '--default-cancel', titleArg, `--text=${escaped}`, `--ok-label=${opts.label}`, `--cancel-label=${opts.cancelLabel}`);
   }
   const invocations = [{ command: 'zenity', args: zenityArgs, env: baseEnv() }];
 
@@ -235,7 +235,10 @@ function invocationFor(kind, options, platform, envBase) {
   } else if (kind === 'chooseFolder') {
     kdialogArgs = [...kdialogTitle, '--getexistingdirectory', home];
   } else {
-    kdialogArgs = [...kdialogTitle, '--yesno', opts.message + (opts.detail ? '\n\n' + opts.detail : '')];
+    // Require an explicit choice rather than accepting on Enter.
+    kdialogArgs = [...kdialogTitle, '--default', 'cancel', '--menu',
+      opts.message + (opts.detail ? '\n\n' + opts.detail : ''),
+      'cancel', opts.cancelLabel, 'approve', opts.label];
   }
   invocations.push({ command: 'kdialog', args: kdialogArgs, env: baseEnv() });
   return invocations;
@@ -299,7 +302,8 @@ async function runInvocation(invocations) {
   let lastError = null;
   for (const inv of invocations) {
     try {
-      return await runProcess(inv.command, inv.args, inv.env);
+      const result = await runProcess(inv.command, inv.args, inv.env);
+      return { ...result, command: inv.command };
     } catch (err) {
       if (err && (err.code === 'ENOENT' || err.code === 'EACCES' || err.code === 'ENOTDIR')) {
         lastError = err;
@@ -359,7 +363,7 @@ async function confirmDialog(platform, options) {
     if (result.code === 1) return false;
     throw new Error('Native dialog failed');
   }
-  if (result.code === 0) return true;
+  if (result.code === 0) return result.command === 'kdialog' ? result.stdout.trim() === 'approve' : result.command === 'zenity';
   if (cancelledResult(platform, result)) return false;
   throw new Error('Native dialog failed');
 }
