@@ -46,9 +46,9 @@ priv fn tour(mut v: web.View<()>) {
         <div class="plates" aria-live="polite">
     """))
     plate(mut v, "takeoff", "Ground floor plan with measured rooms, cabinets and six door counts", "Measure the ground floor.", "Check the 44-foot dimension on sheet A101. Trace the oak flooring, draw a line along the cabinets and count the interior doors.")
-    plate(mut v, "summary", "White oak quantities by room with a Trace control beside each mark", "Check the oak flooring.", "Expand White oak in Summary. Dining accounts for 129.92 of the 480.8 square feet. Select Trace to see the room on the plan.")
+    plate(mut v, "summary", "White oak quantities by room with a Trace control beside each mark", "Check the oak flooring.", "Find White oak in Summary. Dining accounts for 129.92 of the 480.8 square feet. Select Trace to see the room on the plan.")
     plate(mut v, "overlay", "A102 kitchen extension shown in blue over the original ground floor plan", "Spot the extension.", "Overlay A102 on A101. The new kitchen wall appears in blue. Switch between sheets to check the original footprint.")
-    plate(mut v, "estimate", "Juniper House estimate including materials, labor, markup and tax", "Price the work.", "Check the material order against measured quantities. Review rates, markup and tax before you send the bid.")
+    plate(mut v, "estimate", "Juniper House estimate including seven doors, markup and tax", "Price one more door.", "The original six-door bid was $18,670.59. A seventh door adds $295 in materials and $120 in labor. With markup and tax the new bid is $19,158.63.")
     v.html(web.Html.trusted("</div></fieldset></section>"))
 }
 
@@ -109,12 +109,12 @@ priv fn page_body(route: str) -> str {
             v.html(web.Html.trusted("""
             <section class="wrap split lesson" id="dining"><div><img class="detail-model" src="/juniper.webp" width="1536" height="1024" alt="A scale model of the house with its dining floor highlighted"><h2>Where did <em>129.92 ft²</em> come from?</h2></div><div>
             <p>The dining room on A101 measures 11.2 feet by 11.6 feet. Multiply those lengths to get 129.92 square feet. The living room adds 198.56 ft² and the foyer adds 152.32 ft². Together they account for all 480.8 ft² of white oak.</p>
-            <p>In Plumb, open Summary, expand White oak and select Trace beside Dining. The app returns to the mark behind the number.</p>
+            <p>In Plumb, open Summary and select Trace beside Dining under White oak. The app returns to the mark behind the number.</p>
             <a class="btn" href="/estimating">Price the flooring ${loom_draft.icon("arrow-right")}</a></div></section>
             """))
         } else if route == "/estimating" {
             intro(mut v,"Flooring waste <em>calculator.</em>","Try the Juniper House bid. Pick a waste percentage to calculate a material order for 480.8 square feet of white oak using Plumb’s estimating engine.")
-            v.html(web.Html.trusted("<section class='wrap split calculator'><div><img src='/takeoff.png' width='1500' height='980' alt='White oak rooms marked green on the sample takeoff'><a href='/takeoff#dining' class='link'>Where the dimensions come from ${loom_draft.icon("arrow-right")}</a></div>"))
+            v.html(web.Html.trusted("<section class='wrap split calculator'><div><img src='/takeoff.png' width='1480' height='960' alt='White oak rooms marked green on the sample takeoff'><a href='/takeoff#dining' class='link'>Where the dimensions come from ${loom_draft.icon("arrow-right")}</a></div>"))
             demo(mut v)
             v.html(web.Html.trusted("""
             </section><section class="wrap split lesson">
@@ -124,10 +124,28 @@ priv fn page_body(route: str) -> str {
             <a href="/get-started" class="btn">Build your own estimate ${loom_draft.icon("arrow-right")}</a></div></section>
             """))
         } else if route == "/agents" {
-            intro(mut v,"Agents for <em>estimators.</em>","Connect an MCP client to a single Plumb project. The local server uses the same measurements, prices and validation rules as the desktop app.")
+            intro(mut v,"Agents for <em>estimators.</em>","Ask how much to order or draft a change on the drawing. Plumb calculates the quantities and prices. You decide what to save.")
             v.html(web.Html.trusted("""
-            <section class="wrap split lesson"><h2>Start with <em>read-only.</em></h2><div>
-              <h3>1. Give access to one job</h3><p>Open Agent access from the project menu. Create a read-only grant and store the token privately. Check its expiration time. Never paste it into a prompt.</p>
+            <section class="tour wrap" aria-label="Desktop assistant walkthrough"><fieldset>
+              <legend class="hidden">Choose an assistant example</legend>
+              <span class="project">Juniper House</span>
+              <label><input type="radio" name="view" checked value="conversation">Ask about quantities</label>
+              <label><input type="radio" name="view" value="proposal">Review a draft</label>
+              <div class="plates" aria-live="polite">
+            """))
+            plate(mut v,"conversation","Plumb assistant answering a question about white oak flooring","How much oak should I order?","Start with 480.8 ft² of installed flooring. Allowing 8% for waste brings the order to 519.26 ft². The assistant uses quantities you choose to share. This example uses a local test endpoint.")
+            plate(mut v,"proposal","A pending door on A101 with a before and after price and a Discard button","What if we add another door?","Give the assistant a location on the plan. This draft adds one door, taking the bid from $19,158.63 to $19,646.67. Check the position and price before applying it. Discard leaves the project unchanged.")
+            v.html(web.Html.trusted("""
+            </div></fieldset></section>
+            <section class="band"><div class="wrap split lesson"><h2>Choose your <em>model.</em></h2><div>
+              <p>Use a ChatGPT sign-in through Codex, browse the models.dev catalog, or connect an OpenAI- or Anthropic-compatible endpoint. You can also run a local model.</p>
+              <p>Project context starts off. Review what you’re sharing before you send it. The assistant works from measurements and coordinates, not the drawing image.</p>
+              <a class="link" href="$REPO/blob/main/docs/guide.md">Set up the assistant ${loom_draft.icon("arrow-up-right")}</a>
+            </div></div></section>
+            """))
+            v.html(web.Html.trusted("""
+            <section class="wrap split lesson"><h2>Connect an <em>MCP client.</em></h2><div>
+              <h3>1. Give access to one job</h3><p>Open File → Agent access. Create a read-only grant and store the token privately. It expires in one hour. Never paste it into a prompt.</p>
               <h3>2. Connect your client</h3><p>Run the stdio server from the Plumb checkout with Bun. Supply the database path and grant using your client’s environment settings.</p>
               <pre><code>bun desktop/mcp.mjs</code></pre><a class="link" href="$REPO/blob/main/docs/agents.md">Server configuration and tool reference ${loom_draft.icon("arrow-up-right")}</a>
               <h3>3. Ask a specific question</h3><blockquote>Which rooms account for the oak order? Show measured area separately from waste.</blockquote>
@@ -139,12 +157,14 @@ priv fn page_body(route: str) -> str {
             intro(mut v,"Get <em>Plumb.</em>","Build the open-source desktop app from source on macOS, Windows or Linux. The sample project opens without a login or model key.")
             v.html(web.Html.trusted("""
             <section class="wrap split lesson" id="install">
-              <div><h2>Install from <em>source.</em></h2><p>Start with Git, <a class="link" href="https://github.com/anomalyco/blood">Blood 0.0.26</a>, Clang and wasm-ld. The build guide lists the runtime and graphics libraries for your platform.</p>
+              <div><h2>Install from <em>source.</em></h2><p>Start with Git, <a class="link" href="https://github.com/anomalyco/blood">Blood 0.0.26</a>, Bun 1.4.2, Clang and wasm-ld. The build guide lists the graphics libraries for your platform.</p>
               <a href="$REPO#get-started" class="btn">Open the build guide ${loom_draft.icon("arrow-up-right")}</a></div>
               <div><pre><code>git clone https://github.com/Hudger/plumb.git
             cd plumb
-            blood pkg fetch</code></pre>
-              <p>After fetching the Blood packages, follow the <a class="link" href="$REPO#get-started">build and launch steps</a> for the version you checked out.</p>
+            blood pkg fetch
+            bun install --frozen-lockfile
+            bun run build
+            bun run start</code></pre>
               <h3>Make your first measurement</h3><p>Choose New project. Pick feet or meters before importing your PDF. Calibrate the sheet by marking both ends of a known dimension and entering the distance. Check a second dimension before pricing.</p>
               <p>Trace a length, outline an area or count individual fixtures. Edits save locally.</p>
               <h3>Need a desktop bundle?</h3><p>The packaging guide covers supported targets, requirements and launch warnings.</p><a class="link" href="$REPO/blob/main/docs/packaging.md">Packaging guide ${loom_draft.icon("arrow-up-right")}</a></div>
@@ -163,7 +183,7 @@ priv fn plate(mut v: web.View<()>, name: str, alt: str, title: str, caption: str
         f.el("a") { link =>
             link.attr("href","/$name.png")
             link.attr("aria-label","Open full image: $alt")
-            link.html(web.Html.trusted("<img src='/$name.png' width='1500' height='980' alt='${web.escape_html(alt)}'><span>$expand Full size</span>"))
+            link.html(web.Html.trusted("<img src='/$name.png' width='1480' height='960' alt='${web.escape_html(alt)}'><span>$expand Full size</span>"))
         }
         f.el("figcaption") { c =>
             c.el("h2") { h => h.text(title) }
@@ -221,7 +241,7 @@ pub fn main() fails { std.sys.IoError } {
                 "/flooring" => "Flooring takeoff example: white oak and offcuts | Plumb",
                 "/takeoff" => "PDF takeoff software: measured floor plan walkthrough | Plumb",
                 "/estimating" => "Flooring waste calculator and worked estimate | Plumb",
-                "/agents" => "Construction estimating with a local MCP server | Plumb",
+                "/agents" => "AI takeoff assistant and local MCP server | Plumb",
                 "/get-started" => "Install Plumb on macOS, Windows and Linux",
                 _ => "Page not found | Plumb"
             }
@@ -233,7 +253,7 @@ pub fn main() fails { std.sys.IoError } {
                 "/flooring" => "Trace a 129.92 ft² dining room and calculate a white oak order with 8% waste, material rates and installed labor.",
                 "/takeoff" => "Follow a residential takeoff from a calibrated PDF drawing to an itemized estimate. See room measurements, revision overlays and material quantities.",
                 "/estimating" => "Compare flooring orders at four waste allowances in a worked 480.8 ft² example. Check how waste affects material cost, installed labor and the total bid.",
-                "/agents" => "Connect an MCP client to Plumb with a scoped, revocable grant. Inspect construction quantities, trace measurements and export an estimate locally.",
+                "/agents" => "Ask about material orders, review proposed takeoff marks and connect an MCP client to one construction project with a revocable grant.",
                 "/get-started" => "Build Plumb from source, open the sample job and calibrate your first PDF. Includes prerequisites and commands for macOS, Windows and Linux.",
                 _ => "Find the Plumb product tour, estimating example or setup guide."
             }
