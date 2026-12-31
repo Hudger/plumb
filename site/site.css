@@ -200,3 +200,30 @@ details[open]{padding-bottom:24px}
   .trade-links{gap:8px;justify-content:space-between}
   .pricing{font-size:14px}
 }
+.field-detail[open] summary{color:var(--violet)}
+.drawing-paper{border:1px solid var(--rule);border-radius:12px;overflow:hidden;background:#fff;padding:clamp(12px,2vw,28px);font-size:clamp(13px,1.1vw,16px)}
+.sheet-heading,.field-detail caption{font-size:1em;font-weight:720;text-align:left}
+.sheet-heading{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--rule);padding-bottom:14px}
+.sheet-heading span,.drawing text{color:#5c5364;font-weight:600;font-size:.9em}
+.field-detail .drawing{display:block;max-height:none;margin:0 0 22px;border-bottom:1px solid var(--rule)}
+.drawing path{fill:none;stroke-linecap:round;stroke-linejoin:round}
+.drawing .area{fill:#7734dc1c;stroke:#7138cf;stroke-width:3}
+.drawing .main-run{stroke:#7138cf;stroke-width:5}
+.drawing circle.main-run{fill:#e4d3ff}
+.drawing .edge-run{stroke:#02796b;stroke-width:4}
+.drawing.fencing .edge-run{stroke-width:10;stroke-dasharray:4 10}
+.drawing .parts{stroke:#b3500c;fill:#ffe3c3;stroke-width:4}
+.drawing .vertex{fill:white;stroke:#38303f;stroke-width:2}
+.drawing .prior{stroke:#84768d;stroke-width:1.8;stroke-dasharray:5 5}
+.drawing .dim{stroke:#998da2;stroke-width:1.5}
+.drawing text{font:600 18px Manrope,sans-serif;fill:#403748;text-anchor:middle}
+.drawing .scale{fill:#403748}.drawing .scale-label{text-anchor:start}
+.drawing-paper p{font-size:1em}
+.field-detail table{border-collapse:collapse;width:100%;margin:26px 0 4px;font-variant-numeric:tabular-nums}
+.field-detail td,.field-detail th{padding:10px 0 10px 8px;font-size:.92em;text-align:right;border-bottom:1px solid var(--rule)}
+.field-detail th:first-child{text-align:left;padding-left:0}
+.field-detail thead th{font-weight:550;color:#64596e}
+.field-detail tfoot{font-weight:720}.field-detail tfoot :is(td,th){border-bottom:0;font-size:1.03em}
+.field-detail .item-2 th{color:#7138cf}.field-detail .item-3 th{color:#026c60}.field-detail .item-4 th{color:#a34506}
+.field-detail .change{font-size:.93em;color:var(--violet)}
+@media(max-width:420px){.field-detail td,.field-detail th{font-size:11.5px;padding-left:5px}.field-detail tfoot td{font-size:12px}}

@@ -69,20 +69,6 @@ fn trade_project(t: Trade) -> plan.Project {
     p
 }
 
-priv fn diagram(t: Trade, measure: plan.Project) -> str {
-    let shape = ""
-    for mark in measure.marks {
-        let path = ""
-        for point in mark.points {
-            path.push("${plan.number(point.x)},${plan.number(point.y)} ")
-            shape.push("<circle cx='${plan.number(point.x)}' cy='${plan.number(point.y)}' r='6' fill='#fff' stroke='#6628da' stroke-width='4'/>")
-        }
-        if mark.kind=="line" { shape.push("<polyline points='$path' fill='none' stroke='#6628da' stroke-width='4'/>") }
-        if mark.kind=="area" { shape.push("<polygon points='$path' fill='#6628da' fill-opacity='.14' stroke='#6628da' stroke-width='3'/>") }
-    }
-    let frame = match t.slug { "fencing"=>"60 50 480 340","electrical"=>"60 85 480 270",_=>"166 120 268 200" }
-    "<svg role='img' aria-label='Measured ${t.job} geometry' viewBox='$frame' xmlns='http://www.w3.org/2000/svg'>$shape</svg>"
-}
 
 fn trade_links(mut v: web.View<()>, current: str) {
     v.html(web.Html.trusted("<nav class='trade-links' aria-label='Choose a trade'>"))
@@ -125,7 +111,7 @@ fn trade_page(mut v: web.View<()>, t: Trade) {
     <div class="split example-body">
       <div class="study">
         <img src="/${t.slug}.webp" width="768" height="512" alt="${t.alt}">
-        <details><summary>View measured geometry</summary>${diagram(t,p)}</details>
+        ${measured_detail(t)}
       </div>
       <div>
         <p class="kicker">${t.name} takeoff</p>
