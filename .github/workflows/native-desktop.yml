@@ -61,7 +61,7 @@ jobs:
           set -euo pipefail
           case "$RUNNER_OS" in
             Linux) ASSET=blood-0.0.26-linux-x86_64.tar.gz; EXPECT=48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6 ;;
-            macOS) ASSET=blood-0.0.26-macos-arm64.tar.gz; EXPECT=d057a989731a97568da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028 ;;
+            macOS) ASSET=blood-0.0.26-macos-arm64.tar.gz; EXPECT=d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028 ;;
             Windows) ASSET=blood-0.0.26-windows-x86_64.zip; EXPECT=99ce754484151e748bb0a02d67c5e2889c25ba56f1b1a805a28bc4d96d3f3cbb ;;
           esac
           mkdir -p "$RUNNER_TEMP/blood"
@@ -73,7 +73,9 @@ jobs:
           else
             tar -xzf "$RUNNER_TEMP/blood-pkg" -C "$RUNNER_TEMP/blood"
           fi
-          bindir=$(dirname "$(find "$PWD/blood" -type f \( -name blood -o -name blood.exe \) -print -quit)")
+          executable=$(find "$PWD/blood" -type f \( -name blood -o -name blood.exe \) -print | sed -n '1p')
+          test -f "$executable"
+          bindir=$(dirname "$executable")
           if [ "$RUNNER_OS" = Windows ]; then cygpath -w "$bindir" >> "$GITHUB_PATH"; else echo "$bindir" >> "$GITHUB_PATH"; fi
       - name: Install Linux desktop dependencies and wgpu-native v29
         shell: bash
