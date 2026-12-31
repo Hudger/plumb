@@ -78,10 +78,21 @@ pub fn validate(p: Project) -> str {
         if m.kind == "link" && !pages.contains(m.target) { return "Select a link destination." }
         if m.kind == "attachment" {
             let found = false
+            let area_host = false
             for host in p.marks {
-                if host.id == m.parent && host.sheet == m.sheet && host.bid == m.bid && (host.kind == "line" || host.kind == "area") { found = true }
+                if host.id == m.parent && host.sheet == m.sheet && host.bid == m.bid && (host.kind == "line" || host.kind == "area") {
+                    found = true
+                    area_host = host.kind == "area"
+                }
             }
             if !found { return "Select a host line or area for this opening." }
+            if m.deduct {
+                for c in p.conditions {
+                    if c.id == m.condition && (c.width <= 0.0 || area_host && c.height <= 0.0) {
+                        return "Define an opening width for a line, or width and height for an area, before deducting."
+                    }
+                }
+            }
         } else if m.parent != 0 { return "Only attachments may have a host." }
         if m.kind == "line" || m.kind == "dimension" {
             for j in 1..m.points.len() {

@@ -431,7 +431,7 @@ priv fn m_base_of(p: Project, m: Mark, depth: u64, mut notes: MNotes) -> MBase {
             if dim_area > 0.0 {
                 let volume = if depth_size > 0.0 { dim_area * depth_size } else { 0.0 }
                 return MBase {
-                    length: 0.0,
+                    length: width,
                     area: dim_area,
                     volume,
                     count: 1.0,
@@ -451,6 +451,10 @@ priv fn m_base_of(p: Project, m: Mark, depth: u64, mut notes: MNotes) -> MBase {
                 basis,
                 sheet_repeat,
             }
+        }
+        if m.deduct {
+            m_note(mut notes, "Set explicit opening dimensions before deducting from the host.")
+            return m_zero(4, basis, sheet_repeat)
         }
         let host_found = false
         let host_base = m_zero(1, 0, 1)
@@ -492,7 +496,7 @@ priv fn m_base_of(p: Project, m: Mark, depth: u64, mut notes: MNotes) -> MBase {
     m_zero(4, basis, sheet_repeat)
 }
 
-/// Measure one mark before waste is applied. Signed quantities follow deduct.
+/// A hosted opening reduces its host once. Its own installation is priced separately.
 pub fn measure(p: Project, m: Mark) -> Reading {
     let notes = MNotes { text: "" }
     let base = m_base_of(p, m, 0, mut notes)
@@ -509,13 +513,23 @@ pub fn measure(p: Project, m: Mark) -> Reading {
             let child_notes = MNotes { text: "" }
             let child_base = m_base_of(p, child, 1, mut child_notes)
             let child_repeat = child.repeat.to_f64() * child_base.sheet_repeat.to_f64()
-            length -= child_base.length * child_repeat
-            area -= child_base.area * child_repeat
-            volume -= child_base.volume * child_repeat
+            if kind == 1 { length -= child_base.length * child_repeat }
+            if base.area > 0.0 { area -= child_base.area * child_repeat }
+            if base.area > 0.0 && child_base.area > 0.0 {
+                volume -= child_base.area * (base.volume / base.area) * child_repeat
+            } else if base.length > 0.0 && child_base.length > 0.0 {
+                volume -= child_base.length * (base.volume / base.length) * child_repeat
+            }
         }
+        if length < 0.0 || area < 0.0 || volume < -0.000001 {
+            m_note(mut notes,"Opening deductions exceed the host. Check dimensions and repeats.")
+        }
+        length = std.f64.max(0.0,length)
+        area = std.f64.max(0.0,area)
+        volume = std.f64.max(0.0,volume)
     }
 
-    if m.deduct {
+    if m.deduct && kind != 4 {
         length = -length
         area = -area
         volume = -volume

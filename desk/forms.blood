@@ -297,8 +297,12 @@ priv fn mark_form(p: plan.Project, s: View) -> str {
     out.push("<fieldset><legend>Mark</legend><div class='fm-grid'>")
     out.push(loom_draft.input("area", "Area / location", m.area))
     out.push(loom_draft.input("repeat", "Repeat", repeat_text, "number"))
-    out.push(loom_draft.select("deduct", "Deduct", yes_no_options(yes_no(m.deduct))))
+    let deduct_label = if m.kind == "attachment" { "Deduct from host" } else { "Deduct" }
+    out.push(loom_draft.select("deduct", deduct_label, yes_no_options(yes_no(m.deduct))))
     out.push("</div></fieldset>")
+    if m.kind == "attachment" {
+        out.push("<p class='fm-hint'>Opening dimensions reduce the host. The opening itself is priced separately. Set its rates to zero for a cutout only.</p>")
+    }
     out.push(area_field("text", "Note", m.text, 3))
     out.push(footer())
     out.push("</form>")

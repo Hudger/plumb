@@ -226,7 +226,7 @@ test "count repeats signs via deduct and needs no scale" {
     assert mt_near(r.volume, -84.0)
 }
 
-test "hosted attachment deducts from host and signs its reading" {
+test "an opening reduces the host once and has an independent positive rate" {
     let host_c = mt_cond(2, "area")
     let opening_c = Condition {
         id: 3,
@@ -263,9 +263,37 @@ test "hosted attachment deducts from host and signs its reading" {
     assert mt_near(rh.area, 94.0)
     assert mt_near(rh.length, 40.0)
     assert ro.unit == "ft²"
-    assert mt_near(ro.qty, -6.0)
-    assert mt_near(ro.area, -6.0)
+    assert mt_near(ro.qty, 6.0)
+    assert mt_near(ro.area, 6.0)
     assert ro.condition == 3
+    p.next = 6
+    p.conditions[0].material = 1000
+    assert report(p,1,0,"").subtotal == 94000
+    p.conditions[1].material = 1000
+    assert report(p,1,0,"").subtotal == 100000
+    p.conditions[1].width = 0.0
+    p.conditions[1].height = 0.0
+    assert validate(p) != ""
+    assert measure(p,p.marks[0]).qty == 100.0
+    assert !measure(p,p.marks[1]).warning.is_empty()
+}
+
+test "a wall opening reduces length by its width and volume by the wall thickness" {
+    let wall = mt_cond(2,"line")
+    wall.height = 10.0
+    wall.depth = 0.5
+    let door = mt_cond(3,"attachment")
+    door.width = 3.0
+    door.height = 7.0
+    door.basis = "count"
+    let host = mt_mark(4,2,"line",[mt_p(0.0,0.0),mt_p(10.0,0.0)])
+    let child = mt_mark(5,3,"attachment",[mt_p(3.0,0.0)])
+    child.parent = 4
+    child.deduct = true
+    let p = mt_project("ft",1.0,1,[wall,door],[host,child])
+    let net = measure(p,p.marks[0])
+    assert net.length == 7.0 && net.area == 79.0 && net.volume == 39.5
+    assert measure(p,p.marks[1]).qty == 1.0
 }
 
 test "hosted attachment without dimensions follows the host" {
@@ -335,8 +363,8 @@ test "hosted attachment count still deducts its area from a host area" {
     let ro = measure(p, p.marks[1])
     assert mt_near(rh.qty, 94.0)
     assert ro.unit == "ea"
-    assert mt_near(ro.qty, -1.0)
-    assert mt_near(ro.area, -6.0)
+    assert mt_near(ro.qty, 1.0)
+    assert mt_near(ro.area, 6.0)
 }
 
 test "area explicit length basis reports perimeter in metric units" {
