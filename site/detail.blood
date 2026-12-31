@@ -1,0 +1,177 @@
+namespace site
+
+// The diagram and its estimate share the same vertices. No measurements
+// come from the illustrative photograph or the display's pixel density.
+priv fn pt(x:f64,y:f64) -> plan.Point { plan.Point {x,y} }
+
+priv fn rect(x:f64,y:f64,w:f64,h:f64) -> Vec<plan.Point> {
+    [pt(x,y),pt(x+w,y),pt(x+w,y+h),pt(x,y+h)]
+}
+
+priv fn mark(mut p:plan.Project,condition:u64,kind:str,points:Vec<plan.Point>,holes:Vec<Vec<plan.Point>>=[]) {
+    p.marks.push(plan.Mark {id:p.next,sheet:1,condition,kind:kind.clone(),points:points.clone(),holes:holes.clone()})
+    p.next+=1
+}
+
+priv fn line_item(name:str,material:u64,labor:u64,waste:f64=0.0) -> plan.Condition {
+    plan.Condition {id:3,name:name.clone(),kind:"line",color:"#02796b",material,labor,waste}
+}
+
+priv fn piece(name:str,material:u64,labor:u64) -> plan.Condition {
+    plan.Condition {id:4,name:name.clone(),kind:"count",color:"#b3500c",material,labor}
+}
+
+fn field_detail(t:Trade) -> plan.Project {
+    let p=trade_project(t)
+    p.marks.clear()
+    p.next=5
+    if t.slug=="landscaping" {
+        p.sheets[0].scale=0.05
+        p.conditions.push(line_item("Edge restraint",220,180))
+        p.conditions.push(piece("Area drain",6800,8500))
+        let patio:Vec<plan.Point>=[pt(120.0,80.0),pt(400.0,80.0),pt(400.0,140.0),pt(480.0,140.0),pt(480.0,320.0),pt(120.0,320.0)]
+        let bed=rect(200.0,180.0,80.0,40.0)
+        mark(mut p,2,"area",patio,[bed.clone()])
+        patio.push(pt(120.0,80.0))
+        bed.push(pt(200.0,180.0))
+        mark(mut p,3,"line",patio)
+        mark(mut p,3,"line",bed)
+        for x in [160.0f64,440.0] { mark(mut p,4,"count",[pt(x,280.0)]) }
+    } else if t.slug=="electrical" {
+        p.conditions.push(line_item("Lighting cable",140,210,10.0))
+        p.conditions.push(piece("Transformer",18500,9500))
+        for y in [160.0f64,280.0] {
+            for x in [140.0f64,300.0,460.0] { mark(mut p,2,"count",[pt(x,y)]) }
+        }
+        mark(mut p,3,"line",[pt(80.0,80.0),pt(140.0,80.0),pt(140.0,160.0),pt(300.0,160.0),pt(460.0,160.0),pt(460.0,280.0),pt(300.0,280.0),pt(140.0,280.0)])
+        mark(mut p,4,"count",[pt(80.0,80.0)])
+    } else if t.slug=="fencing" {
+        p.conditions.push(line_item("Top cap",320,125,5.0))
+        p.conditions.push(piece("Walk gate",29500,16500))
+        let left:Vec<plan.Point>=[pt(120.0,340.0),pt(120.0,240.0),pt(140.0,240.0),pt(140.0,180.0),pt(120.0,180.0),pt(120.0,100.0),pt(480.0,100.0),pt(480.0,200.0)]
+        let right:Vec<plan.Point>=[pt(480.0,240.0),pt(480.0,340.0)]
+        mark(mut p,2,"line",left)
+        mark(mut p,2,"line",right)
+        mark(mut p,3,"line",left)
+        mark(mut p,3,"line",right)
+        mark(mut p,4,"count",[pt(480.0,220.0)])
+    } else {
+        p.conditions[0].name="White oak"
+        p.conditions.push(line_item("Baseboard",310,240,5.0))
+        p.conditions.push(piece("Door transition",3900,2500))
+        mark(mut p,2,"area",rect(320.0,104.0,112.0,116.0))
+        mark(mut p,2,"area",[pt(100.0,120.0),pt(320.0,120.0),pt(320.0,220.0),pt(260.0,220.0),pt(260.0,280.0),pt(100.0,280.0)],[rect(150.0,165.0,80.0,30.0)])
+        mark(mut p,3,"line",[pt(100.0,280.0),pt(100.0,120.0),pt(320.0,120.0)])
+        mark(mut p,3,"line",[pt(320.0,104.0),pt(432.0,104.0),pt(432.0,220.0)])
+        for x in [170.0f64,372.0] { mark(mut p,4,"count",[pt(x,if x<300.0 {280.0} else {220.0})]) }
+    }
+    p
+}
+
+priv fn path_data(points:Vec<plan.Point>) -> str {
+    let d="M"
+    for point in points { d.push("${plan.number(point.x)} ${plan.number(point.y)} ") }
+    d
+}
+
+priv fn dimensions(slug:str) -> str {
+    match slug {
+        "landscaping" => """
+          <path class="dim" d="M120 72V38M480 132V38M120 48H480M110 80H68M110 320H68M80 80V320"/>
+          <path class="prior" d="M400 80H480V140"/>
+          <text x="300" y="40">18 ft</text><text transform="translate(70 200) rotate(-90)">12 ft</text>
+          <text x="440" y="121">4 × 3</text><text x="240" y="206">4 × 2</text>
+          <text x="342" y="256">PAVERS</text><text x="300" y="354">2 DRAINS</text>
+        """,
+        "electrical" => """
+          <path class="dim" d="M140 130V76M300 130V76M460 130V76M140 94H460M480 160H528M480 280H528M516 160V280"/>
+          <path class="prior" d="M74 194H488M74 246H488"/>
+          <text x="80" y="56">XFMR</text><text x="220" y="86">16 ft</text><text x="380" y="86">16 ft</text>
+          <text transform="translate(540 220) rotate(-90)">12 ft</text><text x="300" y="226">GARDEN WALK</text>
+          <text x="300" y="334">2 ROWS × 3 LIGHTS</text>
+        """,
+        "fencing" => """
+          <path class="dim" d="M120 86V38M480 86V38M120 50H480M110 100H62M110 340H62M72 100V340M490 200H536M490 240H536M520 200V240"/>
+          <path class="prior" d="M120 180V240M480 200H440A40 40 0 0 0 480 240"/>
+          <text x="300" y="42">36 ft</text><text transform="translate(58 220) rotate(-90)">24 ft</text>
+          <text x="215" y="215">2 ft setback</text><text x="548" y="226">4 ft</text>
+          <text x="379" y="242">GATE</text><text x="300" y="344">OPEN FRONT</text>
+        """,
+        _ => """
+          <path class="dim" d="M100 106V62M320 90V62M432 90V62M100 74H432M90 120H50M90 280H50M60 120V280M444 104H500M444 220H500M486 104V220"/>
+          <path class="prior" d="M260 280H320V220"/>
+          <text x="210" y="64">22 ft</text><text x="376" y="64">11.2 ft</text>
+          <text transform="translate(48 200) rotate(-90)">16 ft</text><text transform="translate(510 162) rotate(-90)">11.6 ft</text>
+          <text x="376" y="172">DINING</text><text x="190" y="186">8 × 3</text><text x="290" y="255">6 × 6</text>
+          <text x="180" y="241">KITCHEN</text><text x="276" y="338">2 TRANSITIONS</text>
+        """
+    }
+}
+
+priv fn field_drawing(t:Trade,p:plan.Project) -> str {
+    let shapes=""
+    let nodes=""
+    for m in p.marks {
+        let role=if m.condition==2 { "main-run" } else if m.condition==3 { "edge-run" } else { "parts" }
+        if m.kind=="count" {
+            let point=m.points[0]
+            nodes.push("<circle class='$role' cx='${plan.number(point.x)}' cy='${plan.number(point.y)}' r='9'/>")
+        } else {
+            let d=path_data(m.points)
+            if m.kind=="area" {
+                d.push("Z")
+                for hole in m.holes { d.push(path_data(hole)); d.push("Z") }
+            }
+            shapes.push("<path class='$role ${m.kind}' d='$d' fill-rule='evenodd'/>")
+            for point in m.points { nodes.push("<circle class='vertex' cx='${plan.number(point.x)}' cy='${plan.number(point.y)}' r='3.5'/>") }
+        }
+    }
+    let step:u64=if t.slug=="landscaping" {100} else {50}
+    """
+    <svg class="drawing ${t.slug}" viewBox="0 0 600 420" role="img" aria-label="Dimensioned ${t.name} plan with measured runs and counts">
+      $shapes$nodes${dimensions(t.slug)}
+      <path class="scale" d="M60 391v-8h$step v8z"/><text class="scale-label" x="${70+step}" y="393">5 ft</text>
+      <text class="sheet-id" x="538" y="393">REV 02</text>
+    </svg>
+    """
+}
+
+fn measured_detail(t:Trade) -> str {
+    let p=field_detail(t)
+    let r=plan.report(p,1,0,"")
+    let base=plan.report(trade_project(t),1,0,"")
+    let note=match t.slug {
+        "landscaping"=>"Remove a 4 × 3 ft corner and a 4 × 2 ft planter from the patio. That leaves 196 ft² to pave. The outer edge still measures 60 ft. Add 12 ft around the planter and two drains.",
+        "electrical"=>"From the transformer, route 14 ft to the first light, 32 ft along the top row, 12 ft across the walk and 32 ft back. Allow 10% extra cable for connections. This is a quantity example, not a wiring design.",
+        "fencing"=>"The 2 ft setback adds two short returns, increasing the route to 88 ft. Leave a 4 ft gap for a separately priced gate. The cap follows the same 84 ft as the fence, with 5% extra for cuts.",
+        _=>"Keep the dining room and add the kitchen. From 22 × 16 ft, subtract a 6 × 6 ft corner and the 8 × 3 ft island. That adds 292 ft² of oak. Measure trim on the four highlighted walls and count two transitions."
+    }
+    let rows=""
+    for i in 0..r.lines.len() {
+        let line=r.lines[i]
+        for c in p.conditions {
+            if c.id!=line.condition { continue }
+            rows.push("""
+            <tr class="item-${c.id}"><th scope="row">${c.name}</th><td>${plan.number(line.qty)} ${line.unit}</td><td>${plan.number(line.order)} ${line.unit}</td><td>${plan.money(line.total)}</td></tr>
+            """)
+        }
+    }
+    let delta=r.total-base.total
+    let change=if delta>=0 { "+${plan.money(delta)}" } else { plan.money(delta) }
+    """
+    <details class="field-detail" id="measured">
+      <summary>View measured geometry</summary>
+      <section class="drawing-paper">
+        <div class="sheet-heading"><strong>Revised scope</strong><span>${t.name} · 02</span></div>
+        ${field_drawing(t,p)}
+        <p>$note</p>
+        <table><caption>Revised takeoff</caption>
+          <thead><tr><th scope="col">Item</th><th scope="col">Measure</th><th scope="col">Order</th><th scope="col">Cost</th></tr></thead>
+          <tbody>$rows</tbody>
+          <tfoot><tr><th colspan="3" scope="row">Revised direct cost</th><td>${plan.money(r.total)}</td></tr></tfoot>
+        </table>
+        <p class="change">$change compared with the original scope.</p>
+      </section>
+    </details>
+    """
+}
