@@ -28,6 +28,7 @@ import {
   resolveTargets,
   runtimePackages,
   verifyBun,
+  verifyLaunchFiles,
 } from '../scripts/package.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -60,7 +61,8 @@ function makeFixture({ native = true } = {}) {
       'printf "args=%s\\n" "$*"',
       '',
     ].join('\n');
-    writeFile(root, nativeRelative, probe, process.platform === 'win32' ? undefined : 0o755);
+    if (process.platform === 'win32') copyFileSync(process.execPath, path.join(root, nativeRelative));
+    else writeFile(root, nativeRelative, probe, 0o755);
   }
   const wgpuLib = writeFile(root, 'wgpu/libwgpu_native.so', 'libwgpu_native.so fixture\n');
   const wgpuLicense = writeFile(root, 'wgpu/LICENSE', 'fixture wgpu license\n');
@@ -242,6 +244,25 @@ test('Linux packaging requires libwgpu_native.so when none can be resolved', asy
   expect(existsSync(path.join(root, 'dist'))).toBe(false);
 });
 
+test('Windows launch checks use both image headers and the launcher, not POSIX mode bits', async () => {
+  const root = mkdtempSync(SCRATCH_PREFIX);
+  const layout = bundleLayout('win32', 'Plumb');
+  const image = Buffer.alloc(128);
+  image.write('MZ');
+  image.writeUInt32LE(80, 60);
+  image.write('PE', 80);
+  writeFile(root, layout.native, image, 0o644);
+  writeFile(root, layout.bun, image, 0o644);
+  writeFile(root, layout.launcher, launcherContents('win32','Plumb', layout), 0o644);
+  await verifyLaunchFiles(root, root, layout);
+  writeFile(root, layout.launcher, 'broken');
+  await expect(verifyLaunchFiles(root, root, layout)).rejects.toThrow('Invalid Windows launcher');
+  writeFile(root, layout.bun, image.subarray(0, 65));
+  await expect(verifyLaunchFiles(root, root, layout)).rejects.toThrow('Missing PE header');
+  writeFile(root, layout.native, 'not an executable');
+  await expect(verifyLaunchFiles(root, root, layout)).rejects.toThrow('Invalid Windows image');
+});
+
 test('packages a self-contained host bundle with frozen install, launcher and no overwrite', async () => {
   const { root, wgpuLib, wgpuLicense } = makeFixture();
   const logs = logCollector();
@@ -274,9 +295,10 @@ test('packages a self-contained host bundle with frozen install, launcher and no
   }
   const launcherPath = path.join(outputDir, layout.launcher);
   expect(existsSync(launcherPath)).toBe(true);
-  expect(statSync(launcherPath).mode & 0o111).toBeGreaterThan(0);
+  expect(readFileSync(launcherPath, 'utf8')).toBe(launcherContents(target.platform, 'Plumb', layout));
   if (layout.infoPlist) expect(existsSync(path.join(outputDir, layout.infoPlist))).toBe(true);
   if (process.platform !== 'win32') {
+    expect(statSync(launcherPath).mode & 0o111).toBeGreaterThan(0);
     expect(statSync(path.join(appRoot, layout.native)).mode & 0o111).toBeGreaterThan(0);
     expect(statSync(path.join(appRoot, layout.bun)).mode & 0o111).toBeGreaterThan(0);
     expect(statSync(path.join(appRoot, layout.bun)).size).toBe(statSync(process.execPath).size);
@@ -318,7 +340,7 @@ test('packages a self-contained host bundle with frozen install, launcher and no
       const index = line.indexOf('=');
       if (index > 0) fields[line.slice(0, index)] = line.slice(index + 1);
     }
-    expect(fields.cwd).toBe(outputDir);
+    expect(fields.cwd).toBe(appRoot);
     expect(fields.bun).toBe(path.join(appRoot, layout.bun));
     expect(path.isAbsolute(fields.bun)).toBe(true);
     if (process.platform === 'linux') expect(fields.ld.startsWith(path.join(appRoot, 'lib'))).toBe(true);

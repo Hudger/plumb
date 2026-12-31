@@ -18,7 +18,8 @@ A standalone checkout must build using only public dependencies.
   or a display to verify the real window.
 - Run `gh workflow run native-desktop.yml --ref <branch>` for native Windows
   and macOS journeys. The manual run shares a pinned Blood WebAssembly build,
-  not a user profile. Check the per-platform screenshots and journey logs.
+  not a user profile. Check the per-platform screenshots, journey logs and
+  `packaged.txt` for the extracted portable archive smoke test.
 - For bundles run `bun run build --release` and follow
   [packaging](docs/packaging.md). Never commit build outputs or local data.
 - `bun site/build.mjs` renders the Blood Web showcase into `target/site/`.
