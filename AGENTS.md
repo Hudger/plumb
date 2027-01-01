@@ -51,7 +51,11 @@ A standalone checkout must build using only public dependencies.
   and request limit before sending. Require review of every selected drawing
   before one revision-checked save. Offline room tracing stays local.
 - `desk/` owns the overlay, model context, proposal validation, `render` and
-  `agent` WebAssembly exports and MCP policy. `platform/` contains decoding,
+  `agent` WebAssembly exports and MCP policy. `desk/survey_flow.blood` owns
+  full takeoff consent, sheet selection, model requests, checks, retries and
+  review receipts. `desktop/survey.mjs` relays effects to the dialog, raster
+  and transport bindings. Never send the local state to a provider or let a
+  model choose the next effect. `platform/` contains decoding,
   projection and engine bindings. Never load remote UI code.
 - `desktop/` owns the private Bun helper, SQLite transactions, grants, stdio and
   optional assistant process. Use `tests/` with disposable profiles. Preserve
