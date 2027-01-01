@@ -1,0 +1,455 @@
+namespace plan
+
+priv fn lt_p(x: f64, y: f64) -> Point {
+    Point { x, y }
+}
+
+priv fn lt_close(a: f64, b: f64) -> bool {
+    std.f64.abs(a - b) <= 0.00001
+}
+
+priv fn lt_find(p: Project, id: u64) -> u64 {
+    let i: u64 = 0
+    while i < p.marks.len() {
+        if p.marks[i].id == id {
+            return i
+        }
+        i += 1
+    }
+    99999
+}
+
+priv fn lt_base() -> Project {
+    let sheets: Vec<Sheet> = [
+        Sheet { id: 1, name: "A1", asset: "a1.pdf", width: 200.0, height: 200.0, scale: 0.5 },
+        Sheet { id: 2, name: "A2", asset: "a2.pdf", width: 300.0, height: 300.0, scale: 0.25 },
+        Sheet { id: 3, name: "A3", asset: "a3.pdf", width: 200.0, height: 200.0, scale: 0.0 },
+    ]
+    let conditions: Vec<Condition> = [
+        Condition { id: 10, name: "Floor", kind: "area", color: "#112233" },
+        Condition { id: 11, name: "Wall", kind: "line", color: "#445566" },
+        Condition { id: 12, name: "Door", kind: "count", color: "#778899" },
+        Condition { id: 13, name: "Window", kind: "attachment", color: "#aabbcc" },
+        Condition { id: 14, name: "Locked floor", kind: "area", color: "#ddeeff", locked: true },
+    ]
+    let marks: Vec<Mark> = [
+        Mark {
+            id: 20,
+            sheet: 1,
+            condition: 10,
+            kind: "area",
+            points: [lt_p(10.0, 10.0), lt_p(40.0, 10.0), lt_p(40.0, 30.0), lt_p(10.0, 30.0)],
+            holes: [[lt_p(15.0, 15.0), lt_p(25.0, 15.0), lt_p(25.0, 25.0), lt_p(15.0, 25.0)]],
+        },
+        Mark {
+            id: 21,
+            sheet: 1,
+            condition: 11,
+            kind: "line",
+            points: [lt_p(50.0, 20.0), lt_p(70.0, 20.0), lt_p(70.0, 40.0)],
+        },
+        Mark {
+            id: 22,
+            sheet: 1,
+            condition: 12,
+            kind: "count",
+            points: [lt_p(60.0, 10.0)],
+        },
+        Mark {
+            id: 23,
+            sheet: 1,
+            condition: 13,
+            kind: "attachment",
+            parent: 20,
+            points: [lt_p(12.0, 12.0)],
+        },
+        Mark {
+            id: 25,
+            sheet: 2,
+            condition: 12,
+            kind: "count",
+            points: [lt_p(10.0, 10.0)],
+        },
+    ]
+    Project { next: 100, sheets: sheets, conditions: conditions, marks: marks }
+}
+
+priv fn lt_link(ids: Vec<u64>, sheet: u64, x: f64, y: f64) -> Action {
+    Action {
+        op: "link-assembly",
+        sheet: sheet,
+        ids: ids.clone(),
+        points: [Point { x: x, y: y }],
+    }
+}
+
+priv fn lt_move(id: u64, dx: f64, dy: f64) -> Action {
+    Action {
+        op: "move",
+        id: id,
+        ids: [id],
+        points: [Point { x: dx, y: dy }],
+    }
+}
+
+priv fn lt_linked() -> Project {
+    let p = lt_base()
+    assert apply(mut p, lt_link([20, 22], 2, 50.0, 40.0)) == ""
+    p
+}
+
+test "linked assembly persists placement geometry and counts physical instances once" {
+    let p = lt_linked()
+    assert validate(p) == ""
+    assert p.version == 2
+    assert p.marks.len() == 8
+    assert p.next == 103
+    assert p.placements.len() == 1
+    let pl = p.placements[0]
+    assert pl.id == 100
+    assert pl.roots.len() == 2 && pl.roots[0] == 20 && pl.roots[1] == 22
+    assert pl.sourceSheet == 1 && pl.destSheet == 2
+    assert lt_close(pl.originX, 10.0) && lt_close(pl.originY, 10.0)
+    assert lt_close(pl.anchorX, 50.0) && lt_close(pl.anchorY, 40.0)
+    assert p.marks[lt_find(p, 20)].link == 0 && p.marks[lt_find(p, 20)].source == 0
+    let area_i = lt_find(p, 100)
+    assert area_i != 99999
+    assert p.marks[area_i].link == 100 && p.marks[area_i].source == 20
+    assert p.marks[area_i].sheet == 2
+    assert lt_close(p.marks[area_i].points[0].x, 50.0)
+    assert lt_close(p.marks[area_i].points[0].y, 40.0)
+    assert lt_close(p.marks[area_i].points[2].x, 110.0)
+    assert lt_close(p.marks[area_i].points[2].y, 80.0)
+    assert p.marks[area_i].holes.len() == 1
+    assert lt_close(p.marks[area_i].holes[0][0].x, 60.0)
+    assert lt_close(p.marks[area_i].holes[0][0].y, 50.0)
+    let count_i = lt_find(p, 101)
+    assert p.marks[count_i].link == 100 && p.marks[count_i].source == 22
+    assert lt_close(p.marks[count_i].points[0].x, 150.0)
+    assert lt_close(p.marks[count_i].points[0].y, 40.0)
+    let kid_i = lt_find(p, 102)
+    assert p.marks[kid_i].kind == "attachment"
+    assert p.marks[kid_i].parent == 100
+    assert p.marks[kid_i].link == 100 && p.marks[kid_i].source == 23
+    assert lt_close(p.marks[kid_i].points[0].x, 54.0)
+    assert lt_close(p.marks[kid_i].points[0].y, 44.0)
+
+    let base = lt_base()
+    let before_area = measure(base, base.marks[lt_find(base, 20)])
+    let dest = report(p, 2, 0, "")
+    let area_line = dest.lines[0]
+    assert lt_close(area_line.qty, before_area.qty)
+    let count_line = dest.lines[2]
+    assert lt_close(count_line.qty, 2.0)
+    assert dest.readings.len() == 4
+    let all = report(p, 0, 0, "")
+    assert lt_close(all.lines[0].qty, before_area.qty * 2.0)
+    assert lt_close(all.lines[2].qty, 3.0)
+
+    let raw = std.json.encode(p)
+    let back = std.json.decode<Project>(raw) catch { std.json.Bad => Project {} }
+    assert validate(back) == ""
+    assert back.version == 2
+    assert back.placements.len() == 1 && back.placements[0].id == 100
+    assert back.marks[lt_find(back, 100)].link == 100
+    assert back.marks[lt_find(back, 100)].source == 20
+    assert lt_close(back.marks[lt_find(back, 100)].points[2].x, 110.0)
+
+    let old = lt_base()
+    assert validate(old) == ""
+    let old_back = std.json.decode<Project>(std.json.encode(old)) catch { std.json.Bad => Project {} }
+    assert old_back.version == 1 && old_back.placements.is_empty() && validate(old_back) == ""
+}
+
+test "linked assembly propagates source geometry field edits and recalibration" {
+    let p = lt_linked()
+    assert apply(mut p, lt_move(20, 10.0, 5.0)) == ""
+    assert validate(p) == ""
+    let area_i = lt_find(p, 100)
+    assert lt_close(p.marks[area_i].points[0].x, 70.0)
+    assert lt_close(p.marks[area_i].points[0].y, 50.0)
+    let kid_i = lt_find(p, 102)
+    assert lt_close(p.marks[kid_i].points[0].x, 74.0)
+    assert lt_close(p.marks[kid_i].points[0].y, 54.0)
+    assert lt_find(p, 100) != 99999
+
+    let assign = Action { op: "assign", id: 20, ids: [20] }
+    assign.fields.insert("text", "Typed")
+    assign.fields.insert("area", "Lobby")
+    assert apply(mut p, assign) == ""
+    assert p.marks[lt_find(p, 20)].area == "Lobby"
+    assert p.marks[lt_find(p, 100)].area == "Lobby"
+    assert p.marks[lt_find(p, 100)].text == "Typed"
+    assert validate(p) == ""
+
+    let hole = Action {
+        op: "backout",
+        id: 20,
+        ids: [20],
+        points: [lt_p(40.0, 20.0), lt_p(46.0, 20.0), lt_p(46.0, 26.0), lt_p(40.0, 26.0)],
+    }
+    assert apply(mut p, hole) == ""
+    assert p.marks[lt_find(p, 20)].holes.len() == 2
+    assert p.marks[lt_find(p, 100)].holes.len() == 2
+    assert lt_close(p.marks[lt_find(p, 100)].holes[1][0].x, 110.0)
+    assert lt_close(p.marks[lt_find(p, 100)].holes[1][0].y, 60.0)
+    assert validate(p) == ""
+
+    let calibrate = Action { op: "scale", sheet: 1 }
+    calibrate.fields.insert("scale", "1.0")
+    assert apply(mut p, calibrate) == ""
+    assert validate(p) == ""
+    assert lt_close(p.marks[lt_find(p, 100)].points[0].x, 90.0)
+    assert lt_close(p.marks[lt_find(p, 100)].points[0].y, 60.0)
+    assert lt_find(p, 100) != 99999
+    assert lt_find(p, 101) != 99999
+    assert lt_find(p, 102) != 99999
+}
+
+test "linked assembly replacement remaps source and destination without changing quantities" {
+    let p = lt_linked()
+    let before_dest = report(p, 2, 0, "")
+    let before_area = p.marks[lt_find(p, 100)].points.clone()
+    let before_hole = p.marks[lt_find(p, 100)].holes[0].clone()
+    let replace_source = Action { op: "replace-sheet", sheet: 1 }
+    replace_source.fields.insert("asset", "a1-v2")
+    replace_source.fields.insert("width", "400")
+    replace_source.fields.insert("height", "400")
+    replace_source.fields.insert("ppi", "100")
+    assert apply(mut p, replace_source) == ""
+    assert validate(p) == ""
+    assert lt_close(p.marks[lt_find(p, 20)].points[0].x, 20.0)
+    let after_points = p.marks[lt_find(p, 100)].points
+    for i in 0..after_points.len() {
+        assert lt_close(after_points[i].x, before_area[i].x)
+        assert lt_close(after_points[i].y, before_area[i].y)
+    }
+    assert lt_close(p.marks[lt_find(p, 100)].holes[0][0].x, before_hole[0].x)
+    assert lt_close(p.marks[lt_find(p, 100)].holes[0][0].y, before_hole[0].y)
+    let after_dest = report(p, 2, 0, "")
+    for i in 0..before_dest.lines.len() {
+        assert lt_close(after_dest.lines[i].qty, before_dest.lines[i].qty)
+    }
+
+    let replace_dest = Action { op: "replace-sheet", sheet: 2 }
+    replace_dest.fields.insert("asset", "a2-v2")
+    replace_dest.fields.insert("width", "600")
+    replace_dest.fields.insert("height", "600")
+    replace_dest.fields.insert("ppi", "100")
+    assert apply(mut p, replace_dest) == ""
+    assert validate(p) == ""
+    let mapped = p.marks[lt_find(p, 100)].points
+    assert lt_close(mapped[0].x, 100.0)
+    assert lt_close(mapped[0].y, 80.0)
+    assert lt_close(mapped[2].x, 220.0)
+    assert lt_close(mapped[2].y, 160.0)
+    assert lt_close(p.placements[0].anchorX, 100.0)
+    assert lt_close(p.placements[0].anchorY, 80.0)
+    let after_dest2 = report(p, 2, 0, "")
+    for i in 0..before_dest.lines.len() {
+        assert lt_close(after_dest2.lines[i].qty, before_dest.lines[i].qty)
+    }
+}
+
+test "linked assembly guards derived edits recursion topology locks and off sheet" {
+    let p = lt_linked()
+    let original = std.json.encode(p)
+    let edit_derived = lt_move(100, 1.0, 1.0)
+    let e1 = apply(mut p, edit_derived)
+    assert e1.contains("Linked") && e1.contains("detach")
+    assert std.json.encode(p) == original
+    let del_derived = Action { op: "delete", id: 100, ids: [100] }
+    assert apply(mut p, del_derived) != ""
+    assert std.json.encode(p) == original
+    let edit_child = Action { op: "assign", id: 102, ids: [102] }
+    edit_child.fields.insert("repeat", "2")
+    assert apply(mut p, edit_child) != ""
+    assert std.json.encode(p) == original
+
+    let del_source = Action { op: "delete", id: 20, ids: [20] }
+    let e2 = apply(mut p, del_source)
+    assert e2.contains("Linked") && e2.contains("topology")
+    assert std.json.encode(p) == original
+    let split_source = Action { op: "split", id: 20, ids: [20], points: [lt_p(25.0, 5.0), lt_p(25.0, 35.0)] }
+    assert apply(mut p, split_source).contains("Linked")
+    assert std.json.encode(p) == original
+
+    let attach_source = Action {
+        op: "draw",
+        sheet: 1,
+        condition: 13,
+        parent: 20,
+        fields: Map.new(),
+        points: [lt_p(20.0, 20.0)],
+    }
+    attach_source.fields.insert("kind", "attachment")
+    let e3 = apply(mut p, attach_source)
+    assert e3.contains("Linked") && e3.contains("topology")
+    assert std.json.encode(p) == original
+    let attach_derived = Action {
+        op: "draw",
+        sheet: 2,
+        condition: 13,
+        parent: 100,
+        points: [lt_p(55.0, 45.0)],
+    }
+    assert apply(mut p, attach_derived).contains("Linked")
+    assert std.json.encode(p) == original
+
+    let recursive = lt_link([100], 1, 10.0, 10.0)
+    let e4 = apply(mut p, recursive)
+    assert e4.contains("Recursive")
+    assert std.json.encode(p) == original
+
+    let locked = lt_linked()
+    locked.locked = true
+    let locked_original = std.json.encode(locked)
+    assert apply(mut locked, lt_move(20, 1.0, 1.0)).contains("locked")
+    assert apply(mut locked, Action { op: "detach-assembly", id: 100 }).contains("locked")
+    assert apply(mut locked, lt_link([20], 2, 10.0, 10.0)).contains("locked")
+    assert std.json.encode(locked) == locked_original
+
+    let frozen=lt_linked()
+    frozen.conditions[0].locked=true
+    let snapshot=std.json.encode(frozen)
+    let scale=Action {op:"scale",sheet:2}
+    scale.fields.insert("scale","0.2")
+    assert apply(mut frozen,scale).contains("Unlock")
+    assert std.json.encode(frozen)==snapshot
+
+    let edge = lt_base()
+    assert apply(mut edge, lt_link([20], 2, 240.0, 260.0)) == ""
+    let edge_original = std.json.encode(edge)
+    let over = lt_move(20, 1.0, 1.0)
+    let e5 = apply(mut edge, over)
+    assert e5.contains("fit")
+    assert std.json.encode(edge) == edge_original
+}
+
+test "linked assembly keeps destination scope when the source changes or a bid area moves" {
+    let p=sample()
+    let a=lt_link([9,16],2,50.0,60.0)
+    a.fields.insert("area","North / Level 2 / Kitchen")
+    assert apply(mut p,a)==""
+    let original=report(p,1,0,"Kitchen")
+    let target=report(p,2,0,"North")
+    assert original.total>0 && target.total==original.total && target.readings.len()==2
+    let update=Action {op:"assign",ids:[9,16]}
+    update.fields.insert("area","South / Level 1 / Kitchen")
+    update.fields.insert("repeat","3")
+    assert apply(mut p,update)==""
+    let change=Action {op:"move-location"}
+    change.fields.insert("from","North")
+    change.fields.insert("path","Annex")
+    assert apply(mut p,change)==""
+    assert apply(mut p,lt_move(9,1.0,1.0))==""
+    assert p.placements[0].area=="Annex / Level 2 / Kitchen"
+    assert report(p,2,0,"North").total==0
+    let price=report(p,2,0,"Annex").total
+    assert price>target.total && price==report(p,1,0,"South").total
+}
+
+test "linked assembly validation rejects drift and tampering" {
+    let p = lt_linked()
+    let d = lt_find(p, 100)
+    p.marks[d].points[0].x += 1.0
+    assert validate(p).contains("drifted")
+
+    let q = lt_linked()
+    let qi = lt_find(q, 100)
+    q.marks[qi].text = "tampered"
+    assert validate(q).contains("differs")
+
+    let r = lt_linked()
+    r.placements[0].anchorX += 1.0
+    assert validate(r).contains("drifted")
+
+    let s = lt_linked()
+    s.placements[0].roots = [22]
+    assert validate(s) != ""
+
+    let t = lt_linked()
+    let ti = lt_find(t, 102)
+    t.marks[ti].link = 0
+    t.marks[ti].source = 0
+    assert validate(t) != ""
+
+    let u = lt_linked()
+    let ui = lt_find(u, 100)
+    u.marks[ui].link = ui
+    u.marks[ui].source = 101
+    assert validate(u).contains("Recursive") || validate(u) != ""
+
+    let v = lt_linked()
+    v.placements.clear()
+    assert validate(v) != ""
+
+    let w = lt_linked()
+    w.version = 1
+    assert validate(w).contains("Unsupported")
+}
+
+test "linked assembly detach converts one placement and leaves another linked" {
+    let p = lt_linked()
+    assert apply(mut p, lt_link([20], 2, 150.0, 100.0)) == ""
+    assert validate(p) == ""
+    assert p.placements.len() == 2
+    assert p.marks.len() == 10
+    let first_geo = p.marks[lt_find(p, 100)].points.clone()
+    let second_geo = p.marks[lt_find(p, 103)].points.clone()
+    assert p.marks[lt_find(p, 103)].link == 103 && p.marks[lt_find(p, 103)].source == 20
+
+    let detach = Action { op: "detach-assembly", id: 101 }
+    assert apply(mut p, detach) == ""
+    assert validate(p) == ""
+    assert p.placements.len() == 1 && p.placements[0].id == 103
+    let detached_ids: Vec<u64> = [100, 101, 102]
+    for id in detached_ids {
+        let idx = lt_find(p, id)
+        assert idx != 99999
+        assert p.marks[idx].link == 0 && p.marks[idx].source == 0
+    }
+    let after_geo = p.marks[lt_find(p, 100)].points
+    for i in 0..first_geo.len() {
+        assert lt_close(after_geo[i].x, first_geo[i].x)
+        assert lt_close(after_geo[i].y, first_geo[i].y)
+    }
+    assert lt_close(p.marks[lt_find(p, 103)].points[0].x, second_geo[0].x)
+
+    assert apply(mut p, lt_move(20, 1.0, 1.0)) == ""
+    assert validate(p) == ""
+    assert lt_close(p.marks[lt_find(p, 100)].points[0].x, first_geo[0].x)
+    assert lt_close(p.marks[lt_find(p, 103)].points[0].x, second_geo[0].x + 2.0)
+    assert apply(mut p, Action { op: "detach-assembly", id: 20 }).contains("not part")
+    assert validate(p) == ""
+}
+
+test "linked assembly exchange keeps geometry and detaches broken links" {
+    let p = lt_linked()
+    let dest_before = report(p, 2, 0, "")
+    let geo = p.marks[lt_find(p, 100)].points.clone()
+    let dest_only = exchange_sheets(p, [2])
+    assert validate(dest_only) == ""
+    assert dest_only.placements.is_empty()
+    assert lt_find(dest_only, 100) != 99999
+    assert dest_only.marks[lt_find(dest_only, 100)].link == 0
+    assert dest_only.marks[lt_find(dest_only, 100)].source == 0
+    assert lt_close(dest_only.marks[lt_find(dest_only, 100)].points[0].x, geo[0].x)
+    assert lt_close(dest_only.marks[lt_find(dest_only, 100)].holes[0][0].x, 60.0)
+    let dest_after = report(dest_only, 2, 0, "")
+    assert dest_after.readings.len() == dest_before.readings.len()
+    assert lt_close(dest_after.lines[0].qty, dest_before.lines[0].qty)
+
+    let source_only = exchange_sheets(p, [1])
+    assert validate(source_only) == ""
+    assert source_only.placements.is_empty()
+    assert lt_find(source_only, 100) == 99999
+    assert source_only.marks[lt_find(source_only, 20)].link == 0
+
+    let both = exchange_sheets(p, [1, 2])
+    assert validate(both) == ""
+    assert both.placements.len() == 1
+    assert both.marks[lt_find(both, 100)].link == 100
+    assert both.marks[lt_find(both, 102)].parent == 100
+    assert validate(p) == ""
+}

@@ -202,7 +202,14 @@ priv fn change(mut p: Project, a: Action) -> str {
         return ""
     }
     if p.locked { return "This project is locked." }
+    let guard = linked_action_guard(p, a)
+    if !guard.is_empty() { return guard }
+    if a.fields.contains("area") {
+        let error=location_error(a.fields.get("area") ?? "")
+        if !error.is_empty() {return error}
+    }
     match a.op {
+        "location" | "move-location" => location_action(mut p,a),
         "project" => project_settings(mut p,a),
         "lock" => {
             p.locked = true
@@ -233,6 +240,8 @@ priv fn change(mut p: Project, a: Action) -> str {
             ""
         },
         "place-assembly" => place_assembly(mut p,a),
+        "link-assembly" => link_assembly(mut p,a),
+        "detach-assembly" => detach_assembly(mut p,a),
         "transform" => transform_marks(mut p,a),
         "join-paths" => join_paths(mut p,a),
         "replace-sheet" | "share-scale" => prepare_sheet(mut p,a),
@@ -242,7 +251,7 @@ priv fn change(mut p: Project, a: Action) -> str {
                 if c.id != a.condition { continue }
                 if c.kind != "count" || c.locked || c.hidden { return "Choose an unlocked, visible count condition." }
                 for pt in a.points {
-                    p.marks.push(Mark { id:p.next, sheet:a.sheet, condition:c.id, bid:a.bid, kind:"count", points:[pt] })
+                    p.marks.push(Mark { id:p.next, sheet:a.sheet, condition:c.id, bid:a.bid, kind:"count", points:[pt],area:field(a,"area") })
                     p.next += 1
                 }
                 return ""
@@ -259,6 +268,8 @@ pub fn apply(mut p: Project, a: Action) -> str {
     let draft = p.clone()
     let problem = change(mut draft,a)
     if !problem.is_empty() { return problem }
+    let propagated = linked_after_change(mut draft, p)
+    if !propagated.is_empty() { return propagated }
     let invalid = validate(draft)
     if invalid.is_empty() { p = move draft }
     invalid

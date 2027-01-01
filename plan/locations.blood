@@ -1,0 +1,88 @@
+namespace plan
+
+/// Locations are written as named paths. A slash inside a room label such
+/// as "Bath/WC" stays literal; only a spaced separator starts another tier.
+pub fn in_location(path: str, parent: str) -> bool {
+    path==parent || !parent.is_empty() && path.starts_with("$parent / ")
+}
+
+pub fn location_error(path: str) -> str {
+    if path.is_empty() {return ""}
+    if path.len()>240 || path.contains("\n") || path.contains("\r") || path.contains("\t") {
+        return "Use a single location path of up to 240 bytes."
+    }
+    let parts=path.split(" / ")
+    if parts.len()>3 {return "Use up to three levels: building / floor / room."}
+    for part in parts {
+        if part.trim().is_empty() || part.trim()!=part || part=="/" || part.starts_with("/ ") || part.ends_with(" /") {
+            return "Name each level, separated by space / space."
+        }
+    }
+    ""
+}
+
+/// Include inferred parent nodes as well as empty locations created before
+/// drawing. Existing leaf labels are never reassigned to a different tier.
+pub fn locations(p: Project) -> Vec<str> {
+    let seen: std.Set<str>=std.Set.new()
+    let out: Vec<str>=[]
+    for path in p.locations { loc_append(mut out,mut seen,path) }
+    for m in p.marks { loc_append(mut out,mut seen,m.area) }
+    out
+}
+
+priv fn loc_append(mut out: Vec<str>,mut seen: std.Set<str>,path: str) {
+    if path.is_empty() || seen.contains(path) {return}
+    let prefix=""
+    for part in path.split(" / ") {
+        if !prefix.is_empty() {prefix.push(" / ")}
+        prefix.push(part)
+        if seen.insert(prefix.clone()) {out.push(prefix.clone())}
+    }
+}
+
+fn check_locations(p: Project) -> str {
+    if p.locations.len()>4096 {return "At most 4,096 saved locations are supported."}
+    let known: std.Set<str>=std.Set.new()
+    for path in p.locations {
+        if path.is_empty() || !known.insert(path.clone()) {return "Each location needs a unique path."}
+        let error=location_error(path)
+        if !error.is_empty() {return error}
+    }
+    ""
+}
+
+fn location_action(mut p: Project,a: Action) -> str {
+    let target=(a.fields.get("path") ?? "").trim().clone()
+    if target.is_empty() {return "Enter a location path."}
+    let problem=location_error(target)
+    if !problem.is_empty() {return problem}
+    let tree=locations(p)
+    if tree.contains(target) {return "That location already exists."}
+    if a.op=="location" {
+        p.locations.push(target)
+        return ""
+    }
+    let old=a.fields.get("from") ?? ""
+    if old.is_empty() || !tree.contains(old) || in_location(target,old) {return "Choose an existing branch and a separate destination."}
+    for path in tree {
+        if !in_location(path,old) {continue}
+        let updated="$target${path[old.len()..]}"
+        let error=location_error(updated)
+        if !error.is_empty() {return error}
+    }
+    for path in mut p.locations {
+        if in_location(path,old) {path="$target${path[old.len()..]}"}
+    }
+    for pl in mut p.placements {
+        if in_location(pl.area,old) {pl.area="$target${pl.area[old.len()..]}"}
+    }
+    for m in mut p.marks {
+        if !in_location(m.area,old) {continue}
+        for c in p.conditions {
+            if c.id==m.condition && c.locked {return "Unlock affected conditions before changing this branch."}
+        }
+        m.area="$target${m.area[old.len()..]}"
+    }
+    ""
+}

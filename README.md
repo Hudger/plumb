@@ -55,6 +55,15 @@ The sample opens with three drawings, six interior doors and an **$18,670.59** b
 
 Open **View measured geometry** on a trade page for the revised drawing, editable project, PDF and spreadsheet. In Plumb, choose **File → Open project → Restore a project package** to open the `.plumb` file as a separate job.
 
+### Price a repeating floor plan
+
+1. Select the kitchen tile and Shift-click the cabinet run. Choose **Edit → Repeat group**. Pick **Linked repeat** to keep both measurements tied to the original, or **Independent copy** for a one-off layout.
+2. Enter `East / Level 2 / Kitchen`, choose a calibrated destination sheet and click the top-left corner of the new group. Plumb adjusts for the difference in scale. Each placement is priced once, before sheet and mark repetitions.
+3. Select a linked measurement and choose **Edit → Go to source**. Changing the original updates every linked copy. **Detach group** keeps the current geometry and price, but stops future updates. Detach before deleting or splitting the source.
+4. Under **File → Bid areas**, open **East → Level 2**. Select **Show this area and subareas** to see the floor total. To assign existing measurements, select them and choose **Edit → Assign to bid area**.
+
+![The East wing estimate includes only second-floor tile and cabinets. Both reflect the latest quantities from the linked kitchen.](docs/readme/rollup.png)
+
 ## Get started
 
 Install Git, [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26), Clang, `wasm-ld` and [Bun 1.4.2](https://bun.sh/). Build on the target OS. The [desktop workflow](.github/workflows/native-desktop.yml) includes the exact toolchain setup and checksums.
@@ -99,7 +108,7 @@ Open **Assistant → Providers** to use a ChatGPT sign-in through Codex, a local
 
 ## Hand off an estimate
 
-Select the bid option you want to send. Open **Export** and choose **All sheets** or **Current sheet**. Enter an exact location name to send only that room. For example, `Dining` on Juniper House gives a **$1,587.44** estimate for white oak without listing rates for other rooms. The location filter applies to the estimate PDF, workbook and CSV, not to drawing or project packages.
+Select the bid option you want to send. Open **Export** and choose **All sheets** or **Current sheet**. Enter a bid area to include its subareas, or a full room path to send just that room. For example, `Dining` on Juniper House gives a **$1,587.44** estimate for white oak without listing rates for other rooms. The location filter applies to the estimate PDF, workbook and CSV, not to drawing or project packages.
 
 Use the itemized PDF for a printable estimate. To try different rates and allowances, open the `.xml` workbook in a spreadsheet editor that supports Excel 2003 XML. Formulas recalculate without changing the bid saved in Plumb. Spreadsheet readers have limited numeric precision, so check unusually large estimates against the PDF. Export again after revising the drawing.
 

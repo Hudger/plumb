@@ -219,6 +219,7 @@ priv fn rpt_header(mut v: ui.View<Msg>, s: State) {
             rpt_small(mut v, s, "project-meta", meta, "muted")
         }
         let scope = "${rpt_scope_label(s)} · ${rpt_plural(s.report.lines.len(), "priced line", "priced lines")} · ${rpt_plural(s.report.readings.len(), "reading", "readings")}"
+        if tab!="review" && !s.report_area.is_empty() { scope.push(" · ${s.report_area} and subareas") }
         v.row("scope-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             v.col("scope-cell", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
                 rpt_small(mut v, s, "scope-text", scope.clone(), "muted")
@@ -226,6 +227,7 @@ priv fn rpt_header(mut v: ui.View<Msg>, s: State) {
             if s.bid != 0 && s.bid != 999999999u64 && rpt_bid_obj(s, s.bid).id == s.bid {
                 button(mut v, s, "bid-edit", "Edit bid", "bid", s.bid)
             }
+            if tab!="review" {button(mut v,s,"locations","Bid areas","locations",0,"active")}
         }
     }
 }

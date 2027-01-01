@@ -66,6 +66,21 @@ pub struct Mark {
     pub deduct: bool = false
     pub bid: u64 = 0
     pub target: u64 = 0
+    pub link: u64 = 0
+    pub source: u64 = 0
+}
+
+@derive(std.Json)
+pub struct Placement {
+    pub id: u64
+    pub roots: Vec<u64> = []
+    pub sourceSheet: u64 = 0
+    pub destSheet: u64 = 0
+    pub originX: f64 = 0.0
+    pub originY: f64 = 0.0
+    pub anchorX: f64 = 0.0
+    pub anchorY: f64 = 0.0
+    pub area: str = ""
 }
 
 @derive(std.Json)
@@ -95,6 +110,10 @@ pub struct Project {
     pub conditions: Vec<Condition> = []
     pub marks: Vec<Mark> = []
     pub bids: Vec<Bid> = []
+    @std.Json(omit_empty)
+    pub locations: Vec<str> = []
+    @std.Json(omit_empty)
+    pub placements: Vec<Placement> = []
 }
 
 @derive(std.Json)

@@ -409,3 +409,273 @@ test('agent policy allows transform and sheet image fields and denies sheet prep
   assert.equal(after.rev, 1);
   assert.deepEqual(after.project, created.project);
 });
+
+async function callTool(dbPath, token, name, arguments_) {
+  const lines = sessionLines();
+  const id = call(lines, name, arguments_);
+  const result = await runCli({ PLUMB_DB: dbPath, PLUMB_TOKEN: token }, lines);
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.stderr, '');
+  const replies = new Map(parseJsonLines(result.stdout).map((m) => [m.id, m]));
+  return replies.get(id).result;
+}
+
+test('linked assembly previews, applies, propagates source edits, and refuses agent detach over stdio', { skip: SKIP_NO_AGENT }, async () => {
+  const dbPath = path.join(makeTempDir(), 'plumb.sqlite');
+  const store = openStore(dbPath);
+  onTestFinished(() => store.close());
+
+  const base = makeProject();
+  const destSheet = { ...base.sheets[0], id: 5, name: 'A102', scale: 0.05 };
+  const created = store.create(makeProject({ sheets: [base.sheets[0], destSheet] }));
+  const writeGrant = store.issue(created.id, true, 30);
+
+  // Same arguments as place-assembly: destination sheet, source ids, and
+  // one anchor point. The destination scale is half the source scale, so
+  // the linked copy spans twice as many raw units on its sheet.
+  const linkAction = { op: 'link-assembly', sheet: 5, ids: [3], points: [{ x: 300, y: 300 }] };
+
+  const preview = (await callTool(dbPath, writeGrant.token, 'validate_action', { action: linkAction })).structuredContent;
+  assert.equal(preview.valid, true, preview.error);
+  assert.equal(preview.policy_denied, false);
+  assert.equal(preview.op, 'link-assembly');
+  assert.equal(preview.rev, 1);
+  const afterPreview = store.read(created.id);
+  assert.equal(afterPreview.rev, 1);
+  assert.deepEqual(afterPreview.project, created.project);
+
+  const applied = (await callTool(dbPath, writeGrant.token, 'apply_action', {
+    expected_rev: 1, request_id: 'link-assembly-1', action: linkAction,
+  })).structuredContent;
+  assert.equal(applied.rev, 2);
+  assert.equal(applied.replayed, false);
+  assert.equal(applied.op, 'link-assembly');
+
+  const linked = store.read(created.id);
+  assert.equal(linked.rev, 2);
+  assert.equal(linked.project.version, 2);
+  assert.deepEqual(linked.project.placements, [
+    { id: 20, roots: [3], sourceSheet: 1, destSheet: 5, originX: 100, originY: 100, anchorX: 300, anchorY: 300, area: '' },
+  ]);
+  const derived = linked.project.marks.find((m) => m.id === 20);
+  assert.ok(derived, 'linked destination mark is persisted');
+  assert.equal(derived.sheet, 5);
+  assert.equal(derived.condition, 2);
+  assert.equal(derived.kind, 'area');
+  assert.equal(derived.link, 20);
+  assert.equal(derived.source, 3);
+  assert.deepEqual(derived.points, [
+    { x: 300, y: 300 }, { x: 500, y: 300 }, { x: 500, y: 500 }, { x: 300, y: 500 },
+  ]);
+  const source = linked.project.marks.find((m) => m.id === 3);
+  assert.equal(source.sheet, 1);
+  assert.equal(source.link ?? 0, 0);
+  assert.equal(source.source ?? 0, 0);
+  assert.deepEqual(source.points, base.marks[0].points);
+
+  // A fresh stdio session reads the linked copy back from the store.
+  const lines = sessionLines();
+  const destId = call(lines, 'inspect_marks', { sheet: 5 });
+  const srcId = call(lines, 'inspect_marks', { sheet: 1 });
+  const readResult = await runCli({ PLUMB_DB: dbPath, PLUMB_TOKEN: writeGrant.token }, lines);
+  assert.equal(readResult.code, 0, readResult.stderr);
+  assert.equal(readResult.stderr, '');
+  const replies = new Map(parseJsonLines(readResult.stdout).map((m) => [m.id, m]));
+  const destMarks = replies.get(destId).result.structuredContent;
+  assert.equal(destMarks.rev, 2);
+  assert.equal(destMarks.total, 1);
+  assert.equal(destMarks.marks[0].id, 20);
+  assert.equal(destMarks.marks[0].link, 20);
+  assert.equal(destMarks.marks[0].source, 3);
+  assert.deepEqual(destMarks.marks[0].points, derived.points);
+  const srcMarks = replies.get(srcId).result.structuredContent;
+  assert.equal(srcMarks.total, 1);
+  assert.deepEqual(srcMarks.marks[0].points, base.marks[0].points);
+
+  // Editing the canonical source moves the derived mark by the same
+  // physical delta, scaled into destination raw units (x2 here).
+  const moved = (await callTool(dbPath, writeGrant.token, 'apply_action', {
+    expected_rev: 2, request_id: 'move-linked-source-1',
+    action: { op: 'move', id: 3, ids: [3], points: [{ x: 10, y: 5 }] },
+  })).structuredContent;
+  assert.equal(moved.rev, 3);
+  const propagated = (await callTool(dbPath, writeGrant.token, 'inspect_marks', { sheet: 5 })).structuredContent;
+  assert.equal(propagated.rev, 3);
+  assert.deepEqual(propagated.marks[0].points, [
+    { x: 320, y: 310 }, { x: 520, y: 310 }, { x: 520, y: 510 }, { x: 320, y: 510 },
+  ]);
+  const afterMove = store.read(created.id);
+  assert.equal(afterMove.project.version, 2);
+  assert.equal(afterMove.project.placements.length, 1);
+
+  // Detaching the derived mark (id 20 is both the placement and its only
+  // destination mark) stays operator-only for agents.
+  const beforeDetach = store.read(created.id);
+  const detachAction = { op: 'detach-assembly', id: 20 };
+  const detachLines = sessionLines();
+  const detachValidateId = call(detachLines, 'validate_action', { action: detachAction });
+  const detachApplyId = call(detachLines, 'apply_action', {
+    expected_rev: 3, request_id: 'detach-assembly-1', action: detachAction,
+  });
+  const detachResult = await runCli({ PLUMB_DB: dbPath, PLUMB_TOKEN: writeGrant.token }, detachLines);
+  assert.equal(detachResult.code, 0, detachResult.stderr);
+  assert.equal(detachResult.stderr, '');
+  const detachReplies = new Map(parseJsonLines(detachResult.stdout).map((m) => [m.id, m]));
+  const denied = detachReplies.get(detachValidateId).result.structuredContent;
+  assert.equal(denied.policy_denied, true);
+  assert.equal(denied.valid, false);
+  assert.match(denied.error, /detach|not permitted|operator-only/i);
+  const detachApply = detachReplies.get(detachApplyId).result;
+  assert.equal(detachApply.isError, true);
+  assert.match(detachApply.content[0].text, /detach|not permitted|operator-only/i);
+  const afterDetach = store.read(created.id);
+  assert.equal(afterDetach.rev, 3);
+  assert.deepEqual(afterDetach.project, beforeDetach.project);
+});
+
+test('hierarchical locations roll up to parent areas over stdio without prefix spillover', { skip: SKIP_NO_AGENT }, async () => {
+  const dbPath = path.join(makeTempDir(), 'plumb.sqlite');
+  const store = openStore(dbPath);
+  onTestFinished(() => store.close());
+
+  const base = makeProject();
+  const areaMark = (id, points) => ({ ...base.marks[0], id, points, area: '' });
+  // At scale 0.1 the marks measure 100, 50 and 200 square feet.
+  const created = store.create(makeProject({
+    marks: [
+      areaMark(3, base.marks[0].points),
+      areaMark(9, [{ x: 300, y: 100 }, { x: 400, y: 100 }, { x: 400, y: 150 }, { x: 300, y: 150 }]),
+      areaMark(10, [{ x: 100, y: 300 }, { x: 200, y: 300 }, { x: 200, y: 500 }, { x: 100, y: 500 }]),
+    ],
+  }));
+  const writeGrant = store.issue(created.id, true, 30);
+
+  const locationAction = { op: 'location', fields: { path: 'House / Floor / Storage' } };
+  const locationPreview = (await callTool(dbPath, writeGrant.token, 'validate_action', { action: locationAction })).structuredContent;
+  assert.equal(locationPreview.valid, true, locationPreview.error);
+  assert.equal(locationPreview.policy_denied, false);
+  const locationApplied = (await callTool(dbPath, writeGrant.token, 'apply_action', {
+    expected_rev: 1, request_id: 'create-storage-location', action: locationAction,
+  })).structuredContent;
+  assert.equal(locationApplied.rev, 2);
+  assert.equal(locationApplied.op, 'location');
+  assert.deepEqual(store.read(created.id).project.locations, ['House / Floor / Storage']);
+
+  // Moving a location branch stays operator-only for agents.
+  const beforeMove = store.read(created.id);
+  const moveAction = { op: 'move-location', fields: { from: 'House / Floor', path: 'House / Floor 2' } };
+  const moveLines = sessionLines();
+  const moveValidateId = call(moveLines, 'validate_action', { action: moveAction });
+  const moveApplyId = call(moveLines, 'apply_action', {
+    expected_rev: 2, request_id: 'move-location-1', action: moveAction,
+  });
+  const moveResult = await runCli({ PLUMB_DB: dbPath, PLUMB_TOKEN: writeGrant.token }, moveLines);
+  assert.equal(moveResult.code, 0, moveResult.stderr);
+  assert.equal(moveResult.stderr, '');
+  const moveReplies = new Map(parseJsonLines(moveResult.stdout).map((m) => [m.id, m]));
+  const moveDenied = moveReplies.get(moveValidateId).result.structuredContent;
+  assert.equal(moveDenied.policy_denied, true);
+  assert.equal(moveDenied.valid, false);
+  assert.match(moveDenied.error, /move-location|not permitted|operator-only/i);
+  const moveApply = moveReplies.get(moveApplyId).result;
+  assert.equal(moveApply.isError, true);
+  assert.match(moveApply.content[0].text, /move-location|not permitted|operator-only/i);
+  const afterMoveDenied = store.read(created.id);
+  assert.equal(afterMoveDenied.rev, 2);
+  assert.deepEqual(afterMoveDenied.project, beforeMove.project);
+
+  const assigns = [
+    [3, 'House / Floor / Kitchen', 'assign-kitchen', 2, 3],
+    [9, 'House / Floor / Study', 'assign-study', 3, 4],
+    [10, 'House / Floor 2 / Study', 'assign-study-floor-2', 4, 5],
+  ];
+  for (const [markId, areaPath, requestId, expectedRev, rev] of assigns) {
+    const applied = (await callTool(dbPath, writeGrant.token, 'apply_action', {
+      expected_rev: expectedRev, request_id: requestId,
+      action: { op: 'assign', id: markId, ids: [markId], fields: { area: areaPath } },
+    })).structuredContent;
+    assert.equal(applied.rev, rev);
+    assert.equal(applied.op, 'assign');
+    assert.equal(applied.replayed, false);
+  }
+
+  const lines = sessionLines();
+  const projectCallId = call(lines, 'inspect_project', {});
+  const floorMarksId = call(lines, 'inspect_marks', { area: 'House / Floor' });
+  const kitchenMarksId = call(lines, 'inspect_marks', { area: 'House / Floor / Kitchen' });
+  const floor2MarksId = call(lines, 'inspect_marks', { area: 'House / Floor 2' });
+  const houseMarksId = call(lines, 'inspect_marks', { area: 'House' });
+  const floorEstimateId = call(lines, 'read_estimate', { sheet: 0, bid: 0, area: 'House / Floor' });
+  const kitchenEstimateId = call(lines, 'read_estimate', { sheet: 0, bid: 0, area: 'House / Floor / Kitchen' });
+  const floor2EstimateId = call(lines, 'read_estimate', { sheet: 0, bid: 0, area: 'House / Floor 2' });
+  const houseEstimateId = call(lines, 'read_estimate', { sheet: 0, bid: 0, area: 'House' });
+  const csvId = call(lines, 'export_csv', { sheet: 0, bid: 0, area: 'House / Floor' });
+  const workbookId = call(lines, 'export_workbook', { sheet: 1, bid: 0, area: 'House / Floor' });
+  const result = await runCli({ PLUMB_DB: dbPath, PLUMB_TOKEN: writeGrant.token }, lines);
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.stderr, '');
+  const replies = new Map(parseJsonLines(result.stdout).map((m) => [m.id, m]));
+  const out = (id) => replies.get(id).result.structuredContent;
+
+  const inspected = out(projectCallId);
+  assert.equal(inspected.rev, 5);
+  for (const location of [
+    'House', 'House / Floor', 'House / Floor / Kitchen', 'House / Floor / Study',
+    'House / Floor / Storage', 'House / Floor 2', 'House / Floor 2 / Study',
+  ]) {
+    assert.ok(inspected.locations.includes(location), location);
+  }
+
+  const floorMarks = out(floorMarksId);
+  assert.equal(floorMarks.total, 2);
+  assert.deepEqual(floorMarks.marks.map((m) => m.id), [3, 9]);
+  assert.deepEqual(floorMarks.marks.map((m) => m.area), ['House / Floor / Kitchen', 'House / Floor / Study']);
+  assert.deepEqual(out(kitchenMarksId).marks.map((m) => m.id), [3]);
+  assert.deepEqual(out(floor2MarksId).marks.map((m) => m.id), [10]);
+  const houseMarks = out(houseMarksId);
+  assert.equal(houseMarks.total, 3);
+  assert.deepEqual(houseMarks.marks.map((m) => m.id), [3, 9, 10]);
+
+  const floorEstimate = out(floorEstimateId);
+  assert.equal(floorEstimate.rev, 5);
+  assert.equal(floorEstimate.area, 'House / Floor');
+  assert.deepEqual(floorEstimate.report.readings.map((r) => r.mark), [3, 9]);
+  assert.deepEqual(floorEstimate.report.readings.map((r) => Math.round(r.qty)), [100, 50]);
+  assert.equal(floorEstimate.report.lines.length, 1);
+  assert.equal(floorEstimate.report.lines[0].qty, 150);
+  assert.deepEqual(floorEstimate.report.lines[0].marks, [3, 9]);
+  assert.equal(floorEstimate.report.total, 151470);
+
+  const kitchenEstimate = out(kitchenEstimateId);
+  assert.deepEqual(kitchenEstimate.report.readings.map((r) => r.mark), [3]);
+  assert.equal(kitchenEstimate.report.lines[0].qty, 100);
+  assert.equal(kitchenEstimate.report.total, 100980);
+
+  const floor2Estimate = out(floor2EstimateId);
+  assert.deepEqual(floor2Estimate.report.readings.map((r) => r.mark), [10]);
+  assert.equal(floor2Estimate.report.lines[0].qty, 200);
+  assert.equal(floor2Estimate.report.total, 201960);
+
+  const houseEstimate = out(houseEstimateId);
+  assert.deepEqual(houseEstimate.report.readings.map((r) => r.mark), [3, 9, 10]);
+  assert.equal(houseEstimate.report.total, floorEstimate.report.total + floor2Estimate.report.total);
+
+  const csv = out(csvId).csv;
+  assert.match(csv, /Floor Tile/);
+  assert.match(csv, /150,165/);
+  assert.match(csv, /3 9/);
+  assert.match(csv, /\$1,514\.70/);
+  assert.doesNotMatch(csv, /\$3,534\.30/);
+
+  const book = out(workbookId);
+  assert.match(book.scope, /House \/ Floor/);
+  assert.doesNotMatch(book.scope, /Floor 2/);
+  assert.match(book.xml, /Floor Tile/);
+  assert.match(book.xml, /150/);
+  assert.doesNotMatch(book.xml, /\$3,534\.30/);
+
+  const after = store.read(created.id);
+  assert.equal(after.rev, 5);
+  assert.deepEqual(after.project.marks.map((m) => m.area), assigns.map((a) => a[1]));
+  assert.ok(after.project.locations.includes('House / Floor / Storage'));
+});

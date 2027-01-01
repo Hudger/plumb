@@ -129,6 +129,7 @@ priv fn options(mut v: ui.View<Msg>, s: State) {
         menu_item(mut v,s,"new","New project")
         menu_item(mut v,s,"template","New project with these rates")
         menu_item(mut v,s,"project","Project settings")
+        menu_item(mut v,s,"locations","Bid areas")
         menu_item(mut v,s,"import","Import drawings")
         menu_item(mut v,s,"import-range","Import selected pages")
         menu_item(mut v,s,"search","Find on plans")
@@ -155,6 +156,8 @@ priv fn options(mut v: ui.View<Msg>, s: State) {
         menu_item(mut v,s,"alignment","Align revision")
         menu_item(mut v,s,"legend","Toggle legend")
         menu_item(mut v,s,"mode","Cycle revision view")
+    } else if s.panel=="locations" {
+        draw_locations(mut v,s)
     } else if s.panel=="import-range" {
         paragraph(mut v,s,"intro","Enter page numbers in the order they appear across the files you choose. Each page is added once, in document order.")
         field(mut v,s,"range","Pages","1, 3-5, 8")
@@ -171,6 +174,7 @@ priv fn options(mut v: ui.View<Msg>, s: State) {
         }
         paragraph(mut v,s,"scope-note","${rpt_scope_label(s)} · Revision ${s.rev}")
         field(mut v,s,"area","Location (optional)","All locations")
+        paragraph(mut v,s,"location-hint","A bid area includes its subareas.")
         menu_item(mut v,s,"estimate-pdf","Itemized estimate · PDF")
         menu_item(mut v,s,"workbook","Editable spreadsheet · XML")
         menu_item(mut v,s,"csv","Quantities and prices · CSV")
@@ -250,13 +254,29 @@ priv fn options(mut v: ui.View<Msg>, s: State) {
             menu_item(mut v,s,"toggle-match","$op ${i+1} · ${plan.number(hit.points[0].x)}, ${plan.number(hit.points[0].y)}",i)
         }
     } else if s.panel=="destination" {
-        paragraph(mut v,s,"info","Repeat ${s.selected.len()} measurements. Choose a destination, then place the group.")
+        let linked=value(s,"linked")=="yes"
+        v.row("method",ui.Box {gap:4.0}) {mut v =>
+            button(mut v,s,"copy","Independent copy","copy-mode",0,active(!linked))
+            button(mut v,s,"link","Linked repeat","link-mode",0,active(linked))
+        }
+        paragraph(mut v,s,"info",if linked {"Source edits update every linked repeat. Detach a repeat to edit it separately."} else {"Edits to the source will not change this copy."})
+        field(mut v,s,"area","Destination bid area","Keep source locations")
+        paragraph(mut v,s,"target","Choose a sheet, then click the top left of the new group.")
         for page in s.project.sheets { menu_item(mut v,s,"destination",page.name,page.id) }
     } else if s.panel=="share-scale" {
         paragraph(mut v,s,"intro","Choose a destination sheet with the same drawing scale. Verify it against a known distance.")
         for page in s.project.sheets { if page.id!=s.sheet { menu_item(mut v,s,"apply-scale",page.name,page.id) } }
     } else if s.panel == "selection" {
         let first = if s.selected.is_empty() { 0u64 } else { s.selected[0] }
+        for m in s.project.marks {
+            if !s.selected.contains(m.id) || m.link==0 {continue}
+            paragraph(mut v,s,"linked","Linked repeat ${m.link}. Edit the source to update all repeats or detach this entire group.")
+            menu_item(mut v,s,"trace","Go to source",m.source)
+            menu_item(mut v,s,"detach-assembly","Detach group",m.id)
+            return
+        }
+        menu_item(mut v,s,"repeat-group","Repeat group")
+        menu_item(mut v,s,"area-assign","Assign to bid area")
         for t in ["assign","transform","tiles","duplicate","simplify","join-paths","delete"] { menu_item(mut v,s,t,t,first) }
     } else if s.panel == "sharing" {
         let folder=value(s,"folder")
@@ -285,6 +305,7 @@ priv fn inspector(mut v: ui.View<Msg>, s: State) {
                 "grants"=>"Agent access", "history"=>"Revision history", "review-scope"=>"Scope review",
                 "candidates"=>"Symbol matches", "destination"=>"Repeat group", "share-scale"=>"Apply scale",
                 "proposal"=>"Review draft", "rooms"=>"Trace enclosed rooms", "sharing"=>"Shared drive", "selection"=>"Selection",
+                "locations"=>"Bid areas",
                 "bid"=>"Bid option", "sheet"=>"Sheet setup", "image"=>"Artwork", "condition"=>"Condition",
                 "project"=>"Project settings", "tiles"=>"Tile layout", "export"=>"Export", "search"=>"Find on plans",
                 "transform"=>"Transform", "assign"=>"Assign", "alignment"=>"Align revision",

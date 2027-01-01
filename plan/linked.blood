@@ -1,0 +1,721 @@
+namespace plan
+
+// Persistent linked repeating assemblies. Source marks stay canonical; each
+// derived mark records its placement id in link and its origin mark id in
+// source. Placement keeps the immutable source origin and destination anchor
+// used to recompute derived geometry from source edits and recalibration.
+
+priv const LK_EPS: f64 = 0.000001
+
+priv fn lk_find_mark(p: Project, id: u64) -> Option<u64> {
+    let i: u64 = 0
+    while i < p.marks.len() {
+        if p.marks[i].id == id {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn lk_find_sheet(p: Project, id: u64) -> Option<u64> {
+    if id == 0 {
+        return .None
+    }
+    let i: u64 = 0
+    while i < p.sheets.len() {
+        if p.sheets[i].id == id {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn lk_find_placement(p: Project, id: u64) -> Option<u64> {
+    let i: u64 = 0
+    while i < p.placements.len() {
+        if p.placements[i].id == id {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn lk_pt_close(a: Point, b: Point) -> bool {
+    a.x.is_finite() && a.y.is_finite() && b.x.is_finite() && b.y.is_finite() && std.f64.abs(a.x - b.x) <= LK_EPS && std.f64.abs(a.y - b.y) <= LK_EPS
+}
+
+priv fn lk_same_points(a: Vec<Point>, b: Vec<Point>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < a.len() {
+        if !lk_pt_close(a[i], b[i]) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn lk_same_holes(a: Vec<Vec<Point>>, b: Vec<Vec<Point>>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < a.len() {
+        if !lk_same_points(a[i], b[i]) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn lk_map_points(points: Vec<Point>, origin_x: f64, origin_y: f64, anchor_x: f64, anchor_y: f64, ratio: f64) -> Vec<Point> {
+    let out: Vec<Point> = []
+    let i: u64 = 0
+    while i < points.len() {
+        let pt = points[i]
+        out.push(Point {
+            x: anchor_x + (pt.x - origin_x) * ratio,
+            y: anchor_y + (pt.y - origin_y) * ratio,
+        })
+        i += 1
+    }
+    out
+}
+
+priv fn lk_map_holes(holes: Vec<Vec<Point>>, origin_x: f64, origin_y: f64, anchor_x: f64, anchor_y: f64, ratio: f64) -> Vec<Vec<Point>> {
+    let out: Vec<Vec<Point>> = []
+    let i: u64 = 0
+    while i < holes.len() {
+        out.push(lk_map_points(holes[i].clone(), origin_x, origin_y, anchor_x, anchor_y, ratio))
+        i += 1
+    }
+    out
+}
+
+priv fn lk_pts_fit(points: Vec<Point>, width: f64, height: f64) -> bool {
+    for pt in points {
+        if !pt.x.is_finite() || !pt.y.is_finite() || pt.x < 0.0 || pt.y < 0.0 || pt.x > width || pt.y > height {
+            return false
+        }
+    }
+    true
+}
+
+priv fn lk_holes_fit(holes: Vec<Vec<Point>>, width: f64, height: f64) -> bool {
+    for hole in holes {
+        if !lk_pts_fit(hole, width, height) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn lk_marks_same_content(a: Mark, b: Mark) -> bool {
+    if a.sheet != b.sheet || a.condition != b.condition || a.kind != b.kind {
+        return false
+    }
+    if a.parent != b.parent || a.area != b.area || a.text != b.text {
+        return false
+    }
+    if a.repeat != b.repeat || a.deduct != b.deduct || a.bid != b.bid || a.target != b.target {
+        return false
+    }
+    if !lk_same_points(a.points, b.points) || !lk_same_holes(a.holes, b.holes) {
+        return false
+    }
+    true
+}
+
+priv fn lk_sheet_changed(a: Sheet, b: Sheet) -> bool {
+    if a.width != b.width || a.height != b.height || a.scale != b.scale {
+        return true
+    }
+    false
+}
+
+priv fn lk_is_source_referenced(p: Project, id: u64) -> bool {
+    for pl in p.placements {
+        for root in pl.roots {
+            if root == id {
+                return true
+            }
+        }
+    }
+    for m in p.marks {
+        if m.link != 0 && m.source == id {
+            return true
+        }
+    }
+    false
+}
+
+priv fn lk_set_derived(mut p: Project, placement_index: u64) -> str {
+    if placement_index >= p.placements.len() {
+        return "Linked placement is missing."
+    }
+    let pl = p.placements[placement_index].clone()
+    let .Some(src_si) = lk_find_sheet(p, pl.sourceSheet) else {
+        return "Linked source sheet is missing."
+    }
+    let .Some(dst_si) = lk_find_sheet(p, pl.destSheet) else {
+        return "Linked destination sheet is missing."
+    }
+    let src_scale = p.sheets[src_si].scale
+    let dst_scale = p.sheets[dst_si].scale
+    if !src_scale.is_finite() || src_scale <= 0.0 || src_scale > 100.0 {
+        return "Linked source sheet is not calibrated."
+    }
+    if !dst_scale.is_finite() || dst_scale <= 0.0 || dst_scale > 100.0 {
+        return "Linked destination sheet is not calibrated."
+    }
+    let ratio = src_scale / dst_scale
+    if !ratio.is_finite() || ratio <= 0.0 {
+        return "Linked assembly cannot be scaled to the destination sheet."
+    }
+    let dest_w = p.sheets[dst_si].width
+    let dest_h = p.sheets[dst_si].height
+    let mapping: Map<u64, u64> = Map.new()
+    let sources: Vec<u64> = []
+    let derived: Vec<u64> = []
+    let i: u64 = 0
+    while i < p.marks.len() {
+        let m = p.marks[i]
+        if m.link == pl.id {
+            if m.source == 0 {
+                return "Linked mark is missing its source."
+            }
+            if mapping.contains(m.source) {
+                return "Linked placement maps a source more than once."
+            }
+            mapping.insert(m.source, m.id)
+            sources.push(m.source)
+            derived.push(m.id)
+        }
+        i += 1
+    }
+    if derived.len() == 0 {
+        return "Linked placement has no derived marks."
+    }
+    let k: u64 = 0
+    while k < derived.len() {
+        let sid = sources[k]
+        let did = derived[k]
+        let .Some(si) = lk_find_mark(p, sid) else {
+            return "Linked source mark ${sid} is missing."
+        }
+        if p.marks[si].link != 0 || p.marks[si].source != 0 {
+            return "Recursive placement links are not supported; linked sources cannot be recursive."
+        }
+        let .Some(di) = lk_find_mark(p, did) else {
+            return "Linked mark ${did} is missing."
+        }
+        if p.marks[di].link != pl.id {
+            return "Linked placement is invalid."
+        }
+        let src = p.marks[si].clone()
+        let new_points = lk_map_points(src.points, pl.originX, pl.originY, pl.anchorX, pl.anchorY, ratio)
+        let new_holes = lk_map_holes(src.holes, pl.originX, pl.originY, pl.anchorX, pl.anchorY, ratio)
+        if !lk_pts_fit(new_points, dest_w, dest_h) || !lk_holes_fit(new_holes, dest_w, dest_h) {
+            return "Linked assembly does not fit on the destination sheet."
+        }
+        let new_parent = if src.parent == 0 {
+            0
+        } else {
+            mapping.lookup(src.parent) ?? 0
+        }
+        if src.parent != 0 && new_parent == 0 {
+            return "Linked opening is missing its host."
+        }
+        let dm = p.marks[di]
+        if !lk_same_points(dm.points,new_points) || !lk_same_holes(dm.holes,new_holes) {
+            for c in p.conditions {
+                if c.id==dm.condition && c.locked {return "Unlock the linked condition before changing its geometry."}
+            }
+        }
+        p.marks[di] = Mark {
+            id: dm.id,
+            sheet: dm.sheet,
+            condition: src.condition,
+            kind: src.kind.clone(),
+            points: new_points,
+            holes: new_holes,
+            parent: new_parent,
+            area: if pl.area.is_empty() {src.area.clone()} else {pl.area.clone()},
+            text: src.text.clone(),
+            repeat: src.repeat,
+            deduct: src.deduct,
+            bid: src.bid,
+            target: src.target,
+            link: pl.id,
+            source: sid,
+        }
+        k += 1
+    }
+    ""
+}
+
+priv fn lk_placement_touched(p: Project, before: Project, pl: Placement) -> bool {
+    match lk_find_sheet(p, pl.sourceSheet) {
+        .Some(i) => {
+            match lk_find_sheet(before, pl.sourceSheet) {
+                .Some(j) => {
+                    if lk_sheet_changed(p.sheets[i], before.sheets[j]) {
+                        return true
+                    }
+                },
+                .None => { return true },
+            }
+        },
+        .None => { return true },
+    }
+    match lk_find_sheet(p, pl.destSheet) {
+        .Some(i) => {
+            match lk_find_sheet(before, pl.destSheet) {
+                .Some(j) => {
+                    if lk_sheet_changed(p.sheets[i], before.sheets[j]) {
+                        return true
+                    }
+                },
+                .None => { return true },
+            }
+        },
+        .None => { return true },
+    }
+    for m in p.marks {
+        if m.link != pl.id {
+            continue
+        }
+        let .Some(si) = lk_find_mark(p, m.source) else {
+            return true
+        }
+        let .Some(bi) = lk_find_mark(before, m.source) else {
+            return true
+        }
+        if !lk_marks_same_content(p.marks[si], before.marks[bi]) {
+            return true
+        }
+    }
+    false
+}
+
+/// Propagate source edits and recalibrations from the canonical marks to any
+/// affected linked placements after plan.apply runs a change. Unchanged
+/// placements keep their existing derived state so validation can reject drift.
+pub fn linked_after_change(mut p: Project, before: Project) -> str {
+    if p.placements.len() == 0 {
+        return ""
+    }
+    let i: u64 = 0
+    while i < p.placements.len() {
+        let pl = p.placements[i].clone()
+        let .Some(_) = lk_find_placement(before, pl.id) else {
+            i += 1
+            continue
+        }
+        if lk_placement_touched(p, before, pl) {
+            let err = lk_set_derived(mut p, i)
+            if !err.is_empty() {
+                return err
+            }
+        }
+        i += 1
+    }
+    ""
+}
+
+/// Update placements whose source or destination sheet had its raster
+/// coordinates remapped by replace-sheet, then rebuild derived geometry.
+pub fn linked_sheet_replaced(mut p: Project, sheet_id: u64, rw: f64, rh: f64) -> str {
+    let i: u64 = 0
+    while i < p.placements.len() {
+        let pl = p.placements[i].clone()
+        let changed = false
+        if pl.sourceSheet == sheet_id {
+            p.placements[i].originX = pl.originX * rw
+            p.placements[i].originY = pl.originY * rh
+            changed = true
+        }
+        if pl.destSheet == sheet_id {
+            p.placements[i].anchorX = pl.anchorX * rw
+            p.placements[i].anchorY = pl.anchorY * rh
+            changed = true
+        }
+        if changed {
+            let err = lk_set_derived(mut p, i)
+            if !err.is_empty() {
+                return err
+            }
+        }
+        i += 1
+    }
+    ""
+}
+
+/// Rebuild linked geometry when calibration changes on the given sheets.
+pub fn linked_sheets_recalibrated(mut p: Project, ids: Vec<u64>) -> str {
+    if p.placements.len() == 0 {
+        return ""
+    }
+    let changed: std.Set<u64> = std.Set.new()
+    for id in ids {
+        let _ = changed.insert(id)
+    }
+    let i: u64 = 0
+    while i < p.placements.len() {
+        let pl = p.placements[i].clone()
+        if changed.contains(pl.sourceSheet) || changed.contains(pl.destSheet) {
+            let err = lk_set_derived(mut p, i)
+            if !err.is_empty() {
+                return err
+            }
+        }
+        i += 1
+    }
+    ""
+}
+
+priv fn lk_is_edit_op(op: str) -> bool {
+    op == "move" || op == "vertices" || op == "delete" || op == "duplicate" || op == "reassign" || op == "split" || op == "simplify" || op == "backout" || op == "assign" || op == "transform" || op == "join-paths"
+}
+
+/// Reject direct edits to derived marks and topology changes on linked sources.
+pub fn linked_action_guard(p: Project, a: Action) -> str {
+    if lk_is_edit_op(a.op) {
+        let ids: Vec<u64> = []
+        if a.ids.len() > 0 {
+            for id in a.ids {
+                ids.push(id)
+            }
+        } else if a.id != 0 {
+            ids.push(a.id)
+        }
+        for id in ids {
+            if lk_find_mark(p, id) is .Some(mi) {
+                if p.marks[mi].link != 0 {
+                    return "Linked marks cannot be edited; detach the assembly first."
+                }
+                if (a.op == "delete" || a.op == "split" || a.op == "join-paths") && lk_is_source_referenced(p, id) {
+                    return "Linked source topology cannot change; detach the assembly first."
+                }
+            }
+        }
+    }
+    if a.op == "draw" && a.parent != 0 {
+        if lk_find_mark(p, a.parent) is .Some(pi) {
+            if p.marks[pi].link != 0 || p.marks[pi].source != 0 {
+                return "Linked marks cannot accept attachments; detach the assembly first."
+            }
+            if lk_is_source_referenced(p, a.parent) {
+                return "Linked source topology cannot change; detach the assembly first."
+            }
+        }
+    }
+    ""
+}
+
+/// Convert every mark in one linked placement into an independent copy.
+/// The geometry, attachments and field values are preserved.
+pub fn detach_assembly(mut p: Project, a: Action) -> str {
+    if p.locked {
+        return "This project is locked."
+    }
+    if a.id == 0 {
+        return "Select a linked mark to detach."
+    }
+    let .Some(mi) = lk_find_mark(p, a.id) else {
+        return "Mark ${a.id} not found."
+    }
+    let pid = p.marks[mi].link
+    if pid == 0 {
+        return "Mark ${a.id} is not part of a linked assembly."
+    }
+    let ci: u64 = 0
+    while ci < p.marks.len() {
+        if p.marks[ci].link == pid {
+            let condition = p.marks[ci].condition
+            for c in p.conditions {
+                if c.id == condition && c.locked {
+                    return "Condition ${c.id} is locked."
+                }
+            }
+        }
+        ci += 1
+    }
+    let i: u64 = 0
+    while i < p.marks.len() {
+        if p.marks[i].link == pid {
+            p.marks[i].link = 0
+            p.marks[i].source = 0
+        }
+        i += 1
+    }
+    let kept: Vec<Placement> = []
+    for pl in p.placements {
+        if pl.id != pid {
+            kept.push(pl.clone())
+        }
+    }
+    p.placements = kept
+    ""
+}
+
+priv fn lk_exchange_complete(p: Project, pl: Placement) -> bool {
+    if lk_find_sheet(p, pl.sourceSheet) is .None || lk_find_sheet(p, pl.destSheet) is .None {
+        return false
+    }
+    if pl.roots.len() == 0 {
+        return false
+    }
+    let .Some(ai) = lk_find_mark(p, pl.id) else {
+        return false
+    }
+    if p.marks[ai].link != pl.id {
+        return false
+    }
+    let expected: std.Set<u64> = std.Set.new()
+    let queue: Vec<u64> = []
+    for rid in pl.roots {
+        let .Some(ri) = lk_find_mark(p, rid) else {
+            return false
+        }
+        if p.marks[ri].link != 0 || p.marks[ri].source != 0 || p.marks[ri].sheet != pl.sourceSheet {
+            return false
+        }
+        if expected.insert(rid) {
+            queue.push(rid)
+        }
+    }
+    let cursor: u64 = 0
+    while cursor < queue.len() {
+        let host = queue[cursor]
+        for m in p.marks {
+            if m.link == 0 && m.source == 0 && m.parent == host && m.sheet == pl.sourceSheet {
+                if expected.insert(m.id) {
+                    queue.push(m.id)
+                }
+            }
+        }
+        cursor += 1
+    }
+    let seen: std.Set<u64> = std.Set.new()
+    for m in p.marks {
+        if m.link != pl.id {
+            continue
+        }
+        let .Some(si) = lk_find_mark(p, m.source) else {
+            return false
+        }
+        if p.marks[si].link != 0 || p.marks[si].source != 0 || p.marks[si].sheet != pl.sourceSheet {
+            return false
+        }
+        if !expected.contains(m.source) {
+            return false
+        }
+        if !seen.insert(m.source) {
+            return false
+        }
+    }
+    seen.len() == expected.len()
+}
+
+/// Keep a placement only when every source and destination sheet survived the
+/// exchange snapshot. Broken placements keep their derived marks as detached
+/// copies with geometry retained.
+pub fn linked_prune_exchange(mut p: Project) {
+    if p.placements.len() == 0 {
+        return
+    }
+    let kept: Vec<Placement> = []
+    let kept_ids: std.Set<u64> = std.Set.new()
+    for pl in p.placements {
+        if lk_exchange_complete(p, pl) {
+            kept.push(pl.clone())
+            let _ = kept_ids.insert(pl.id)
+        }
+    }
+    let i: u64 = 0
+    while i < p.marks.len() {
+        let lid = p.marks[i].link
+        if lid != 0 && !kept_ids.contains(lid) {
+            p.marks[i].link = 0
+            p.marks[i].source = 0
+        }
+        i += 1
+    }
+    p.placements = kept
+}
+
+/// Validate persistent links, immutable placement metadata, source topology
+/// and recomputed geometry. Any drift or tampering is rejected.
+pub fn linked_validate(p: Project) -> str {
+    if p.version == 1 {
+        if p.placements.len() > 0 {
+            return "Unsupported project format."
+        }
+        for m in p.marks {
+            if m.link != 0 || m.source != 0 {
+                return "Unsupported project format."
+            }
+        }
+        return ""
+    }
+    if p.version != 2 {
+        return "Unsupported project format."
+    }
+    for m in p.marks {
+        if m.link == 0 {
+            if m.source != 0 {
+                return "Linked mark is missing its placement."
+            }
+            continue
+        }
+        if m.source == 0 {
+            return "Linked mark is missing its source."
+        }
+        let .Some(si) = lk_find_mark(p, m.source) else {
+            return "Linked source mark ${m.source} is missing."
+        }
+        let src = p.marks[si]
+        if src.link != 0 || src.source != 0 {
+            return "Recursive placement links are not supported; linked sources cannot be recursive."
+        }
+        let .Some(_) = lk_find_placement(p, m.link) else {
+            return "Linked placement ${m.link} is missing."
+        }
+    }
+    let seen_placements: std.Set<u64> = std.Set.new()
+    for pl in p.placements {
+        if !location_error(pl.area).is_empty() {return "Check the linked placement area."}
+        if pl.id == 0 || pl.id >= p.next || !seen_placements.insert(pl.id) {
+            return "Check the linked placement."
+        }
+        if !pl.originX.is_finite() || !pl.originY.is_finite() || !pl.anchorX.is_finite() || !pl.anchorY.is_finite() {
+            return "Linked placement has an invalid origin or anchor."
+        }
+        if pl.roots.len() == 0 {
+            return "Linked placement has no source roots."
+        }
+        if pl.roots.len()>100 {return "Too many source roots in one placement."}
+        let .Some(ai) = lk_find_mark(p, pl.id) else {
+            return "Linked placement anchor mark is missing."
+        }
+        if p.marks[ai].link != pl.id {
+            return "Linked placement anchor mark is invalid."
+        }
+        let .Some(src_si) = lk_find_sheet(p, pl.sourceSheet) else {
+            return "Linked source sheet is missing."
+        }
+        let .Some(dst_si) = lk_find_sheet(p, pl.destSheet) else {
+            return "Linked destination sheet is missing."
+        }
+        let src_scale = p.sheets[src_si].scale
+        let dst_scale = p.sheets[dst_si].scale
+        if !src_scale.is_finite() || src_scale <= 0.0 || src_scale > 100.0 {
+            return "Linked source sheet is not calibrated."
+        }
+        if !dst_scale.is_finite() || dst_scale <= 0.0 || dst_scale > 100.0 {
+            return "Linked destination sheet is not calibrated."
+        }
+        let ratio = src_scale / dst_scale
+        if !ratio.is_finite() || ratio <= 0.0 {
+            return "Linked assembly cannot be scaled to the destination sheet."
+        }
+        let root_set: std.Set<u64> = std.Set.new()
+        for rid in pl.roots {
+            if !root_set.insert(rid) {
+                return "Linked placement repeats a source root."
+            }
+            let .Some(ri) = lk_find_mark(p, rid) else {
+                return "Linked source root ${rid} is missing."
+            }
+            if p.marks[ri].link != 0 || p.marks[ri].source != 0 {
+                return "Recursive placement links are not supported; linked sources cannot be recursive."
+            }
+            if p.marks[ri].sheet != pl.sourceSheet {
+                return "Linked source root is on the wrong sheet."
+            }
+        }
+        if p.marks[ai].source != pl.roots[0] {
+            return "Linked placement anchor does not match its source root."
+        }
+        let expected: std.Set<u64> = std.Set.new()
+        let queue: Vec<u64> = []
+        for rid in pl.roots {
+            if expected.insert(rid) {
+                queue.push(rid)
+            }
+        }
+        let cursor: u64 = 0
+        while cursor < queue.len() {
+            let host = queue[cursor]
+            for m in p.marks {
+                if m.link == 0 && m.source == 0 && m.parent == host && m.sheet == pl.sourceSheet {
+                    if expected.insert(m.id) {
+                        queue.push(m.id)
+                    }
+                }
+            }
+            cursor += 1
+        }
+        let seen_sources: std.Set<u64> = std.Set.new()
+        for m in p.marks {
+            if m.link != pl.id {
+                continue
+            }
+            if m.sheet != pl.destSheet {
+                return "Linked mark is on the wrong sheet."
+            }
+            let .Some(si) = lk_find_mark(p, m.source) else {
+                return "Linked source mark ${m.source} is missing."
+            }
+            let src = p.marks[si]
+            if src.link != 0 || src.source != 0 {
+                return "Recursive placement links are not supported; linked sources cannot be recursive."
+            }
+            if src.sheet != pl.sourceSheet {
+                return "Linked source is on the wrong sheet."
+            }
+            if !expected.contains(src.id) {
+                return "Linked source topology changed; detach the assembly first."
+            }
+            if !seen_sources.insert(src.id) {
+                return "Linked placement maps a source more than once."
+            }
+            let same_area=if pl.area.is_empty() {m.area==src.area} else {m.area==pl.area}
+            if m.condition != src.condition || m.kind != src.kind || !same_area || m.text != src.text || m.repeat != src.repeat || m.deduct != src.deduct || m.bid != src.bid || m.target != src.target {
+                return "Linked mark differs from its source."
+            }
+            let want_points = lk_map_points(src.points, pl.originX, pl.originY, pl.anchorX, pl.anchorY, ratio)
+            let want_holes = lk_map_holes(src.holes, pl.originX, pl.originY, pl.anchorX, pl.anchorY, ratio)
+            if !lk_same_points(m.points, want_points) || !lk_same_holes(m.holes, want_holes) {
+                return "Linked mark geometry drifted from its source."
+            }
+            if src.parent == 0 {
+                if m.parent != 0 {
+                    return "Linked opening has the wrong host."
+                }
+            } else {
+                let host_found = false
+                for other in p.marks {
+                    if other.link == pl.id && other.source == src.parent && other.id == m.parent {
+                        host_found = true
+                    }
+                }
+                if !host_found {
+                    return "Linked opening has the wrong host."
+                }
+            }
+        }
+        if seen_sources.len() != expected.len() {
+            return "Linked placement is missing derived marks."
+        }
+    }
+    ""
+}

@@ -24,6 +24,7 @@ struct State {
     error: str = ""
     dark: bool = false
     report: plan.Report = plan.Report {}
+    report_area: str = ""
     chat: desk.ChatView = desk.ChatView {}
     chat_open: bool = false
     command: str = ""

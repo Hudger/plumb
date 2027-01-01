@@ -91,6 +91,8 @@ priv struct AgProjectOut {
     pub markup: f64 = 0.0
     pub tax: f64 = 0.0
     pub counts: AgCounts = AgCounts {}
+    pub locations: Vec<str> = []
+    pub placements: Vec<plan.Placement> = []
     pub sheets: Vec<AgSheetSummary> = []
     pub conditions: Vec<plan.Condition> = []
     pub bids: Vec<plan.Bid> = []
@@ -387,7 +389,8 @@ priv fn ag_policy_error(p: plan.Project, a: plan.Action, has_project: bool) -> s
             }
             ""
         }
-        "draw" | "counts" | "place-assembly" | "move" | "vertices" | "duplicate" | "reassign" | "split" | "simplify" | "backout" | "assign" => ""
+        "location" | "draw" | "counts" | "place-assembly" | "link-assembly" | "move" | "vertices" | "duplicate" | "reassign" | "split" | "simplify" | "backout" | "assign" => ""
+        "detach-assembly" | "move-location" => "Changing an entire placement or bid area is operator-only. Review it in Plumb desktop."
         _ => {
             "Action '${a.op}' is not permitted for agents. Use supported non-destructive takeoff ops or Plumb desktop for operator-only actions."
         }
@@ -676,6 +679,8 @@ priv fn ag_run_inspect_project(req: AgRequest) -> AgProjectOut {
         markup: req.project.markup,
         tax: req.project.tax,
         counts: ag_counts(req.project),
+        locations: plan.locations(req.project),
+        placements: req.project.placements.clone(),
         sheets,
         conditions: req.project.conditions.clone(),
         bids: req.project.bids.clone(),
@@ -712,7 +717,7 @@ priv fn ag_run_inspect_marks(req: AgRequest, args: AgMarksArgs) -> AgMarksOut {
         if args.sheet != 0 && m.sheet != args.sheet { continue }
         if args.condition != 0 && m.condition != args.condition { continue }
         if !ag_mark_bid_matches(req.project, args.bid, m.bid) { continue }
-        if args.area is .Some(area) && m.area != area { continue }
+        if args.area is .Some(area) && !plan.in_location(m.area,area) { continue }
         if args.kind is .Some(kind) && m.kind != kind { continue }
         if total >= args.offset && marks.len() < limit {
             marks.push(m.clone())

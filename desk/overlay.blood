@@ -282,7 +282,7 @@ priv fn visible_mark(p: plan.Project, ctx: Ctx, s: View, m: plan.Mark) -> bool {
         m.bid == s.bid
     }
     if !bid_ok { return false }
-    if !s.area.is_empty() && m.area != s.area { return false }
+    if !s.area.is_empty() && !plan.in_location(m.area,s.area) { return false }
     if m.condition != 0u64 {
         let .Some(pos) = ctx.ix.conditions.lookup(m.condition) else { return true }
         let cond = p.conditions.get_cloned(pos) ?? plan.Condition { id: 0, name: "", kind: "", color: "" }
