@@ -190,7 +190,7 @@ test "chat follows the newest turn once and keeps a long answer readable from it
     assert after.y>=view.y && after.y<view.y+30.0
 }
 
-test "chat switching destinations clears disclosure choices and copying is reply-only" {
+test "chat keeps sharing settings until the host confirms a switch and copying is reply-only" {
     let s=cnv_t_base()
     s.chat_open=true
     update(mut s,.Act("chat:copy",0))
@@ -203,8 +203,28 @@ test "chat switching destinations clears disclosure choices and copying is reply
         update(mut s,.Act("chat:vision",0))
         assert value(s,"vision")=="yes"
         update(mut s,.Act(op.clone(),0))
-        assert value(s,"vision")=="no" && !s.chat.includeContext && value(s,"propose")=="no"
+        assert value(s,"vision")=="no" && s.chat.includeContext && value(s,"propose")=="yes"
+        let unchanged=s.chat.clone()
+        accept_chat(mut s,unchanged,"poll")
+        assert s.chat.includeContext && value(s,"propose")=="yes"
+        accept_chat(mut s,desk.ChatView {profileId:"another"},"poll")
+        assert value(s,"includeContext")=="no" && value(s,"propose")=="no"
     }
+}
+
+test "a disconnected conversation keeps copy and offers a new thread instead of send" {
+    let s=cnv_t_base()
+    s.chat_open=true
+    s.chat.threadId="archived"
+    s.chat.profileId="removed"
+    s.chat.profiles=[desk.ChatProfile {id:"other"}]
+    let scene=cnv_t_step(s.clone())
+    let dock=ui.key("chat-dock")
+    assert cnv_t_has(scene,dock.child("read-only").child("new"))
+    assert !cnv_t_has(scene,dock.child("composer"))
+    assert cnv_t_has(scene,dock.child("chat-scroll").child("pad").child("timeline").index(1).child("turn").child("copy"))
+    update(mut s,.Act("chat:send",0))
+    assert s.command.is_empty()
 }
 
 test "history rows open and delete by displayed index" {

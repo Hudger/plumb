@@ -37,10 +37,12 @@ test('native chat connects, sends a disclosed proposal and rejects stale drafts'
   const done = async () => { for (let i=0; i<200; i++) { await pause(); const r = await call('poll'); if (!r.chat.busy) return r } throw Error('timed out') }
   try {
     await call('init')
+    chat.includeContext=true
     const started = await call('custom-endpoint', {name:'Synthetic',protocol:'chat',url:`http://127.0.0.1:${server.port}/v1/chat/completions`,model:'fake',api_key:'secret'})
     expect(started.chat.busy).toBe(true)
     expect(started.chat.status).toBe('Saving profile…')
     expect((await done()).chat.profileId).toBeTruthy()
+    expect(chat.includeContext).toBe(false)
     expect(chat.profiles[0].sessionOnly).toBe(true)
     const sent = await call('send', {draft:'Create a draft',propose:'yes'})
     expect(sent.chat.busy).toBe(true)
@@ -80,6 +82,64 @@ test('native chat connects, sends a disclosed proposal and rejects stale drafts'
     expect(moved.error).toContain('sheet or bid')
     expect(moved.chat.draft).toBe('Same drawing?')
   } finally { host.close(); server.stop(true) }
+})
+
+test('cancelled removals keep the active destination; disconnected history stays local', async () => {
+  const userData = mkdtempSync(join(tmpdir(), 'plumb-disconnect-'))
+  const { openChats } = createRequire(import.meta.url)('../desktop/chat-store.cjs')
+  const db = openChats({filename:join(userData,'conversations.sqlite')})
+  const profile = model => db.addProfile({name:model,model,protocol:'chat',url:'http://127.0.0.1:8312/v1/chat/completions'})
+  const a = profile('a'), b = profile('b'), c = profile('c')
+  const subscription = db.addProfile({name:'Subscription',model:'sub',protocol:'codex'})
+  const save = p => db.append({projectId:'job',threadId:'',profileId:p.id,user:p.name,assistant:'Local answer'})
+  const first = save(a), other = save(c), subscribed = save(subscription)
+  db.close()
+  let approve = false
+  const host = createChatHost({userData,store:{read:()=>({rev:1})},confirm:async()=>approve})
+  let chat = {screen:'chat',signedIn:true}
+  async function act(argument, id, fields={}) {
+    const choices = argument.startsWith('profile-') ? chat.profiles : chat.threads
+    const index = id ? choices.findIndex(t=>t.id===id) : 0
+    expect(index).toBeGreaterThanOrEqual(0)
+    for(let n=0;n<100;n++) {
+      const res = await host.handle({id:'job',rev:1,argument:n?'poll':argument,index,chat,fields:n?{}:fields})
+      expect(res.error).toBeUndefined()
+      chat=res.chat
+      if(!chat.busy)return
+      await pause()
+    }
+    throw Error('Request did not settle')
+  }
+  try {
+    await act('init')
+    await act('thread-open',first.id)
+    chat.includeContext=true
+    chat.draft='Only for A'
+    await act('thread-delete',first.id)
+    await act('profile-delete',a.id)
+    await act('custom-endpoint',null,{name:'Cancelled',protocol:'chat',model:'x',url:'https://example.org/chat'})
+    await act('signout')
+    expect(chat.signedIn).toBe(true)
+    approve=true
+    await act('thread-delete',other.id)
+    await act('profile-delete',c.id)
+    expect(chat).toMatchObject({profileId:a.id,threadId:first.id,includeContext:true,draft:'Only for A'})
+    await act('profile-delete',a.id)
+    expect(chat).toMatchObject({profileId:b.id,threadId:'',messages:[],draft:'',includeContext:false})
+    await act('thread-open',first.id)
+    expect(chat.messages[1].text).toBe('Local answer')
+    expect(chat.profileId).toBe(a.id)
+    expect(chat.profiles.some(p=>p.id===a.id)).toBe(false)
+    await act('new-thread')
+    expect(chat).toMatchObject({profileId:b.id,threadId:'',messages:[],includeContext:false})
+    await act('thread-open',subscribed.id)
+    chat.includeContext=true
+    await act('signout')
+    expect(chat).toMatchObject({profileId:b.id,threadId:'',messages:[],signedIn:false,includeContext:false})
+    await act('thread-open',first.id)
+    await act('thread-delete',first.id)
+    expect(chat).toMatchObject({threadId:'',messages:[],profileId:b.id})
+  } finally {host.close()}
 })
 
 test('recent history strips receipts before any provider or adapter sees a turn', () => {

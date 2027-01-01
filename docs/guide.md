@@ -33,6 +33,8 @@ saved as a message, but answers can repeat it.
 Press **Enter** or the up arrow to send. **Stop** cancels a pending request.
 Use the copy icon under a reply to copy its text. The clock arrow in the
 header opens **History**. The pencil starts a new conversation.
+When you disconnect a profile, its conversations stay in History for reading
+and copying. Start a new conversation to use another model.
 
 Expand the line above a reply to check what Plumb shared for that turn.
 It shows the model, how many earlier messages went with the question, and

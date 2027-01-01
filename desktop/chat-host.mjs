@@ -13,6 +13,19 @@ async function providerIcon(assistant, provider) {
   } catch { return null }
 }
 
+function selectConversation(view, profileId, thread, fresh = false) {
+  const threadId = thread?.id || ''
+  if (fresh || view.threadId !== threadId || view.profileId !== profileId) {
+    view.includeContext = false
+    if (fresh || view.threadId || threadId) view.draft = ''
+  }
+  view.profileId = profileId
+  view.modelId = view.profiles.find(p => p.id === profileId)?.model || ''
+  view.threadId = threadId
+  view.messages = thread?.messages || []
+  view.screen = 'chat'
+}
+
 // The native client sends the current view with every request. Only completed
 // work belonging to that project may be applied to it by a later poll.
 export function createChatHost({ userData, store, run, confirm, openExternal }) {
@@ -26,7 +39,10 @@ export function createChatHost({ userData, store, run, confirm, openExternal }) 
     chat.profiles = value.profiles
     const q = (chat.threadQuery || '').toLowerCase()
     chat.threads = value.threads.filter(t => t.title.toLowerCase().includes(q))
-    if (!chat.profileId && chat.profiles.length) chat.profileId = chat.profiles[0].id
+    if (!chat.profileId && !chat.threadId && chat.profiles.length) {
+      chat.profileId = chat.profiles[0].id
+      chat.includeContext = false
+    }
   }
   function display(chat) {
     const q = ((chat.screen === 'models' ? chat.modelQuery : chat.providerQuery) || '').toLowerCase()
@@ -125,16 +141,16 @@ export function createChatHost({ userData, store, run, confirm, openExternal }) 
         const {p,m} = selected
         if (p.id === 'codex') return start(req, chat, async task => {
           const profile = await assistant.operate('subscription', { ...params, id: task.id, model: m.id })
-          return { apply: async view => { await list(req.id, view); view.profileId = profile.id; view.modelId = m.id; view.threadId = ''; view.messages = []; view.screen = 'chat' } }
+          return { apply: async view => { await list(req.id, view); selectConversation(view, profile.id) } }
         }, 'Loading models…')
         const existing = (chat.profiles || []).find(x => x.model === m.id && x.protocol === p.protocol && x.url === p.url)
-        if (existing) { chat.profileId = existing.id; chat.threadId = ''; chat.messages = []; chat.screen = 'chat' }
+        if (existing) selectConversation(chat, existing.id)
         else { chat.presets = { name: p.name, protocol: p.protocol, url: p.url, model: m.id }; chat.screen = 'custom' }
         return reply
       }
       if (verb === 'custom-endpoint') return start(req, chat, async task => {
         const profile = await assistant.operate('save-profile', { ...params, id: task.id, profile: { name: fields.name ?? chat.presets?.name ?? '', protocol: fields.protocol ?? chat.presets?.protocol ?? '', url: fields.url ?? chat.presets?.url ?? '', model: fields.model ?? chat.presets?.model ?? '', api_key: fields.api_key ?? '' } })
-        return { apply: async view => { await list(req.id, view); if (profile) { view.profileId = profile.id; view.threadId = ''; view.messages = []; view.screen = 'chat' } } }
+        return { apply: async view => { if (profile) { await list(req.id, view); selectConversation(view, profile.id) } } }
       }, 'Saving profile…')
       if (verb === 'signin-existing' || verb === 'signin-browser') return start(req, chat, async task => {
         const result = await assistant.operate(verb === 'signin-browser' ? 'login' : 'connect', { ...params, id: task.id })
@@ -145,17 +161,33 @@ export function createChatHost({ userData, store, run, confirm, openExternal }) 
         if (verb !== 'signout' && !target) throw Error('Select an item.')
         const status = verb === 'profile-delete' ? 'Removing profile…' : verb === 'thread-delete' ? 'Removing conversation…' : 'Disconnecting ChatGPT…'
         return start(req, chat, async task => {
-          await assistant.operate(verb === 'profile-delete' ? 'remove-profile' : verb === 'thread-delete' ? 'remove-thread' : 'disconnect', { ...params, id: task.id, profileId: target, threadId: target })
-          return { apply: async view => { await list(req.id, view); if (verb === 'signout') { view.signedIn = false; subscriptionModels = [] } if (verb === 'thread-delete' && view.threadId === target && !view.threads.some(t => t.id === target)) { view.threadId = ''; view.messages = [] } if (!view.profiles.some(p => p.id === view.profileId)) view.profileId = view.profiles[0]?.id || '' } }
+          const removed = await assistant.operate(verb === 'profile-delete' ? 'remove-profile' : verb === 'thread-delete' ? 'remove-thread' : 'disconnect', { ...params, id: task.id, profileId: target, threadId: target })
+          if (!removed) return {}
+          return { apply: async view => {
+            const current = view.profiles.find(p => p.id === view.profileId)
+            const deleted = verb === 'thread-delete' ? view.threadId === target
+              : verb === 'signout' ? current?.protocol === 'codex' : view.profileId === target
+            await list(req.id, view)
+            if (verb === 'signout') { view.signedIn = false; subscriptionModels = [] }
+            if (deleted) {
+              const fallback = view.profiles.find(p => p.id === view.profileId) || view.profiles[0]
+              selectConversation(view, fallback?.id || '', null, true)
+            }
+          } }
         }, status)
       }
       if (verb === 'thread-open') {
         const target = chat.threads?.[index]; if (!target) throw Error('Select a conversation.')
         const thread = await assistant.operate('read', { projectId: req.id, threadId: target.id })
-        chat.threadId = thread.id; chat.profileId = thread.profileId; chat.messages = thread.messages; chat.screen = 'chat'; return reply
+        selectConversation(chat, thread.profileId, thread)
+        return reply
       }
-      if (verb === 'profile-use') { const p = chat.profiles?.[index]; if (!p) throw Error('Select a connection.'); chat.profileId = p.id; chat.threadId = ''; chat.messages = []; chat.screen = 'chat'; return reply }
-      if (verb === 'new-thread') { chat.threadId = ''; chat.messages = []; chat.draft = ''; chat.screen = 'chat'; return reply }
+      if (verb === 'profile-use') { const p = chat.profiles?.[index]; if (!p) throw Error('Select a connection.'); selectConversation(chat, p.id); return reply }
+      if (verb === 'new-thread') {
+        const profile = chat.profiles.find(p => p.id === chat.profileId) || chat.profiles[0]
+        selectConversation(chat, profile?.id || '', null, true)
+        return reply
+      }
       if (verb === 'suggestion') { chat.draft = ['Summarize the quantities and totals in this estimate.','Check this estimate for missing rates.','Review the current scope for gaps or unpriced work.'][index] || ''; return reply }
       if (verb === 'open-custom') { chat.presets = {name:'',protocol:'responses',url:'',model:''}; chat.screen = 'custom'; return reply }
       if (verb === 'back' || verb === 'tab-chat') chat.screen = 'chat'

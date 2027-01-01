@@ -61,20 +61,22 @@ function createAssistant({userData,safeStorage,openExternal,confirm,store,run,co
         const thread=data.read(projectId,threadId)
         if(!await confirm('Remove this local conversation?',thread.title,'Remove'))return
         guard()
-        return data.removeThread(projectId,threadId)
+        data.removeThread(projectId,threadId)
+        return true
       }
       if(op==='remove-profile'){
         const profile=data.profiles().find(p=>p.id===profileId)
         if(!profile)throw Error('Profile not found.')
         if(!await confirm('Disconnect this profile?',`${profile.name} · ${profile.model}\nLocal conversations stay on this device.`,'Disconnect'))return
         guard()
-        return data.removeProfile(profileId)
+        data.removeProfile(profileId)
+        return true
       }
       if(op==='disconnect'){
         if(!await confirm('Disconnect ChatGPT from Plumb?','This removes subscription profiles from Plumb only. Codex stays signed in.','Disconnect'))return
         guard()
         for(const p of data.profiles())if(p.protocol==='codex')data.removeProfile(p.id)
-        return
+        return true
       }
       if(op==='save-profile'){
         const p=params.profile

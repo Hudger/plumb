@@ -274,6 +274,26 @@ fn begin_preview(mut s: State, draft: plan.Project) {
     preview_items(mut s)
 }
 
+fn accept_chat(mut s:State, chat:desk.ChatView, verb:str) {
+    if chat.threadId!=s.chat.threadId || verb=="send" {
+        edit(mut s,"trace","")
+        edit(mut s,"copied","")
+    }
+    s.chat_follow=chat.screen=="chat" && (verb=="init" || verb=="thread-open" || verb=="send" || verb=="back" || chat.messages.len()!=s.chat.messages.len())
+    s.chat=chat.clone()
+    if !chat.includeContext {
+        edit(mut s,"includeContext","no")
+        edit(mut s,"propose","no")
+        edit(mut s,"vision","no")
+    }
+    if verb=="send" {edit(mut s,"vision","no")}
+    if verb=="custom-endpoint" {edit(mut s,"api_key","")}
+    if verb=="model-select" || verb=="open-custom" {
+        for key in ["name","model","protocol","url","api_key"] {s.fields.remove(key)}
+    }
+    if !chat.busy {edit(mut s,"draft",chat.draft.clone())}
+}
+
 fn dispatch(mut s: State, mut child: std.sys.IoChild) {
     let op = s.command.clone()
     s.command = ""
@@ -387,20 +407,11 @@ fn dispatch(mut s: State, mut child: std.sys.IoChild) {
     }
     if op == "chat" {
         s.badges = reply.badges.clone()
-        if reply.chat.threadId!=s.chat.threadId || req.argument=="send" {
-            edit(mut s,"trace","")
-            edit(mut s,"copied","")
-        }
-        s.chat_follow=reply.chat.screen=="chat" && (req.argument=="init" || req.argument=="thread-open" || req.argument=="send" || req.argument=="back" || reply.chat.messages.len()!=s.chat.messages.len())
-        s.chat = reply.chat.clone()
+        accept_chat(mut s,reply.chat,req.argument)
         if s.chat_open && s.panel.is_empty() && s.error==s.chat.error {s.error=""}
-        if req.argument=="send" { edit(mut s,"vision","no") }
-        if req.argument == "custom-endpoint" { edit(mut s,"api_key","") }
         if !reply.summary.is_empty() {
             begin_preview(mut s,reply.project)
         }
-        if !s.chat.busy { edit(mut s,"draft",s.chat.draft.clone()) }
-        if req.argument == "model-select" || req.argument == "open-custom" { s.fields = Map.new() }
         return
     }
     if !s.error.is_empty() { return }
