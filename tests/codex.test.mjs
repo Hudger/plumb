@@ -130,10 +130,11 @@ posixTest('a visual draft uses one inline image in an isolated turn, not a file 
   const params = {model:'model-a',context:'Trace only visible features.',messages:[{role:'user',text:'Find the patios.'}]};
   await assert.rejects(client.send({...params,image:'https://example.com/drawing.png'}), /image/);
   const image = createCanvas(90,60).toDataURL('image/png');
-  await client.send({...params,image});
+  await client.send({...params,image,effort:'max'});
   const events = await recorded(log);
   const turn = events.find(e=>e.method==='turn/start').params;
   assert.equal(turn.input.length,2);
+  assert.equal(turn.effort,'max');
   assert.deepEqual(turn.input[1],{type:'image',url:image});
   assert.ok(!turn.input[0].text.includes('base64'));
   assert.equal(events.find(e=>e.method==='thread/start').params.ephemeral,true);

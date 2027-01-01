@@ -198,7 +198,7 @@ test('tile layout and spreadsheet export use scoped read-only project data', { s
   const replies = new Map(parseJsonLines(result.stdout).map((m) => [m.id, m]));
 
   const tools = replies.get(2).result.tools;
-  assert.equal(tools.length, 8);
+  assert.equal(tools.length, 9);
   assert.equal(tools.find(t => t.name==='export_workbook').annotations.readOnlyHint,true);
   const book = replies.get(bookId).result.structuredContent;
   assert.equal(book.rev,1);
@@ -218,6 +218,7 @@ test('tile layout and spreadsheet export use scoped read-only project data', { s
     'export_csv',
     'export_workbook',
     'tile_layout',
+    'preview_takeoff',
     'validate_action',
     'apply_action',
   ]);

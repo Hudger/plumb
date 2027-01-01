@@ -49,7 +49,7 @@ function authUrl(value) {
 
 function aborted() { const e = new Error('Codex request cancelled'); e.name = 'AbortError'; return e; }
 
-async function session(executable, signal, fn) {
+async function session(executable, signal, fn, timeout = TIMEOUT) {
   if (signal?.aborted) throw aborted();
   const cwd = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'plumb-codex-'));
   let child;
@@ -117,7 +117,7 @@ async function session(executable, signal, fn) {
     abortHandler = () => fail(aborted());
     signal?.addEventListener('abort', abortHandler, { once: true });
     if (signal?.aborted) abortHandler();
-    timer = setTimeout(() => fail(new Error('Codex request timed out')), TIMEOUT);
+    timer = setTimeout(() => fail(new Error('Codex request timed out')), timeout);
     const request = (method, params) => new Promise((resolve, reject) => {
       if (failure) return reject(failure);
       const requestId = ++id;
@@ -282,7 +282,7 @@ function createCodex({ executable, openExternal } = {}) {
             } finally { stream(); }
           } finally { complete.cancel(); }
         } finally { watcher(); }
-      });
+      }, image && effort === 'max' ? 300000 : TIMEOUT);
     },
   };
 }

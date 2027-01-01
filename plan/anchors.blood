@@ -1,0 +1,308 @@
+namespace plan
+
+// Deterministic geometric hints for full-plan takeoff prompts.
+// Input rows are ASCII: '.' is paper and '#' is dark ink. Output lines are
+// plain coordinate references in the sheet's raw project coordinates.
+
+priv const DSA_MAX_SIDE: u64 = 1536
+priv const DSA_MIN_GRID: u64 = 16
+priv const DSA_MAX_EXTENT: f64 = 100000000.0
+priv const DSA_MAX_RESULTS: u64 = 50
+priv const DSA_RAW_CAP: u64 = 6000
+priv const DSA_STROKE_CAP: u64 = 300
+
+@derive(Copy)
+priv struct DsaRaw {
+    fixed: u64,
+    start: u64,
+    end: u64,
+}
+
+@derive(Copy)
+priv struct DsaStroke {
+    fixed_lo: u64,
+    fixed_hi: u64,
+    start: u64,
+    end: u64,
+}
+
+@derive(Copy)
+priv struct DsaFinal {
+    kind: u64,
+    fixed_lo: u64,
+    fixed_hi: u64,
+    start: u64,
+    end: u64,
+    strength: u64,
+}
+
+priv fn dsa_min_len(span: u64) -> u64 {
+    // Include short risers between long runs; annotation strokes are
+    // deprioritized below by length and thickness.
+    let pct = span / 40 + 1
+    if pct < 4 { 4 } else { pct }
+}
+
+priv fn dsa_gap(span: u64) -> u64 {
+    let g = span / 768
+    if g < 1 { 1 } else { g }
+}
+
+priv fn dsa_dense(span: u64, count: u64) -> bool {
+    count * 5 >= span * 3
+}
+
+priv fn dsa_abs_diff(a: u64, b: u64) -> u64 {
+    if a > b { a - b } else { b - a }
+}
+
+priv fn dsa_round(v: f64) -> u64 {
+    if !v.is_finite() || v <= 0.0 { 0 } else { (v + 0.5).to_u64() }
+}
+
+// Merge row-runs (or column-runs) on adjacent fixed coordinates into thick
+// strokes. Raw segments are sorted by fixed coordinate and span.
+priv fn dsa_merge(mut raw: Vec<DsaRaw>, mut out: Vec<DsaStroke>) {
+    raw.sort_by { a, b =>
+        if a.fixed != b.fixed {
+            a.fixed.cmp(b.fixed)
+        } else if a.start != b.start {
+            a.start.cmp(b.start)
+        } else {
+            a.end.cmp(b.end)
+        }
+    }
+    let active: Vec<DsaStroke> = []
+    let i: u64 = 0
+    while i < raw.len() {
+        let f = raw[i].fixed
+        let used: Vec<u8> = Vec.filled(active.len(), 0)
+        let j = i
+        while j < raw.len() && raw[j].fixed == f {
+            let s = raw[j]
+            let matched = false
+            let ai: u64 = 0
+            while ai < active.len() {
+                if used[ai] == 0 {
+                    let a = active[ai]
+                    if f == a.fixed_hi + 1 {
+                        let lo = if a.start > s.start { a.start } else { s.start }
+                        let hi = if a.end < s.end { a.end } else { s.end }
+                        if hi >= lo {
+                            let overlap = hi - lo + 1
+                            let span_a = a.end - a.start + 1
+                            let span_b = s.end - s.start + 1
+                            let min_span = if span_a < span_b { span_a } else { span_b }
+                            let max_span = if span_a > span_b { span_a } else { span_b }
+                            let tol = if max_span / 8 > 2 { max_span / 8 } else { 2 }
+                            let near_start = dsa_abs_diff(a.start, s.start) <= tol
+                            let near_end = dsa_abs_diff(a.end, s.end) <= tol
+                            if overlap * 2 >= min_span && (near_start || near_end) {
+                                active[ai].fixed_hi = f
+                                active[ai].start = if a.start < s.start { a.start } else { s.start }
+                                active[ai].end = if a.end > s.end { a.end } else { s.end }
+                                used[ai] = 1
+                                matched = true
+                            }
+                        }
+                    }
+                }
+                if matched { break }
+                ai += 1
+            }
+            if !matched {
+                active.push(DsaStroke { fixed_lo: f, fixed_hi: f, start: s.start, end: s.end })
+                used.push(1)
+            }
+            j += 1
+        }
+        let keep: Vec<DsaStroke> = []
+        let k: u64 = 0
+        while k < active.len() {
+            if used[k] == 1 {
+                keep.push(active[k])
+            } else {
+                out.push(active[k])
+            }
+            k += 1
+        }
+        active.clear()
+        for st in keep {
+            active.push(st)
+        }
+        i = j
+    }
+    for st in active {
+        out.push(st)
+    }
+}
+
+/// Find long horizontal and vertical dark strokes in a downsampled binary plan
+/// raster and return plain coordinate references in raw project units, at most
+/// 50 lines (strongest first, stable ties). Rows must be rectangular ASCII with
+/// '.' paper and '#' ink, at most 1536 cells on each axis. Invalid, empty,
+/// saturated or overly noisy inputs return an empty string.
+pub fn drawing_anchors(rows: Vec<str>, width: f64, height: f64) -> str {
+    if !width.is_finite() || !height.is_finite() { return "" }
+    if width <= 0.0 || height <= 0.0 || width > DSA_MAX_EXTENT || height > DSA_MAX_EXTENT {
+        return ""
+    }
+    let h = rows.len()
+    if h == 0 || h > DSA_MAX_SIDE || h < DSA_MIN_GRID { return "" }
+    let w = match rows.get_view(0) {
+        .Some(row) => row.len(),
+        .None => return "",
+    }
+    if w == 0 || w > DSA_MAX_SIDE || w < DSA_MIN_GRID { return "" }
+    let total = w * h
+    let max_dark = total * 45 / 100
+    let h_raw: Vec<DsaRaw> = []
+    let v_raw: Vec<DsaRaw> = []
+    let v_on: Vec<u8> = Vec.filled(w, 0)
+    let v_start: Vec<u64> = Vec.filled(w, 0)
+    let v_last: Vec<u64> = Vec.filled(w, 0)
+    let v_count: Vec<u64> = Vec.filled(w, 0)
+    let hmin = dsa_min_len(w)
+    let vmin = dsa_min_len(h)
+    let hgap = dsa_gap(w)
+    let vgap = dsa_gap(h)
+    let dark: u64 = 0
+
+    for y in 0..h {
+        let row = rows[y]
+        if row.len() != w { return "" }
+        let hs_on = false
+        let hs_start: u64 = 0
+        let hs_last: u64 = 0
+        let hs_count: u64 = 0
+        for x in 0..w {
+            let b = row.byte(x)
+            if b == '#' {
+                dark += 1
+                if dark > max_dark { return "" }
+                if !hs_on {
+                    hs_on = true
+                    hs_start = x
+                    hs_count = 1
+                } else {
+                    hs_count += 1
+                }
+                hs_last = x
+                if v_on[x] == 0 {
+                    v_on[x] = 1
+                    v_start[x] = y
+                    v_count[x] = 1
+                } else {
+                    v_count[x] += 1
+                }
+                v_last[x] = y
+            } else if b == '.' {
+                if hs_on {
+                    if x - hs_last > hgap {
+                        let span = hs_last - hs_start + 1
+                        if span >= hmin && dsa_dense(span, hs_count) {
+                            if h_raw.len() + v_raw.len() >= DSA_RAW_CAP { return "" }
+                            h_raw.push(DsaRaw { fixed: y, start: hs_start, end: hs_last })
+                        }
+                        hs_on = false
+                    }
+                }
+                if v_on[x] == 1 {
+                    if y - v_last[x] > vgap {
+                        let span = v_last[x] - v_start[x] + 1
+                        if span >= vmin && dsa_dense(span, v_count[x]) {
+                            if h_raw.len() + v_raw.len() >= DSA_RAW_CAP { return "" }
+                            v_raw.push(DsaRaw { fixed: x, start: v_start[x], end: v_last[x] })
+                        }
+                        v_on[x] = 0
+                    }
+                }
+            } else {
+                return ""
+            }
+        }
+        if hs_on {
+            let span = hs_last - hs_start + 1
+            if span >= hmin && dsa_dense(span, hs_count) {
+                if h_raw.len() + v_raw.len() >= DSA_RAW_CAP { return "" }
+                h_raw.push(DsaRaw { fixed: y, start: hs_start, end: hs_last })
+            }
+        }
+    }
+    for x in 0..w {
+        if v_on[x] == 1 {
+            let span = v_last[x] - v_start[x] + 1
+            if span >= vmin && dsa_dense(span, v_count[x]) {
+                if h_raw.len() + v_raw.len() >= DSA_RAW_CAP { return "" }
+                v_raw.push(DsaRaw { fixed: x, start: v_start[x], end: v_last[x] })
+            }
+        }
+    }
+    if dark == 0 { return "" }
+
+    let hs: Vec<DsaStroke> = []
+    let vs: Vec<DsaStroke> = []
+    dsa_merge(mut h_raw, mut hs)
+    dsa_merge(mut v_raw, mut vs)
+
+    let finals: Vec<DsaFinal> = []
+    for st in hs {
+        let span = st.end - st.start + 1
+        let thick = st.fixed_hi - st.fixed_lo + 1
+        finals.push(DsaFinal {
+            kind: 0,
+            fixed_lo: st.fixed_lo,
+            fixed_hi: st.fixed_hi,
+            start: st.start,
+            end: st.end,
+            strength: span * thick,
+        })
+    }
+    for st in vs {
+        let span = st.end - st.start + 1
+        let thick = st.fixed_hi - st.fixed_lo + 1
+        finals.push(DsaFinal {
+            kind: 1,
+            fixed_lo: st.fixed_lo,
+            fixed_hi: st.fixed_hi,
+            start: st.start,
+            end: st.end,
+            strength: span * thick,
+        })
+    }
+    if finals.len() == 0 { return "" }
+    if finals.len() > DSA_STROKE_CAP { return "" }
+    finals.sort_by { a, b =>
+        if a.strength != b.strength {
+            b.strength.cmp(a.strength)
+        } else if a.kind != b.kind {
+            a.kind.cmp(b.kind)
+        } else if a.fixed_lo != b.fixed_lo {
+            a.fixed_lo.cmp(b.fixed_lo)
+        } else if a.start != b.start {
+            a.start.cmp(b.start)
+        } else {
+            a.end.cmp(b.end)
+        }
+    }
+
+    let sx = width / w.to_f64()
+    let sy = height / h.to_f64()
+    let out: Vec<str> = []
+    let n = if finals.len() > DSA_MAX_RESULTS { DSA_MAX_RESULTS } else { finals.len() }
+    for i in 0..n {
+        let f = finals[i]
+        if f.kind == 0 {
+            let yc = dsa_round((f.fixed_lo.to_f64() + f.fixed_hi.to_f64() + 1.0) * 0.5 * sy)
+            let x0 = dsa_round(f.start.to_f64() * sx)
+            let x1 = dsa_round((f.end.to_f64() + 1.0) * sx)
+            out.push("H y=${yc} x=${x0}..${x1}")
+        } else {
+            let xc = dsa_round((f.fixed_lo.to_f64() + f.fixed_hi.to_f64() + 1.0) * 0.5 * sx)
+            let y0 = dsa_round(f.start.to_f64() * sy)
+            let y1 = dsa_round((f.end.to_f64() + 1.0) * sy)
+            out.push("V x=${xc} y=${y0}..${y1}")
+        }
+    }
+    std.text.join(out, "\n")
+}

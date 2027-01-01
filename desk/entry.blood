@@ -33,6 +33,7 @@ pub struct Output {
     pub suggestion: Option<plan.Suggestion> = .None
     pub error: str = ""
     pub body: str = ""
+    pub readings: str = ""
     pub csv: str = ""
     pub report: plan.Report = plan.Report {}
 }
@@ -74,6 +75,17 @@ pub fn run(move req: Input) -> Output {
         return Output {project:p,body}
     }
     if a.op == "takeoff-context" { return Output { project:p, body:drawing_context(p,a) } }
+    if a.op=="survey-context" {return Output {project:p,body:survey_context(p,a)}}
+    if a.op=="drawing-anchors" {
+        let .Some(index)=sheet_index(p,a.sheet) else {return Output {project:p,error:"Sheet not found."}}
+        let page=p.sheets[index]
+        return Output {project:p,body:plan.drawing_anchors(req.rows,page.width,page.height)}
+    }
+    if a.op=="full-takeoff" {
+        let result=full_takeoff(p,a.bid,a.fields.get("json") ?? "")
+        let readings=if result.error.is_empty() {survey_readings(result.project,p.marks.len())} else {""}
+        return Output {project:result.project,error:result.error,body:result.summary,readings}
+    }
     if a.op == "trace-rooms" {
         let result=trace_rooms(p,a,req.rows)
         return Output {project:result.project,error:result.error,body:result.summary}

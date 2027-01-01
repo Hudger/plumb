@@ -1,0 +1,54 @@
+namespace studio
+
+fn survey_confirmation(s:State) -> str {
+    let count=s.preview.marks.len()-s.project.marks.len()
+    let added=s.preview.conditions.len()-s.project.conditions.len()
+    let bid=if s.bid==0 {"Base bid"} else {"Bid option ${s.bid}"}
+    let title="Save $count measurements from this ${s.survey_pages.len()}-sheet review?"
+    title.push("\n$bid · Revision ${s.preview_rev}\n${plan.money(s.survey_before)} before · ${plan.money(s.survey_total)} after")
+    if added>0 {title.push("\n$added new conditions have no rates. Set rates before issuing a bid.")}
+    if !s.survey_notes.is_empty() {title.push("\nThe draft includes review notes. Check them before saving.")}
+    title
+}
+
+// A review has its own quantities. The saved project and any independent
+// drawing windows continue to use the last committed revision.
+fn survey_rail(mut v:ui.View<Msg>,s:State) {
+    v.col("review-rail",ui.Box {w:.Fixed {pt:256.0},h:.Fill,pad:ui.Insets.xy(14.0,15.0),gap:10.0}) {mut v =>
+        v.scroll("index",ui.Box.fill()) {mut v =>
+            v.col("sections",ui.Box {gap:10.0}) {mut v =>
+                text(mut v,s,"title","Full takeoff",16.0)
+                let sheets=if s.survey_pages.len()==1 {"1 sheet"} else {"${s.survey_pages.len()} sheets"}
+                text(mut v,s,"scope","$sheets  ·  Revision ${s.preview_rev}",12.0,"muted")
+                divider(mut v,s,"divider")
+                for number in s.survey_pages {
+                    let page=s.project.sheets[number-1]
+                    let label=cnv_fit(mut v,page.name,201.0,13.0)
+                    button(mut v,s,"sheet-$number",label,"review-page",number,active(page.id==s.sheet),true)
+                }
+                divider(mut v,s,"lines")
+                text(mut v,s,"draft","Sheet quantities",16.0)
+                for line in s.report.lines {
+                    for c in s.preview.conditions {
+                        if c.id!=line.condition {continue}
+                        v.row("line-${c.id}",ui.Box {gap:8.0,align:.Center}) {mut v =>
+                            let style=v.style(ui.Style {bg:.Some(rpt_swatch_color(s,c.color)),radius:3.0})
+                            v.rect("swatch",ui.Box {w:.Fixed {pt:10.0},h:.Fixed {pt:10.0},style})
+                            let label=cnv_fit(mut v,c.name,116.0,13.0)
+                            text(mut v,s,"name",label,13.0)
+                            v.spacer("gap",.Fill,.Hug)
+                            text(mut v,s,"qty","${plan.number(line.qty)} ${line.unit}",13.0,"muted")
+                        }
+                    }
+                }
+                if s.report.lines.is_empty() {paragraph(mut v,s,"none","No measurements on this sheet.")}
+                for i in 0..s.report.issues.len() {
+                    paragraph(mut v,s,"flag-$i",s.report.issues[i],"amber")
+                }
+            }
+        }
+        divider(mut v,s,"total-rule")
+        text(mut v,s,"total-label","Draft sheet total",12.0,"muted")
+        text(mut v,s,"total",plan.money(s.report.total),26.0)
+    }
+}

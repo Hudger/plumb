@@ -20,6 +20,10 @@ A standalone checkout must build using only public dependencies.
   and macOS journeys. The manual run shares a pinned Blood WebAssembly build,
   not a user profile. Check the per-platform screenshots, journey logs and
   `packaged.txt` for the extracted portable archive smoke test.
+- The desktop test runs the full takeoff with a loopback endpoint. With
+  explicit permission for up to six live model calls on synthetic plans,
+  run `bun scripts/check-takeoff.mjs --send-synthetic` after building.
+  Never give the model the expected totals or control points.
 - For bundles run `bun run build --release` and follow
   [packaging](docs/packaging.md). Never commit build outputs or local data.
 - `bun site/build.mjs` renders the Blood Web showcase into `target/site/`.
@@ -43,8 +47,9 @@ A standalone checkout must build using only public dependencies.
   handles. Render only the saved revision; release images on their owning window.
   Keep the `loom_draft/` profile and native tokens in sync. Treat the helper's
   validated SQLite revision as authoritative. Never apply a model draft without
-  review or draw against a stale sheet image. Attaching an entire base sheet
-  requires explicit consent for that turn. Offline room tracing stays local.
+  review or draw against a stale sheet image. Disclose the selected base sheets
+  and request limit before sending. Require review of every selected drawing
+  before one revision-checked save. Offline room tracing stays local.
 - `desk/` owns the overlay, model context, proposal validation, `render` and
   `agent` WebAssembly exports and MCP policy. `platform/` contains decoding,
   projection and engine bindings. Never load remote UI code.

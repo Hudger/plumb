@@ -47,6 +47,8 @@ struct Request {
 
 @derive(std.Json)
 struct Reply {
+    surveyPages: Vec<u64> = []
+    surveyNotes: str = ""
     share: SharedInfo = SharedInfo {}
     badges: Vec<Sprite> = []
     hits: Vec<Hit> = []
@@ -90,6 +92,10 @@ fn fit(mut s: State) {
 
 fn scope_report(mut s: State) {
     let sheet = if s.tab == "takeoff" { s.sheet } else { 0u64 }
+    if !s.survey_pages.is_empty() && !s.summary.is_empty() {
+        s.report=plan.report(s.preview,sheet,s.bid,"")
+        return
+    }
     if (s.tab=="summary" || s.tab=="estimate") && !s.report_area.is_empty() {
         s.report=plan.delivery_report(s.project,sheet,s.bid,s.report_area)
     } else {
@@ -132,6 +138,7 @@ fn accept_record(mut s: State, reply: Reply, op: str) {
     s.hits.clear()
     s.points.clear()
     s.summary = ""
+    clear_survey(mut s)
     s.candidates.clear()
     s.preview = plan.Project {}
     panel(mut s,"")
@@ -159,7 +166,7 @@ priv fn artwork(s: State, p: plan.Project, editing: bool = true) -> str {
             if page.id!=s.sheet {continue}
             let r=std.num.min(page.width,page.height)*0.024
             for i in 0..s.candidates.len() {
-                if value(s,"omit-$i")=="yes" {continue}
+                if value(s,"omit-$i")=="yes" || s.candidates[i].sheet!=s.sheet {continue}
                 let pt=s.candidates[i].points[0]
                 let x=std.num.clamp(pt.x+r*1.35,r,page.width-r)
                 let y=std.num.clamp(pt.y-r*1.35,r,page.height-r)
@@ -199,6 +206,9 @@ fn paint_sheet(mut s: State, mut r: ui.app.Runner<u64,Msg>, mut child: std.sys.I
         }
     })
     s.image = id
+    if !s.survey_pages.is_empty() && !id.is_none() && !s.survey_seen.contains(s.sheet) {
+        s.survey_seen.push(s.sheet)
+    }
 }
 
 fn review_matches(mut s: State) {
@@ -222,6 +232,22 @@ fn review_matches(mut s: State) {
     }
 }
 
+fn clear_survey(mut s:State) {
+    s.survey_pages.clear()
+    s.survey_seen.clear()
+    s.survey_source=plan.Project {}
+    s.survey_notes=""
+    s.survey_total=0
+    s.survey_before=0
+}
+
+fn survey_ready(s:State) -> bool {
+    for n in s.survey_pages {
+        if !s.survey_seen.contains(s.project.sheets[n-1].id) {return false}
+    }
+    true
+}
+
 fn preview_items(mut s: State) {
     let marks: Vec<plan.Mark>=[]
     for i in 0..s.candidates.len() {
@@ -231,37 +257,61 @@ fn preview_items(mut s: State) {
         s.preview=s.project.clone()
         s.summary="No items selected. Include a measurement or discard the draft."
     } else {
-        let checked=desk.review_items(s.project,s.sheet,s.bid,marks)
+        let checked=if s.survey_pages.is_empty() {desk.review_items(s.project,s.sheet,s.bid,marks)}
+            else {desk.review_takeoff(s.project,s.bid,s.survey_source,marks)}
         if !checked.error.is_empty() {
             s.error=checked.error.clone()
             s.summary="No valid preview. Change the selection or discard the draft."
             s.preview=s.project.clone()
+            if !s.survey_pages.is_empty() {
+                s.survey_total=s.survey_before
+                scope_report(mut s)
+            }
             s.refresh=true
             return
         }
         s.preview=checked.project.clone()
         s.summary=checked.summary.clone()
     }
+    if !s.survey_pages.is_empty() {
+        s.survey_total=plan.report(s.preview,0,s.bid,"").total
+        scope_report(mut s)
+    }
     s.selected.clear()
     s.refresh=true
 }
 
-fn begin_preview(mut s: State, draft: plan.Project) {
+fn begin_preview(mut s: State, draft: plan.Project, pages:Vec<u64> = [], notes:str = "") {
     let problem=plan.validate(draft)
     if !problem.is_empty() { s.error=problem.clone(); return }
     let count=s.project.marks.len()
-    if draft.marks.len()<=count || draft.marks.len()>count+30 { s.error="No usable draft items."; return }
+    let limit=if pages.is_empty() {30u64} else {500u64}
+    if draft.marks.len()<=count || draft.marks.len()>count+limit || pages.len()>12 { s.error="No usable draft items."; return }
+    let allowed:Vec<u64>=[]
+    for n in pages {
+        if n==0 || n>s.project.sheets.len() || allowed.contains(s.project.sheets[n-1].id) {s.error="Invalid drawing set.";return}
+        allowed.push(s.project.sheets[n-1].id)
+    }
+    if allowed.is_empty() {allowed.push(s.sheet)}
     for i in 0..count {
         if draft.marks[i].id!=s.project.marks[i].id {s.error="The draft no longer matches this project.";return}
     }
     for i in count..draft.marks.len() {
-        if draft.marks[i].sheet!=s.sheet || draft.marks[i].bid!=s.bid || draft.marks[i].points.is_empty() {
+        if !allowed.contains(draft.marks[i].sheet) || draft.marks[i].bid!=s.bid || draft.marks[i].points.is_empty() {
             s.error="The draft does not match this sheet and bid."
             return
         }
     }
     s.candidates.clear()
     for i in count..draft.marks.len() { s.candidates.push(draft.marks[i].clone()) }
+    clear_survey(mut s)
+    if !pages.is_empty() {
+        s.survey_pages=pages.clone()
+        s.survey_source=draft.clone()
+        s.survey_notes=notes.clone()
+        s.survey_before=plan.report(s.project,0,s.bid,"").total
+        s.sheet=allowed[0]
+    }
     panel(mut s,"proposal")
     s.preview_rev=s.rev
     s.tab="takeoff"
@@ -286,7 +336,15 @@ fn accept_chat(mut s:State, chat:desk.ChatView, verb:str) {
         edit(mut s,"propose","no")
         edit(mut s,"vision","no")
     }
-    if verb=="send" {edit(mut s,"vision","no")}
+    if verb=="send" || !chat.includeContext {
+        if value(s,"full")=="yes" {
+            edit(mut s,"propose","no")
+            edit(mut s,"includeContext","no")
+            s.chat.includeContext=false
+        }
+        edit(mut s,"full","no")
+        edit(mut s,"vision","no")
+    }
     if verb=="custom-endpoint" {edit(mut s,"api_key","")}
     if verb=="model-select" || verb=="open-custom" {
         for key in ["name","model","protocol","url","api_key"] {s.fields.remove(key)}
@@ -352,9 +410,11 @@ fn dispatch(mut s: State, mut child: std.sys.IoChild) {
         if !error.is_empty() { s.error = error.clone(); return }
         req.action = s.action.clone()
     } else if op == "approve" {
+        if !survey_ready(s) || s.refresh {s.error="Open each proposed sheet before approving.";return}
         if s.summary.is_empty() || s.preview_rev != s.rev { s.error = "The drawing changed. Ask for a new proposal."; return }
         if s.preview.marks.len()<=s.project.marks.len() || s.image.is_none() { s.error="Review at least one visible measurement first."; return }
-        let confirm=call_host(mut child,Request {op:"confirm",argument:"Apply these proposed measurements?\n${s.summary}"})
+        let prompt=if s.survey_pages.is_empty() {"Apply these proposed measurements?\n${s.summary}"} else {survey_confirmation(s)}
+        let confirm=call_host(mut child,Request {op:"confirm",argument:prompt})
         if confirm.status!="ok" { s.error=confirm.error.clone(); return }
         req.op = "save"
         req.project = s.preview.clone()
@@ -410,7 +470,7 @@ fn dispatch(mut s: State, mut child: std.sys.IoChild) {
         accept_chat(mut s,reply.chat,req.argument)
         if s.chat_open && s.panel.is_empty() && s.error==s.chat.error {s.error=""}
         if !reply.summary.is_empty() {
-            begin_preview(mut s,reply.project)
+            begin_preview(mut s,reply.project,reply.surveyPages,reply.surveyNotes)
         }
         return
     }

@@ -1,0 +1,115 @@
+namespace plan
+
+priv fn dsa_t_rows(w: u64, h: u64, marks: Vec<(u64,u64)>) -> Vec<str> {
+    let cells: Vec<u8> = Vec.filled(w * h, 46)
+    for m in marks {
+        cells[m.1 * w + m.0] = 35
+    }
+    let rows: Vec<str> = []
+    for y in 0..h {
+        let row = cells.slice(y * w, (y + 1) * w)
+        rows.push(std.text.from_utf8_lossy(row.view_of()))
+    }
+    rows
+}
+
+priv fn dsa_t_hline(mut marks: Vec<(u64,u64)>, y: u64, x0: u64, x1: u64) {
+    let x = x0
+    while x <= x1 {
+        marks.push((x, y))
+        x += 1
+    }
+}
+
+priv fn dsa_t_vline(mut marks: Vec<(u64,u64)>, x: u64, y0: u64, y1: u64) {
+    let y = y0
+    while y <= y1 {
+        marks.push((x, y))
+        y += 1
+    }
+}
+
+test "anchors finds thick H and V strokes in raw coordinates" {
+    let marks: Vec<(u64,u64)> = []
+    dsa_t_hline(mut marks, 20, 10, 59)
+    dsa_t_hline(mut marks, 21, 10, 59)
+    dsa_t_vline(mut marks, 30, 10, 69)
+    dsa_t_vline(mut marks, 31, 10, 69)
+    let rows = dsa_t_rows(100, 80, marks)
+    let out = drawing_anchors(rows, 1000.0, 800.0)
+    assert out == "V x=310 y=100..700\nH y=210 x=100..600"
+}
+
+test "anchors rescales, bridges one-cell gaps and ignores noise" {
+    let marks: Vec<(u64,u64)> = []
+    let x: u64 = 10
+    while x <= 59 {
+        if x != 30 { marks.push((x, 20)) }
+        x += 1
+    }
+    let x2: u64 = 10
+    while x2 <= 59 {
+        if x2 != 30 && x2 != 31 { marks.push((x2, 40)) }
+        x2 += 1
+    }
+    marks.push((70, 5))
+    marks.push((80, 10))
+    marks.push((90, 50))
+    marks.push((20, 30))
+    let rows = dsa_t_rows(100, 60, marks)
+    let out = drawing_anchors(rows, 500.0, 600.0)
+    assert out == "H y=205 x=50..300\nH y=405 x=160..300\nH y=405 x=50..150"
+}
+
+test "anchors caps at 50 strongest strokes in stable order" {
+    let marks: Vec<(u64,u64)> = []
+    let i: u64 = 0
+    while i < 60 {
+        dsa_t_hline(mut marks, 2 * i + 1, 5, 19 + i)
+        i += 1
+    }
+    let rows = dsa_t_rows(320, 140, marks)
+    let out = drawing_anchors(rows, 3200.0, 1400.0)
+    assert out.split("\n").len() == 50
+    assert out.starts_with("H y=1195 x=50..790\n")
+    assert out.ends_with("H y=215 x=50..300")
+    assert out.len() < 3000
+}
+
+test "anchors rejects empty bad busy and inadequate input" {
+    let empty: Vec<str> = []
+    assert drawing_anchors(empty, 100.0, 100.0) == ""
+    assert drawing_anchors(dsa_t_rows(20, 20, []), 0.0, 100.0) == ""
+    assert drawing_anchors(dsa_t_rows(10, 10, []), 100.0, 100.0) == ""
+    let uneven: Vec<str> = ["....", "....."]
+    assert drawing_anchors(uneven, 100.0, 100.0) == ""
+
+    let bad: Vec<(u64,u64)> = [(4, 4)]
+    let bad_rows = dsa_t_rows(20, 20, bad)
+    assert drawing_anchors(bad_rows, 200.0, 200.0) == ""
+    let mut_bad: Vec<str> = []
+    for i in 0..20 {
+        if i == 10 {
+            mut_bad.push("###*################")
+        } else {
+            mut_bad.push("####################")
+        }
+    }
+    assert drawing_anchors(mut_bad, 200.0, 200.0) == ""
+
+    let full: Vec<(u64,u64)> = []
+    let y: u64 = 0
+    while y < 20 {
+        let x: u64 = 0
+        while x < 20 {
+            full.push((x, y))
+            x += 1
+        }
+        y += 1
+    }
+    assert drawing_anchors(dsa_t_rows(20, 20, full), 200.0, 200.0) == ""
+
+    let short: Vec<(u64,u64)> = []
+    dsa_t_hline(mut short, 30, 10, 12)
+    assert drawing_anchors(dsa_t_rows(100, 60, short), 1000.0, 600.0) == ""
+}

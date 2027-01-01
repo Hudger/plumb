@@ -51,6 +51,7 @@ const READ_ONLY_ACTIONS = new Set([
   'read', 'form', 'csv', 'tiles', 'search', 'find-symbols', 'suggest', 'detail-links',
   'validate', 'sample', 'rate-template', 'exchange', 'sync-choice',
   'chat-context', 'chat', 'workbook', 'estimate-pdf', 'page-range', 'trace-rooms', 'propose', 'takeoff-context',
+  'survey-context', 'drawing-anchors', 'full-takeoff',
 ]);
 
 const RENDER_MODES = new Set(['base', 'both', 'revision']);

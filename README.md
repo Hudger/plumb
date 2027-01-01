@@ -108,7 +108,11 @@ Open **Assistant → Providers** (the sliders icon) to use a ChatGPT sign-in thr
 
 </details>
 
-**Plan a takeoff** starts with coordinates. To measure directly from the drawing, use a vision-capable model and choose **Attach drawing for this turn**. Plumb asks before sending the entire base sheet, including its title block. Try “Trace the patios as paving and count the area drains.” Plumb checks the geometry, calculates the price and shows the marks on the plan. Exclude bad suggestions or discard the draft. Nothing is added until you approve. The conversation screenshots use a local test endpoint and fictional project.
+**Plan a takeoff → Full takeoff** works through a set of verified drawings. Try “Measure the paving net of planting beds, trace the edging and count the trees.” A vision model measures and checks each sheet. Plumb calculates the quantities and price locally. Open every sheet to review the marks, exclude mistakes and check missing rates before saving one revision.
+
+![A two-sheet landscape takeoff in review. Check the terrace cutout, stepped edging and individual trees before saving.](docs/readme/full-takeoff.png)
+
+For one quick **Single pass**, send coordinates or choose **Attach drawing for this turn**. Plumb asks before sending entire base sheets, including title blocks. Nothing is added until you approve. The screenshots use a local test endpoint and fictional projects. [Try the two-sheet example](docs/guide.md#try-the-two-sheet-example) with or without a model account.
 
 **Prefer to stay offline?** On a calibrated plan, choose **More → Trace enclosed rooms** and select an area condition. Plumb looks for closed outlines on the original sheet without sending anything. Inspect the results for open doorways, furniture and interior voids.
 

@@ -140,6 +140,24 @@ priv struct AgWorkbookOut {
 }
 
 @derive(std.Json)
+priv struct AgPreviewOut {
+    pub project_id: str = ""
+    pub rev: u64 = 0
+    pub bid: u64 = 0
+    pub applied: bool = false
+    pub error: str = ""
+    pub summary: str = ""
+    pub counts: AgCounts = AgCounts {}
+    pub report: plan.Report = plan.Report {}
+}
+
+priv struct AgPreviewArgs {
+    project_id: Option<str>,
+    bid: u64,
+    raw: str,
+}
+
+@derive(std.Json)
 priv struct AgTileLayoutOut {
     pub project_id: str = ""
     pub rev: u64 = 0
@@ -268,6 +286,27 @@ priv fn ag_check_keys(raw: str, allowed: [str]) -> bool {
         }
     }
     true
+}
+
+priv fn ag_preview_args(raw: str) -> Option<AgPreviewArgs> {
+    let cur = std.json.Cursor.new(raw)
+    let project_id = cur.opt_str("project_id") catch { std.json.Bad => return .None }
+    let bid_opt = cur.opt_u64("bid") catch { std.json.Bad => return .None }
+    let bid = bid_opt ?? 0u64
+    let found = cur.get_field("sheets") catch { std.json.Bad => return .None }
+    let .Some(sheets) = found else { return .None }
+    let kind = sheets.kind() catch { std.json.Bad => return .None }
+    match kind {
+        .Array => {},
+        _ => return .None,
+    }
+    let bytes = sheets.raw() catch { std.json.Bad => return .None }
+    let text = std.text.from_utf8_slice(bytes) catch { std.Malformed => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"sheets\":")
+    out.push_str(text)
+    out.push_str("}")
+    .Some(AgPreviewArgs { project_id, bid, raw: out.into_str_lossy() })
 }
 
 priv fn ag_bid_accepted(p: plan.Project, id: u64) -> bool {
@@ -503,6 +542,10 @@ priv fn ag_action_schema_json() -> str {
     "{\"type\":\"object\",\"properties\":{\"op\":{\"type\":\"string\"},\"id\":{\"type\":\"integer\",\"minimum\":0},\"sheet\":{\"type\":\"integer\",\"minimum\":0},\"condition\":{\"type\":\"integer\",\"minimum\":0},\"parent\":{\"type\":\"integer\",\"minimum\":0},\"bid\":{\"type\":\"integer\",\"minimum\":0},\"points\":{\"type\":\"array\",\"maxItems\":4096,\"items\":{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"number\"},\"y\":{\"type\":\"number\"}},\"required\":[\"x\",\"y\"],\"additionalProperties\":false}},\"ids\":{\"type\":\"array\",\"maxItems\":100,\"items\":{\"type\":\"integer\",\"minimum\":0}},\"fields\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"}}},\"required\":[\"op\"],\"additionalProperties\":false}"
 }
 
+priv fn ag_preview_schema_json() -> str {
+    "{\"type\":\"object\",\"properties\":{\"project_id\":{\"type\":\"string\",\"description\":\"Optional guard; must match the granted project ID.\"},\"bid\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Optional bid option id; default 0 (base scope).\"},\"sheets\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":12,\"description\":\"One entry per distinct verified sheet; up to 500 marks total.\",\"items\":{\"type\":\"object\",\"properties\":{\"sheet\":{\"type\":\"integer\",\"minimum\":1},\"items\":{\"type\":\"array\",\"maxItems\":500,\"items\":{\"type\":\"object\",\"properties\":{\"kind\":{\"type\":\"string\",\"enum\":[\"area\",\"line\",\"count\"]},\"condition\":{\"type\":\"string\",\"minLength\":1,\"description\":\"Condition name. New names are created unpriced in the preview draft only.\"},\"points\":{\"type\":\"array\",\"minItems\":1,\"items\":{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"number\"},\"y\":{\"type\":\"number\"}},\"required\":[\"x\",\"y\"],\"additionalProperties\":false}},\"holes\":{\"type\":\"array\",\"items\":{\"type\":\"array\",\"minItems\":3,\"items\":{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"number\"},\"y\":{\"type\":\"number\"}},\"required\":[\"x\",\"y\"],\"additionalProperties\":false}}},\"area\":{\"type\":\"string\",\"description\":\"Optional bid area location.\"}},\"required\":[\"kind\",\"condition\",\"points\"],\"additionalProperties\":false}},\"issues\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"sheet\",\"items\"],\"additionalProperties\":false}}},\"required\":[\"sheets\"],\"additionalProperties\":false}"
+}
+
 priv fn ag_catalog() -> mcp.Catalog fails { mcp.Error } {
     let inspect_project = mcp.Tool.new(
         "inspect_project",
@@ -540,6 +583,12 @@ priv fn ag_catalog() -> mcp.Catalog fails { mcp.Error } {
         mcp.Schema.parse("{\"type\":\"object\",\"properties\":{\"project_id\":{\"type\":\"string\",\"description\":\"Optional guard; must match the granted project ID.\"},\"mark_id\":{\"type\":\"integer\",\"minimum\":0},\"width\":{\"type\":\"number\"},\"height\":{\"type\":\"number\"},\"offset_x\":{\"type\":\"number\"},\"offset_y\":{\"type\":\"number\"}},\"additionalProperties\":false}")?,
     ).with_title("Tile layout").with_annotations(ag_tool_read_only())
 
+    let preview_takeoff = mcp.Tool.new(
+        "preview_takeoff",
+        "Dry-run a structured multi-sheet takeoff proposal on the granted project via desk.full_takeoff. Provide sheets with sheet id, items (kind area/line/count, condition name, points, optional holes and area) and optional issues. New condition names are created unpriced in the draft only. Strict unknown fields; 1-12 distinct verified sheets; up to 500 marks. Returns the unchanged rev, draft counts and report for bid, summary, error, and applied=false. Never saves, returns no artwork, and makes no external calls.",
+        mcp.Schema.parse(ag_preview_schema_json())?,
+    ).with_title("Preview takeoff").with_annotations(ag_tool_read_only())
+
     let action_schema = ag_action_schema_json()
     let validate_action = mcp.Tool.new(
         "validate_action",
@@ -554,7 +603,7 @@ priv fn ag_catalog() -> mcp.Catalog fails { mcp.Error } {
     ).with_title("Apply action").with_annotations(ag_tool_write())
 
     mcp.Catalog.new(mcp.Catalog.Spec {
-        tools: [inspect_project, inspect_marks, read_estimate, export_csv, export_workbook, tile_layout, validate_action, apply_action],
+        tools: [inspect_project, inspect_marks, read_estimate, export_csv, export_workbook, tile_layout, preview_takeoff, validate_action, apply_action],
     })?
 }
 
@@ -806,6 +855,20 @@ priv fn ag_handle_call_message(
             }
             std.json.encode<AgResponse>(AgResponse { kind: "need_project", session: state })
         }
+        "preview_takeoff" => {
+            if !ag_check_keys(call.arguments_raw, ["project_id", "bid", "sheets"]) {
+                return ag_reply_error(mut s, req.session, call.id, "Unknown argument in preview_takeoff.")
+            }
+            let parsed = ag_preview_args(call.arguments_raw)
+            let .Some(args) = parsed else {
+                return ag_reply_error(mut s, req.session, call.id, "Invalid arguments for preview_takeoff: provide a sheets array and a non-negative bid.")
+            }
+            let scope_err = ag_check_scope(req.access, args.project_id)
+            if !scope_err.is_empty() {
+                return ag_reply_error(mut s, req.session, call.id, scope_err)
+            }
+            std.json.encode<AgResponse>(AgResponse { kind: "need_project", session: state })
+        }
         "validate_action" => {
             if !ag_check_keys(call.arguments_raw, ["project_id", "action"]) {
                 return ag_reply_error(mut s, req.session, call.id, "Unknown argument in validate_action.")
@@ -967,6 +1030,29 @@ priv fn ag_handle_call_execute(
                 layout,
             }
             ag_reply_structured<AgTileLayoutOut>(mut s, req.session, call.id, out)
+        }
+        "preview_takeoff" => {
+            let parsed = ag_preview_args(call.arguments_raw)
+            let .Some(args) = parsed else {
+                return ag_reply_error(mut s, req.session, call.id, "Invalid arguments for preview_takeoff: provide a sheets array and a non-negative bid.")
+            }
+            let scope_err = ag_check_scope(req.access, args.project_id)
+            if !scope_err.is_empty() {
+                return ag_reply_error(mut s, req.session, call.id, scope_err)
+            }
+            let proposal = full_takeoff(req.project, args.bid, args.raw)
+            let report = plan.report(proposal.project, 0, args.bid, "")
+            let out = AgPreviewOut {
+                project_id: req.access.project_id.clone(),
+                rev: req.rev,
+                bid: args.bid,
+                applied: false,
+                error: proposal.error.clone(),
+                summary: proposal.summary.clone(),
+                counts: ag_counts(proposal.project),
+                report,
+            }
+            ag_reply_structured<AgPreviewOut>(mut s, req.session, call.id, out)
         }
         "validate_action" => {
             let args = std.json.decode_bytes<AgValidateArgs>(call.arguments_raw) catch {

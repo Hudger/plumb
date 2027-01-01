@@ -8,12 +8,12 @@ const { DatabaseSync } = require('node:sqlite');
 
 const controls = /[\u0000-\u001f\u007f]/;
 const secureBackends = new Set(['keychain_access', 'dpapi', 'gnome_libsecret', 'kwallet', 'kwallet5', 'kwallet6']);
-const receiptModes = new Set(['chat', 'quantities', 'geometry', 'drawing']);
+const receiptModes = new Set(['chat', 'quantities', 'geometry', 'drawing', 'survey']);
 
 function cleanReceipt(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid receipt');
   const keys = Object.keys(value);
-  if (keys.length !== 5 || !['mode', 'historyCount', 'rev', 'sheet', 'model'].every(key => keys.includes(key))) {
+  if (keys.length !== (value.mode === 'survey' ? 7 : 5) || !['mode', 'historyCount', 'rev', 'sheet', 'model'].every(key => keys.includes(key))) {
     throw new Error('Invalid receipt');
   }
   const { mode, historyCount, rev, sheet, model } = value;
@@ -25,7 +25,15 @@ function cleanReceipt(value) {
   if (typeof model !== 'string' || !model.trim() || model.length > 128 || controls.test(model)) {
     throw new Error('Invalid receipt');
   }
-  return { mode, historyCount, rev, sheet, model: model.trim() };
+  const result = { mode, historyCount, rev, sheet, model: model.trim() };
+  if (mode === 'survey') {
+    const {pages,calls}=value;
+    if (historyCount || sheet || !Array.isArray(pages) || !pages.length || pages.length>12 ||
+        !pages.every(n=>Number.isInteger(n) && n>=1 && n<=10000) || new Set(pages).size!==pages.length ||
+        !Number.isInteger(calls) || calls<pages.length*2 || calls>pages.length*3) throw new Error('Invalid receipt');
+    Object.assign(result,{pages,calls});
+  }
+  return result;
 }
 
 function storedReceipt(value) {

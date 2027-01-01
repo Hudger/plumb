@@ -21,6 +21,10 @@ priv fn header(mut v: ui.View<Msg>, s: State, width: f32) {
 }
 
 priv fn rail(mut v: ui.View<Msg>, s: State) {
+    if !s.survey_pages.is_empty() {
+        survey_rail(mut v,s)
+        return
+    }
     v.col("rail",ui.Box {w:.Fixed {pt:256.0},h:.Fill,pad:ui.Insets.xy(14.0,15.0),gap:10.0}) { mut v =>
         v.scroll("index",ui.Box.fill()) { mut v =>
             v.col("sections",ui.Box {gap:5.0}) { mut v =>
@@ -242,26 +246,53 @@ priv fn options(mut v: ui.View<Msg>, s: State) {
         }
         menu_item(mut v,s,"condition","New condition")
     } else if s.panel=="proposal" {
-        text(mut v,s,"title","Proposed measurements",18.0)
+        let full=!s.survey_pages.is_empty()
         let lines=s.summary.split("\n")
         let n=lines.len()
         let total=if n>=4 {"${lines[0]}\n${lines[n-2]}\n${lines[n-1]}"} else {s.summary.clone()}
-        paragraph(mut v,s,"summary",total,"ink")
-        paragraph(mut v,s,"preview","Choose a measurement to zoom in. Check its edges, scale and any openings before saving.")
+        if full {
+            let included=s.preview.marks.len()-s.project.marks.len()
+            text(mut v,s,"caption","Draft bid  ·  $included of ${s.candidates.len()} marks",13.0,"muted")
+            text(mut v,s,"summary",plan.money(s.survey_total),26.0)
+            let scope=if s.bid==0 {"Base bid"} else {"Bid option ${s.bid}"}
+            text(mut v,s,"before","$scope before  ·  ${plan.money(s.survey_before)}",13.0,"muted")
+            divider(mut v,s,"summary-rule")
+            paragraph(mut v,s,"preview",if survey_ready(s) {"Check each mark before saving."} else {"Open each sheet to review its measurements."})
+            for number in s.survey_pages {
+                let page=s.project.sheets[number-1]
+                let state=if page.id==s.sheet {"Viewing"} else if s.survey_seen.contains(page.id) {"Seen"} else {"Open"}
+                let label=cnv_fit(mut v,"$state · $number. ${page.name}",290.0,13.0)
+                button(mut v,s,"page-$number",label,"review-page",number,active(page.id==s.sheet),true)
+            }
+            if !s.survey_notes.is_empty() {
+                text(mut v,s,"uncertain","Check on the drawings",14.0,"amber")
+                paragraph(mut v,s,"notes",s.survey_notes,"ink")
+            }
+            for line in lines {
+                if line.starts_with("Missing rates") {paragraph(mut v,s,"unpriced",line,"amber")}
+            }
+        } else {
+            text(mut v,s,"title","Proposed measurements",18.0)
+            paragraph(mut v,s,"summary",total,"ink")
+            paragraph(mut v,s,"preview","Choose a measurement to zoom in. Check its edges, scale and any openings before saving.")
+        }
         if !s.error.is_empty() { paragraph(mut v,s,"error",s.error,"red") }
-        if s.preview.marks.len()>s.project.marks.len() && !s.image.is_none() {
+        if s.preview.marks.len()>s.project.marks.len() && !s.image.is_none() && survey_ready(s) {
             button(mut v,s,"approve","Apply proposal","approve",0,"primary",true)
         }
         button(mut v,s,"discard","Discard","discard",0,"",true)
         for i in 0..s.candidates.len() {
             let m=s.candidates[i]
+            if m.sheet!=s.sheet {continue}
             let omitted=value(s,"omit-$i")=="yes"
-            let qty=plan.measure(s.project,m)
-            let name=for c in s.project.conditions {if c.id==m.condition {break c.name.clone()}} else {m.kind.clone()}
+            let source=if full {s.survey_source} else {s.project}
+            let qty=plan.measure(source,m)
+            let name=for c in source.conditions {if c.id==m.condition {break c.name.clone()}} else {m.kind.clone()}
             divider(mut v,s,"rule-$i")
             v.row("item-$i",ui.Box {align:.Center,gap:4.0}) {mut v =>
                 v.col("measurement",ui.Box {w:.Fill}) {mut v =>
-                    button(mut v,s,"zoom","${i+1}. $name","zoom-draft",i,active(!omitted),true)
+                    let label=cnv_fit(mut v,"${i+1}. $name",194.0,13.0)
+                    button(mut v,s,"zoom",label,"zoom-draft",i,active(!omitted),true)
                     text(mut v,s,"qty","   ${plan.number(qty.qty)} ${qty.unit}",13.0,"muted")
                 }
                 button(mut v,s,"toggle",if omitted {"Include"} else {"Exclude"},"toggle-draft",i)
