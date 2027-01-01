@@ -1,0 +1,623 @@
+namespace studio
+
+// Read-only drawing review windows. The editor keeps window id 0; up to two
+// independent review windows use ids 1 and 2. Each review window owns its
+// sheet selection, zoom/pan and GPU image; accepted revisions repaint saved
+// drawings only, never the editor's draft or proposal preview.
+
+const RV_MAX: u64 = 2u64
+
+struct ReviewWindow {
+    open: bool = false
+    closing: bool = false
+    handle: u64 = 0u64
+    sheet: u64 = 0u64
+    zoom: f64 = 1.0
+    pan_x: f64 = 0.0
+    pan_y: f64 = 0.0
+    image: ui.ImageId = ui.ImageId.none()
+    image_sheet: u64 = 0u64
+    image_rev: u64 = 0u64
+    image_bid: u64 = 0u64
+    image_project: str = ""
+    rev: u64 = 0u64
+    bid: u64 = 0u64
+    project: str = ""
+    legend: bool = false
+    mode: str = ""
+    dirty: bool = false
+    error: str = ""
+    dragging: bool = false
+    drag_x: f64 = 0.0
+    drag_y: f64 = 0.0
+}
+
+fn rv_init(mut s: State) {
+    if s.reviews.len() == 0u64 {
+        s.reviews.push(ReviewWindow {})
+        s.reviews.push(ReviewWindow {})
+    } else if s.reviews.len() < RV_MAX {
+        s.reviews.push(ReviewWindow {})
+    }
+}
+
+priv fn rv_slot(wid: u64) -> Option<u64> {
+    if wid >= 1u64 && wid <= RV_MAX { return .Some(wid - 1u64) }
+    .None
+}
+
+priv fn rv_sheet_exists(project: plan.Project, sheet: u64) -> bool {
+    if sheet == 0u64 { return false }
+    for page in project.sheets {
+        if page.id == sheet { return true }
+    }
+    false
+}
+
+priv fn rv_sheet_name(project: plan.Project, sheet: u64) -> str {
+    for page in project.sheets {
+        if page.id == sheet { return page.name.clone() }
+    }
+    ""
+}
+
+priv fn rv_sheet_size(project: plan.Project, sheet: u64) -> (f64, f64) {
+    for page in project.sheets {
+        if page.id == sheet && page.width > 0.0 && page.height > 0.0 {
+            return (page.width, page.height)
+        }
+    }
+    (1200.0, 840.0)
+}
+
+priv fn rv_fixed(value: f64) -> str {
+    if !value.is_finite() { return "0" }
+    let scaled = (value * 1000.0).to_i64()
+    return "${scaled}"
+}
+
+priv fn rv_parse_fixed(token: str) -> f64 {
+    let scaled = std.num.parse_i64(token) catch {
+        std.Malformed => 0i64
+        std.Overflow => 0i64
+    }
+    scaled.to_f64() / 1000.0
+}
+
+priv fn rv_fit(mut s: State, ix: u64) {
+    s.reviews[ix].zoom = 1.0
+    s.reviews[ix].pan_x = 0.0
+    s.reviews[ix].pan_y = 0.0
+}
+
+priv fn rv_reset_image_meta(mut s: State, ix: u64) {
+    s.reviews[ix].image = ui.ImageId.none()
+    s.reviews[ix].image_sheet = 0u64
+    s.reviews[ix].image_rev = 0u64
+    s.reviews[ix].image_bid = 0u64
+    s.reviews[ix].image_project = ""
+}
+
+priv fn rv_window_gone(mut s: State, ix: u64) {
+    s.reviews[ix].handle = 0u64
+    rv_reset_image_meta(mut s, ix)
+    s.reviews[ix].dragging = false
+    if s.reviews[ix].closing { s.reviews[ix].closing = false }
+    if s.reviews[ix].open { s.reviews[ix].open = false }
+}
+
+fn rv_can_open(s: State) -> bool {
+    for ix in 0..s.reviews.len() {
+        if !s.reviews[ix].open && !s.reviews[ix].closing { return true }
+    }
+    return s.reviews.len() < RV_MAX
+}
+
+// Handles review-only controls and the File > New review window action.
+// Returns true when the message was consumed so the editor action table stays
+// unchanged.
+fn rv_activate(mut s: State, op: str, id: u64) -> bool {
+    if op == "review-window" {
+        if s.chat.busy || !s.summary.is_empty() || !s.command.is_empty() {return true}
+        rv_init(mut s)
+        let slot = 0u64
+        let found = false
+        for ix in 0..s.reviews.len() {
+            if !found && !s.reviews[ix].open && !s.reviews[ix].closing {
+                slot = ix
+                found = true
+            }
+        }
+        if !found {
+            s.status = "Close a review window before opening another."
+            return true
+        }
+        s.reviews[slot].open = true
+        s.reviews[slot].closing = false
+        s.reviews[slot].sheet = s.sheet
+        s.reviews[slot].zoom = 1.0
+        s.reviews[slot].pan_x = 0.0
+        s.reviews[slot].pan_y = 0.0
+        s.reviews[slot].rev = s.rev
+        s.reviews[slot].bid = s.bid
+        s.reviews[slot].project = s.id.clone()
+        s.reviews[slot].legend = s.legend
+        s.reviews[slot].mode = s.mode.clone()
+        s.reviews[slot].dirty = true
+        s.reviews[slot].error = ""
+        s.reviews[slot].dragging = false
+        rv_reset_image_meta(mut s, slot)
+        s.review_redraw = true
+        panel(mut s, "")
+        return true
+    }
+    if !op.starts_with("rv:") { return false }
+    rv_init(mut s)
+    let parts = op.split(":")
+    if parts.len() < 3u64 { return true }
+    let wid = std.num.parse_u64(parts[1]) catch {
+        std.Malformed => return true
+        std.Overflow => return true
+    }
+    let .Some(ix) = rv_slot(wid) else { return true }
+    if ix >= s.reviews.len() { return true }
+    let cmd = parts[2]
+    if cmd == "close" {
+        s.reviews[ix].open = false
+        s.reviews[ix].closing = true
+        s.reviews[ix].dirty = false
+        s.reviews[ix].dragging = false
+        s.reviews[ix].error = ""
+        s.review_redraw = true
+        return true
+    }
+    if cmd == "page" {
+        if rv_sheet_exists(s.project, id) {
+            s.reviews[ix].sheet = id
+            rv_fit(mut s, ix)
+            s.reviews[ix].dirty = true
+            s.reviews[ix].error = ""
+            s.reviews[ix].dragging = false
+            s.review_redraw = true
+        }
+        return true
+    }
+    if cmd == "prev" || cmd == "next" {
+        let count = s.project.sheets.len()
+        if count > 0u64 {
+            let current = 0u64
+            let found = false
+            for i in 0..count {
+                if s.project.sheets[i].id == s.reviews[ix].sheet {
+                    current = i
+                    found = true
+                }
+            }
+            let target = 0u64
+            if !found {
+                target = 0u64
+            } else if cmd == "next" {
+                target = if current + 1u64 < count { current + 1u64 } else { 0u64 }
+            } else {
+                target = if current > 0u64 { current - 1u64 } else { count - 1u64 }
+            }
+            s.reviews[ix].sheet = s.project.sheets[target].id
+            rv_fit(mut s, ix)
+            s.reviews[ix].dirty = true
+            s.reviews[ix].error = ""
+            s.reviews[ix].dragging = false
+            s.review_redraw = true
+        }
+        return true
+    }
+    if cmd == "zoom-in" {
+        s.reviews[ix].zoom = std.num.min(64.0, s.reviews[ix].zoom * 1.2)
+        s.review_redraw = true
+        return true
+    }
+    if cmd == "zoom-out" {
+        s.reviews[ix].zoom = std.num.max(0.1, s.reviews[ix].zoom / 1.2)
+        s.review_redraw = true
+        return true
+    }
+    if cmd == "fit" {
+        rv_fit(mut s, ix)
+        s.review_redraw = true
+        return true
+    }
+    if cmd == "pan-left" || cmd == "pan-right" || cmd == "pan-up" || cmd == "pan-down" {
+        let (sw, sh) = rv_sheet_size(s.project, s.reviews[ix].sheet)
+        let z = std.num.max(s.reviews[ix].zoom, 0.1)
+        let dx = sw * 0.15 / z
+        let dy = sh * 0.15 / z
+        if cmd == "pan-left" { s.reviews[ix].pan_x -= dx }
+        if cmd == "pan-right" { s.reviews[ix].pan_x += dx }
+        if cmd == "pan-up" { s.reviews[ix].pan_y -= dy }
+        if cmd == "pan-down" { s.reviews[ix].pan_y += dy }
+        s.review_redraw = true
+        return true
+    }
+    if cmd == "up" {
+        s.reviews[ix].dragging = false
+        return true
+    }
+    if (cmd == "down" || cmd == "drag") && parts.len() >= 5u64 {
+        let rx = rv_parse_fixed(parts[3])
+        let ry = rv_parse_fixed(parts[4])
+        if cmd == "down" {
+            s.reviews[ix].dragging = true
+            s.reviews[ix].drag_x = rx
+            s.reviews[ix].drag_y = ry
+        } else if s.reviews[ix].dragging {
+            s.reviews[ix].pan_x += rx - s.reviews[ix].drag_x
+            s.reviews[ix].pan_y += ry - s.reviews[ix].drag_y
+            s.review_redraw = true
+        }
+        return true
+    }
+    true
+}
+
+// Detects accepted project/revision changes without touching resources. Draft
+// previews never mutate s.project or s.rev, so they do not mark reviews dirty.
+priv fn rv_mark_sync(mut s: State) {
+    for ix in 0..s.reviews.len() {
+        if !s.reviews[ix].open || s.reviews[ix].closing { continue }
+        if s.reviews[ix].project != s.id {
+            s.reviews[ix].open = false
+            s.reviews[ix].closing = true
+            s.reviews[ix].dirty = false
+            s.reviews[ix].dragging = false
+            s.reviews[ix].error = ""
+            s.review_redraw = true
+            continue
+        }
+        let changed = false
+        if s.reviews[ix].rev != s.rev {
+            s.reviews[ix].rev = s.rev
+            changed = true
+        }
+        if s.reviews[ix].bid != s.bid {
+            s.reviews[ix].bid = s.bid
+            changed = true
+        }
+        if s.reviews[ix].legend != s.legend {
+            s.reviews[ix].legend = s.legend
+            changed = true
+        }
+        if s.reviews[ix].mode != s.mode {
+            s.reviews[ix].mode = s.mode.clone()
+            changed = true
+        }
+        if changed {
+            s.reviews[ix].dirty = true
+            s.reviews[ix].error = ""
+            s.review_redraw = true
+        }
+    }
+}
+
+fn rv_shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
+    sh.window_with(0u64, "Plumb", ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.Size { w: 1480.0, h: 960.0 } },
+        theme: if s.dark { .Dark } else { .Light }
+    })
+    for ix in 0..s.reviews.len() {
+        if !s.reviews[ix].open || s.reviews[ix].closing { continue }
+        let wid = ix + 1u64
+        sh.window_with(wid, rv_title(s, wid), ui.app.WindowSpec {
+            kind: .Standard {
+                initial_size: ui.Size { w: 1000.0, h: 720.0 },
+                min: .Some(ui.Size { w: 520.0, h: 380.0 }),
+                close: .Ask
+            },
+            theme: if s.dark { .Dark } else { .Light }
+        })
+        sh.on_close(.Act("rv:$wid:close", 0u64))
+    }
+}
+
+fn rv_title(s: State, wid: u64) -> str {
+    let .Some(ix) = rv_slot(wid) else { return "Plumb Review" }
+    if ix >= s.reviews.len() { return "Plumb Review" }
+    let name = rv_sheet_name(s.project, s.reviews[ix].sheet)
+    if name.is_empty() { return "Plumb Review" }
+    "Plumb Review - $name"
+}
+
+fn rv_draw_window(wid: u64, s: State, mut v: ui.View<Msg>) {
+    if wid == 0u64 {
+        draw(s, mut v)
+    } else {
+        rv_draw(mut v, s, wid)
+    }
+}
+
+priv fn rv_fixed_reply(wid: u64, cam: PaperCam, dragging: bool, move e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        ui.InputKind.Down { button, .. } => {
+            if button is .Left {
+                let raw = paper_unproject_cam(cam, plan.Point { x: e.x.to_f64(), y: e.y.to_f64() })
+                .Send(.Act("rv:$wid:down:${rv_fixed(raw.x)}:${rv_fixed(raw.y)}", 0u64))
+            } else {
+                .Pass
+            }
+        }
+        ui.InputKind.Move => {
+            if !dragging { return .Pass }
+            let raw = paper_unproject_cam(cam, plan.Point { x: e.x.to_f64(), y: e.y.to_f64() })
+            .Send(.Act("rv:$wid:drag:${rv_fixed(raw.x)}:${rv_fixed(raw.y)}", 0u64))
+        }
+        ui.InputKind.Up { button } => {
+            if button is .Left { .Send(.Act("rv:$wid:up", 0u64)) } else { .Pass }
+        }
+        ui.InputKind.Cancel => .Send(.Act("rv:$wid:up", 0u64)),
+        ui.InputKind.Wheel { dy, .. } => {
+            if dy < 0.0 { .Send(.Act("rv:$wid:zoom-in", 0u64)) }
+            else if dy > 0.0 { .Send(.Act("rv:$wid:zoom-out", 0u64)) }
+            else { .Pass }
+        }
+        _ => .Pass
+    }
+}
+
+priv fn rv_render_mode(s: State, sheet: u64) -> str {
+    for page in s.project.sheets {
+        if page.id == sheet {
+            if page.overlay != 0u64 { return s.mode.clone() }
+            return "base"
+        }
+    }
+    "base"
+}
+
+priv fn rv_invalid(mut s: State, mut r: ui.app.Runner<u64, Msg>, wid: u64, ix: u64, message: str) needs { ui.WindowHost } {
+    let old = s.reviews[ix].image
+    if !old.is_none() {
+        let _ = r.with_window(wid, |mut win| { win.release_image(old) })
+    }
+    rv_reset_image_meta(mut s, ix)
+    s.reviews[ix].dirty = false
+    s.reviews[ix].error = message.clone()
+    r.invalidate(wid)
+}
+
+priv fn rv_render(mut s: State, mut r: ui.app.Runner<u64, Msg>, mut child: std.sys.IoChild, wid: u64, ix: u64) needs { std.sys.Fs, ui.WindowHost } {
+    let sheet = s.reviews[ix].sheet
+    let bid = s.reviews[ix].bid
+    if s.id.is_empty() || !rv_sheet_exists(s.project, sheet) {
+        rv_invalid(mut s, mut r, wid, ix, "This sheet is not in the saved project.")
+        return
+    }
+    let view = desk.View { sheet: sheet, bid: bid, selected: 0u64, legend: s.reviews[ix].legend }
+    let svg = desk.overlay(s.project, view, plan.report(s.project, sheet, bid, ""))
+    let mode = rv_render_mode(s, sheet)
+    let req = Request { op: "render", id: s.id.clone(), rev: s.rev, sheet: sheet, bid: bid, project: s.project.clone(), overlay: svg, argument: mode }
+    let result = call_host(mut child, req)
+    if !result.error.is_empty() {
+        rv_invalid(mut s, mut r, wid, ix, result.error)
+        return
+    }
+    let .Ok(bytes) = try std.sys.Fs.read(result.path) else {
+        rv_invalid(mut s, mut r, wid, ix, "Cannot open the sheet preview.")
+        return
+    }
+    let pixels: Vec<u8> = []
+    let .Ok(size) = try image.decode_into(bytes, image.Caps.default(), mut pixels) else {
+        rv_invalid(mut s, mut r, wid, ix, "Cannot decode the sheet preview.")
+        return
+    }
+    let old = s.reviews[ix].image
+    let id = old
+    let ok = r.with_window(wid, |mut win| {
+        if id.is_none() {
+            id = win.upload_image(pixels, size.w.to_u64(), size.h.to_u64())
+        } else {
+            id = win.replace_image(id, pixels, size.w.to_u64(), size.h.to_u64())
+        }
+    })
+    if !ok || id.is_none() {
+        if ok && !old.is_none() {
+            let _ = r.with_window(wid, |mut win| { win.release_image(old) })
+        }
+        rv_reset_image_meta(mut s, ix)
+        s.reviews[ix].dirty = false
+        s.reviews[ix].error = "Cannot display the saved drawing."
+        r.invalidate(wid)
+        return
+    }
+    s.reviews[ix].image = id
+    s.reviews[ix].image_sheet = sheet
+    s.reviews[ix].image_rev = s.rev
+    s.reviews[ix].image_bid = bid
+    s.reviews[ix].image_project = s.id.clone()
+    s.reviews[ix].error = ""
+    s.reviews[ix].dirty = false
+    r.invalidate(wid)
+}
+
+fn rv_sync(mut s: State, mut r: ui.app.Runner<u64, Msg>, mut child: std.sys.IoChild) needs { std.sys.Fs, ui.WindowHost } {
+    rv_init(mut s)
+    let main_open = r.is_open(0u64)
+    if main_open {
+        rv_mark_sync(mut s)
+    } else {
+        for ix in 0..s.reviews.len() {
+            if s.reviews[ix].open || s.reviews[ix].closing || !s.reviews[ix].image.is_none() {
+                s.reviews[ix].open = false
+                s.reviews[ix].closing = true
+                s.reviews[ix].dirty = false
+                s.reviews[ix].dragging = false
+                s.reviews[ix].error = ""
+            }
+        }
+        s.review_redraw = true
+    }
+    for ix in 0..s.reviews.len() {
+        let wid = ix + 1u64
+        let handle = r.window_handle(wid)
+        let old_handle = s.reviews[ix].handle
+        if handle != old_handle {
+            if handle != 0u64 {
+                s.reviews[ix].handle = handle
+                rv_reset_image_meta(mut s, ix)
+                s.reviews[ix].dirty = true
+                s.reviews[ix].error = ""
+                s.reviews[ix].dragging = false
+            } else {
+                rv_window_gone(mut s, ix)
+            }
+        }
+        let active = s.reviews[ix].open && !s.reviews[ix].closing
+        if !active {
+            let img = s.reviews[ix].image
+            if !img.is_none() {
+                if handle != 0u64 {
+                    let _ = r.with_window(wid, |mut win| { win.release_image(img) })
+                }
+                rv_reset_image_meta(mut s, ix)
+            }
+        } else if handle != 0u64 && s.reviews[ix].dirty {
+            rv_render(mut s, mut r, mut child, wid, ix)
+        }
+    }
+    if s.review_redraw {
+        s.review_redraw = false
+        for ix in 0..s.reviews.len() {
+            let wid = ix + 1u64
+            if s.reviews[ix].open && !s.reviews[ix].closing && s.reviews[ix].handle != 0u64 {
+                r.invalidate(wid)
+            }
+        }
+    }
+}
+
+priv fn rv_draw_paper(mut v: ui.View<Msg>, s: State, wid: u64, cam: PaperCam, outer: PaperOuter, image: ui.ImageId, dragging: bool, w: f32, h: f32) {
+    let paper_style = v.style(ui.Style { bg: .Some(color(s, "soft")), clip_children: true })
+    let cam_style = v.style(ui.Style { scale: outer.scale, anchor_x: outer.anchor_x, anchor_y: outer.anchor_y })
+    v.stack("paper", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: paper_style }, |mut v| {
+        v.col(
+            "paper-camera",
+            ui.Box {
+                w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: cam_style,
+                justify: .Center, align: .Center
+            },
+            |mut v| {
+                v.image_styled("sheet", ui.Size { w: outer.inner_w, h: outer.inner_h }, image, ui.StyleId.none())
+            }
+        )
+    })
+    let mask = ui.InputMask.pointer().with(.Wheel)
+    v.on_input_masked(mask, |move e| rv_fixed_reply(wid, cam, dragging, move e))
+}
+
+priv fn rv_draw(mut v: ui.View<Msg>, s: State, wid: u64) {
+    let .Some(ix) = rv_slot(wid) else { return }
+    if ix >= s.reviews.len() { return }
+    let width = v.width()
+    let height = v.height()
+    let rail_w: f32 = if width >= 760.0 { 210.0 } else { 0.0 }
+    let w: f32 = std.num.max(100.0, width - rail_w)
+    let h: f32 = std.num.max(100.0, height - 60.0 - 2.0 - 48.0 - 42.0)
+    let sheet = s.reviews[ix].sheet
+    let zoom = s.reviews[ix].zoom
+    let pan_x = s.reviews[ix].pan_x
+    let pan_y = s.reviews[ix].pan_y
+    let image = s.reviews[ix].image
+    let image_sheet = s.reviews[ix].image_sheet
+    let image_rev = s.reviews[ix].image_rev
+    let image_bid = s.reviews[ix].image_bid
+    let image_project = s.reviews[ix].image_project.clone()
+    let has_error = !s.reviews[ix].error.is_empty()
+    let error = s.reviews[ix].error.clone()
+    let accepted_rev = s.reviews[ix].rev
+    let accepted_bid = s.reviews[ix].bid
+    let dirty = s.reviews[ix].dirty
+    let dragging = s.reviews[ix].dragging
+    let active = s.reviews[ix].open && !s.reviews[ix].closing
+    let sheet_ok = rv_sheet_exists(s.project, sheet)
+    let sheet_name = rv_sheet_name(s.project, sheet)
+    let ready = active && !has_error && sheet_ok
+        && accepted_rev == s.rev && accepted_bid == s.bid
+        && image_sheet == sheet && image_rev == s.rev && image_bid == accepted_bid
+        && image_project == s.id && !image.is_none()
+    let cam = paper_cam_for(s.project, sheet, zoom, pan_x, pan_y, w, h)
+    let outer = paper_outer(cam)
+    let surface = v.style(ui.Style { bg: .Some(color(s, "surface")) })
+    v.col("root", ui.Box { h: .Fill, style: surface }) { mut v =>
+        v.row("header", ui.Box { h: .Fixed { pt: 60.0 }, align: .Center, pad: ui.Insets.xy(16.0, 0.0), gap: 8.0 }) { mut v =>
+            let brand = v.style(ui.Style { font: ui.Font.sized(22.0, ui.FACE_SEMIBOLD), color: .Some(color(s, "ink")) })
+            v.text("brand", "Plumb", brand)
+            text(mut v, s, "title", "Drawing review", 16.0)
+            v.spacer("gap", .Fill, .Hug)
+            text(mut v, s, "readonly", "Read only", 12.0, "muted")
+            button(mut v, s, "close", "Close window", "rv:$wid:close", 0u64)
+        }
+        divider(mut v, s, "header-line")
+        v.row("work", ui.Box.fill()) { mut v =>
+            if rail_w > 0.0 {
+                v.col("rail", ui.Box { w: .Fixed { pt: 210.0 }, h: .Fill, pad: ui.Insets.xy(12.0, 12.0), gap: 8.0 }) { mut v =>
+                    text(mut v, s, "title", "Sheets", 15.0)
+                    v.scroll("sheets", ui.Box.fill()) { mut v =>
+                        v.col("list", ui.Box { gap: 4.0 }) { mut v =>
+                            for page in s.project.sheets {
+                                let kind = if page.id == sheet { "active" } else { "" }
+                                button(mut v, s, "sheet-${page.id}", page.name, "rv:$wid:page", page.id, kind, true)
+                            }
+                            if s.project.sheets.is_empty() {
+                                paragraph(mut v, s, "empty", "No saved sheets.", "muted")
+                            }
+                        }
+                    }
+                    paragraph(mut v, s, "note", "Read-only view of saved drawings.", "muted")
+                }
+            }
+            v.col("center", ui.Box { w: .Fixed { pt: w }, h: .Fill }) { mut v =>
+                v.row("tools", ui.Box { h: .Fixed { pt: 48.0 }, gap: 4.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                    button(mut v, s, "prev", "Prev", "rv:$wid:prev", 0u64)
+                    button(mut v, s, "next", "Next", "rv:$wid:next", 0u64)
+                    v.col("current", ui.Box { w:.Fill }) {mut v =>
+                        if sheet_name.is_empty() { text(mut v, s, "sheet-name", "No sheet", 13.0, "muted") }
+                        else { text(mut v, s, "sheet-name", sheet_name.clone(), 13.0) }
+                    }
+                    button(mut v, s, "zoom-out", "−", "rv:$wid:zoom-out", 0u64)
+                    text(mut v, s, "zoom", "${plan.number(zoom * 100.0)}%", 12.0, "muted")
+                    button(mut v, s, "zoom-in", "+", "rv:$wid:zoom-in", 0u64)
+                    button(mut v, s, "fit", "Fit", "rv:$wid:fit", 0u64)
+                    if w > 680.0 {
+                        button(mut v, s, "pan-left", "Left", "rv:$wid:pan-left", 0u64)
+                        button(mut v, s, "pan-right", "Right", "rv:$wid:pan-right", 0u64)
+                        button(mut v, s, "pan-up", "Up", "rv:$wid:pan-up", 0u64)
+                        button(mut v, s, "pan-down", "Down", "rv:$wid:pan-down", 0u64)
+                    }
+                }
+                if ready && cam.valid {
+                    rv_draw_paper(mut v, s, wid, cam, outer, image, dragging, w, h)
+                } else {
+                    v.col("placeholder", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, justify: .Center, align: .Center, gap: 10.0, pad: ui.Insets.xy(24.0, 24.0) }) { mut v =>
+                        let role = if has_error || !sheet_ok { "red" } else { "muted" }
+                        let label = if has_error { error.clone() }
+                            else if !sheet_ok { "This sheet is not in the saved project." }
+                            else if !active { "Review window closed." }
+                            else if dirty { "Updating saved drawing…" }
+                            else { "Loading saved drawing…" }
+                        text(mut v, s, "title", label, 16.0, role)
+                        if has_error || !sheet_ok {
+                            paragraph(mut v, s, "hint", "Choose a saved sheet from the list to continue.", "muted")
+                        }
+                    }
+                }
+            }
+        }
+        divider(mut v, s, "footer-line")
+        v.row("footer", ui.Box { h: .Fixed { pt: 42.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+            if sheet_name.is_empty() { text(mut v, s, "page", "No sheet", 12.0, "muted") }
+            else { text(mut v, s, "page", sheet_name.clone(), 12.0) }
+            text(mut v, s, "readonly", "Read only", 12.0, "muted")
+            text(mut v, s, "revision", "Saved locally · Rev ${s.rev}", 12.0, "muted")
+            v.spacer("gap", .Fill, .Hug)
+            if width > 820.0 { text(mut v, s, "hint", "Drag to pan · Scroll to zoom", 12.0, "muted") }
+            text(mut v, s, "zoom", "${plan.number(zoom * 100.0)}%", 12.0, "muted")
+        }
+    }
+}

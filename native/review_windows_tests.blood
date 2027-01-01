@@ -1,0 +1,109 @@
+namespace studio
+
+priv fn rv_t_state() -> State {
+    let s = State { project: plan.sample(), sheet: 1, id: "p1", rev: 3u64, bid: 0u64 }
+    rv_init(mut s)
+    s
+}
+
+priv fn rv_t_draw(s: State, mut v: ui.View<Msg>) {
+    rv_draw(mut v, s, 1u64)
+}
+
+test "review windows stay independent and cap at two" {
+    let s = rv_t_state()
+    assert rv_can_open(s)
+    assert rv_activate(mut s, "review-window", 0u64)
+    assert s.reviews[0].open && !s.reviews[0].closing
+    assert s.reviews[0].sheet == s.sheet && s.reviews[0].zoom == 1.0
+    assert s.reviews[0].project == s.id && s.reviews[0].rev == s.rev
+    assert rv_activate(mut s, "review-window", 0u64)
+    assert s.reviews[1].open
+    assert !rv_can_open(s)
+    assert rv_activate(mut s, "review-window", 0u64)
+    assert s.status.contains("Close a review window")
+    let second = s.project.sheets[1].id
+    assert rv_activate(mut s, "rv:1:page", second)
+    assert s.reviews[0].sheet == second
+    assert s.reviews[1].sheet == s.sheet
+    assert s.sheet == 1u64
+    assert rv_activate(mut s, "rv:1:zoom-in", 0u64)
+    assert s.reviews[0].zoom > 1.0
+    assert s.reviews[1].zoom == 1.0
+    assert rv_activate(mut s, "rv:1:pan-right", 0u64)
+    assert s.reviews[0].pan_x > 0.0
+    assert s.reviews[1].pan_x == 0.0
+    assert rv_activate(mut s, "rv:1:fit", 0u64)
+    assert s.reviews[0].zoom == 1.0 && s.reviews[0].pan_x == 0.0
+    assert rv_activate(mut s, "rv:2:next", 0u64)
+    assert s.reviews[1].sheet == second
+    assert rv_activate(mut s, "rv:2:prev", 0u64)
+    assert s.reviews[1].sheet == 1u64
+}
+
+test "review drag pans and closure resets for reopen" {
+    let s = rv_t_state()
+    assert rv_activate(mut s, "review-window", 0u64)
+    assert rv_activate(mut s, "rv:1:zoom-in", 0u64)
+    let zoom = s.reviews[0].zoom
+    assert rv_activate(mut s, "rv:1:down:1000:2000", 0u64)
+    assert s.reviews[0].dragging && s.reviews[0].drag_x == 1.0 && s.reviews[0].drag_y == 2.0
+    assert rv_activate(mut s, "rv:1:drag:1500:2250", 0u64)
+    assert s.reviews[0].pan_x > 0.49 && s.reviews[0].pan_x < 0.51
+    assert s.reviews[0].pan_y > 0.24 && s.reviews[0].pan_y < 0.26
+    assert rv_activate(mut s, "rv:1:up", 0u64)
+    assert !s.reviews[0].dragging
+    assert rv_activate(mut s, "rv:1:close", 0u64)
+    assert !s.reviews[0].open && s.reviews[0].closing
+    rv_window_gone(mut s, 0u64)
+    assert !s.reviews[0].closing && s.reviews[0].handle == 0u64
+    assert rv_activate(mut s, "review-window", 0u64)
+    assert s.reviews[0].open && !s.reviews[0].closing
+    assert s.reviews[0].sheet == s.sheet && s.reviews[0].zoom == 1.0
+    assert s.reviews[0].pan_x == 0.0 && s.reviews[0].pan_y == 0.0
+    assert s.reviews[0].dirty && s.reviews[0].image.is_none()
+    assert zoom > 1.0
+}
+
+test "accepted revision dirties reviews while preview does not" {
+    let s = rv_t_state()
+    assert rv_activate(mut s, "review-window", 0u64)
+    s.reviews[0].dirty = false
+    s.preview = s.project.clone()
+    s.preview.name = "Draft preview"
+    s.summary = "Preview only"
+    s.preview_rev = s.rev
+    rv_mark_sync(mut s)
+    assert !s.reviews[0].dirty
+    assert s.reviews[0].rev == s.rev && s.reviews[0].project == s.id
+    s.rev += 1u64
+    s.project.name = "Saved edit"
+    rv_mark_sync(mut s)
+    assert s.reviews[0].dirty
+    assert s.reviews[0].rev == s.rev
+    assert s.reviews[0].image_rev != s.rev
+    s.reviews[0].dirty = false
+    s.id = "other"
+    rv_mark_sync(mut s)
+    assert !s.reviews[0].open && s.reviews[0].closing
+}
+
+test "review window draw is read only and keeps saved navigation" {
+    let s = rv_t_state()
+    assert rv_activate(mut s, "review-window", 0u64)
+    let second = s.project.sheets[1].id
+    assert rv_activate(mut s, "rv:1:page", second)
+    s.reviews[0].dirty = false
+    let scene = ui.Scene.open<Msg>(512, 1000.0, 720.0)
+    let window = ui.Window.headless(.Light)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, rv_t_draw)
+    let root = ui.key("root")
+    let rail = root.child("work").child("rail").child("sheets").child("list")
+    assert scene.rect_of(rail.child("sheet-${second}")).is_some()
+    assert scene.rect_of(root.child("work").child("center").child("tools").child("next")).is_some()
+    assert scene.rect_of(root.child("work").child("center").child("tools").child("count")).is_none()
+    let speak = scene.a11y.speak(root.child("header").child("readonly"))
+    assert speak.contains("Read only")
+    let placeholder = scene.a11y.speak(root.child("work").child("center").child("placeholder").child("title"))
+    assert placeholder.contains("Loading saved drawing")
+}

@@ -6,8 +6,8 @@ struct Sprite {
     png: Vec<u8>
 }
 
-fn upload_icons(mut s: State,mut r: ui.app.Runner<ui.app.Main,Msg>) needs {ui.WindowHost} {
-    let _=r.with_window(ui.app.MAIN,|mut win| {
+fn upload_icons(mut s: State,mut r: ui.app.Runner<u64,Msg>) needs {ui.WindowHost} {
+    let _=r.with_window(0u64,|mut win| {
         for sprite in s.badges {
             if s.icons.contains(sprite.name) || sprite.png.len()>32768 { continue }
             let pixels:Vec<u8>=[]
@@ -20,7 +20,7 @@ fn upload_icons(mut s: State,mut r: ui.app.Runner<ui.app.Main,Msg>) needs {ui.Wi
     s.badges.clear()
 }
 
-fn load_tools(mut s:State,mut r:ui.app.Runner<ui.app.Main,Msg>) needs {std.sys.Fs,ui.WindowHost} {
+fn load_tools(mut s:State,mut r:ui.app.Runner<u64,Msg>) needs {std.sys.Fs,ui.WindowHost} {
     let .Ok(bytes)=try std.sys.Fs.read("target/tools.json") else { return }
     s.badges=std.json.decode_bytes<Vec<Sprite>>(bytes) catch {std.json.Bad=>return}
     upload_icons(mut s,mut r)

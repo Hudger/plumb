@@ -227,9 +227,17 @@ priv fn activate(mut s: State, op: str, id: u64) {
 }
 
 fn update(mut s: State, move msg: Msg) {
-    if !s.command.is_empty() && !(s.command=="chat" && s.argument=="filter") { return }
+    if !s.command.is_empty() && !(s.command=="chat" && s.argument=="filter") {
+        if msg is .Act(op,id) {
+            let _ = rv_activate(mut s,op,id)
+        }
+        return
+    }
     match move msg {
-        .Act(op,id) => { s.command=""; s.argument=""; activate(mut s,op,id) },
+        .Act(op,id) => {
+            if rv_activate(mut s,op,id) { return }
+            s.command=""; s.argument=""; activate(mut s,op,id)
+        },
         .Edit(key,t) => {
             edit(mut s,key,t)
             if s.chat_open && s.panel.is_empty() {

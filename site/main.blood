@@ -111,7 +111,22 @@ priv fn page_body(route: str) -> str {
             <p>The dining room on A101 measures 11.2 feet by 11.6 feet. Multiply those lengths to get 129.92 square feet. The living room adds 198.56 ft² and the foyer adds 152.32 ft². Together they account for all 480.8 ft² of white oak.</p>
             <p>In Plumb, open Summary and select Trace beside Dining under White oak. The app returns to the mark behind the number.</p>
             <a class="btn" href="/estimating">Price the flooring ${loom_draft.icon("arrow-right")}</a></div></section>
+            <section class="band"><div class="wrap split lesson"><h2>Another floor, <em>same kitchen.</em></h2>
+            <div><p>Select the tile and cabinets together. Choose Edit → Repeat group → Linked repeat. Enter East / Level 2 / Kitchen as the destination bid area and place the group on another sheet.</p>
+            <p>When the cabinet run changes, edit the original once. The repeat follows, even if the sheets have different scales. Detach a group when a layout starts to differ.</p>
+            <p>For a closer look, use File → New review window. Keep the original and a detail open beside the estimate. Both windows follow saved work, never a pending draft.</p></div></div></section>
+            <section class="tour wrap" aria-label="Repeated kitchen estimate"><fieldset>
+              <legend class="hidden">Follow a linked repeat</legend>
+              <span class="project">East wing</span>
+              <label><input type="radio" name="repeat" checked value="linked">Linked group</label>
+              <label><input type="radio" name="repeat" value="areas">Bid areas</label>
+              <label><input type="radio" name="repeat" value="rollup">Floor total</label>
+              <div class="plates" aria-live="polite">
             """))
+            plate(mut v,"linked","A linked kitchen on the destination plan with controls to jump to its source or detach","Which marks stay in sync?","Choose Go to source to inspect the tile and cabinets on the original plan. Here both source measurements are then set to repeat twice.")
+            plate(mut v,"areas","East wing with the second floor selected and Kitchen listed beneath it","Which rooms are included?","Choose a building, floor or individual room under Bid areas. This floor has only the kitchen. Other rooms on the original drawing stay out of the subtotal.")
+            plate(mut v,"rollup","Second-floor costs for 338.72 square feet of tile and 35.6 feet of cabinets","What does Level 2 cost?","Tile comes to $3,570.11 and cabinets to $8,437.20. Adding $1,440.88 in markup and $672.41 in tax brings the floor to $14,120.60.")
+            v.html(web.Html.trusted("</div></fieldset></section>"))
         } else if route == "/estimating" {
             intro(mut v,"Flooring waste <em>calculator.</em>","Try the Juniper House bid. Pick a waste percentage to calculate a material order for 480.8 square feet of white oak using Plumb’s estimating engine.")
             v.html(web.Html.trusted("<section class='wrap split calculator'><div><img src='/takeoff.png' width='1480' height='960' alt='White oak rooms marked green on the sample takeoff'><a href='/takeoff#dining' class='link'>Where the dimensions come from ${loom_draft.icon("arrow-right")}</a></div>"))
@@ -128,13 +143,15 @@ priv fn page_body(route: str) -> str {
             v.html(web.Html.trusted("""
             <section class="tour wrap" aria-label="Desktop assistant walkthrough"><fieldset>
               <legend class="hidden">Choose an assistant example</legend>
-              <span class="project">Juniper House</span>
-              <label><input type="radio" name="view" checked value="conversation">Ask about quantities</label>
-              <label><input type="radio" name="view" value="proposal">Review a draft</label>
+              <span class="project">Drawing review</span>
+              <label><input type="radio" name="view" checked value="conversation">Quantities</label>
+              <label><input type="radio" name="view" value="proposal">Draft marks</label>
+              <label><input type="radio" name="view" value="rooms">Offline trace</label>
               <div class="plates" aria-live="polite">
             """))
             plate(mut v,"conversation","Plumb assistant answering a question about white oak flooring","How much oak should I order?","Start with 480.8 ft² of installed flooring. Allowing 8% for waste brings the order to 519.26 ft². The assistant uses quantities you choose to share. This example uses a local test endpoint.")
             plate(mut v,"proposal","A pending door on A101 with a before and after price and a Discard button","What if we add another door?","Give the assistant a location on the plan. This draft adds one door, taking the bid from $19,158.63 to $19,646.67. Check the position and price before applying it. Discard leaves the project unchanged.")
+            plate(mut v,"rooms","Local tracing finds a rectangular room and an L-shaped room on a blank floor plan","Can I trace rooms offline?","Yes. Choose More → Trace enclosed rooms and pick a finish. In the garden studio, keeping both white oak areas costs $4,186.58. Exclude room 2 and the draft drops to $2,601.90. Nothing is saved until you approve.")
             v.html(web.Html.trusted("""
             </div></fieldset></section>
             <section class="band"><div class="wrap split lesson"><h2>Choose your <em>model.</em></h2><div>

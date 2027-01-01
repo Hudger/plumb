@@ -18,6 +18,10 @@ The sample opens with three drawings, six interior doors and an **$18,670.59** b
 2. **Add a door.** On A101 choose **Interior doors**, select **Count** and click once on the drawing. The seventh door adds $295 in materials and $120 in labor. With markup and tax the estimate becomes **$19,158.63**. Use **Undo** to go back.
 3. **Compare plans.** Open **More → Align revision** and choose A102. Check the kitchen extension in blue. Cycle the revision view to isolate each sheet.
 
+**Keep a detail open.** Choose **File → New review window** and switch to A501. Open another review window for A102. You can pan and zoom each drawing independently while you work on A101. Both review windows are read-only. They follow the saved revision and active bid, so pending measurements stay in the editor until approved.
+
+![Three native windows on Linux: the ground floor in the editor, the revision above and the section below.](docs/readme/three-windows.png)
+
 [Check the sample dimensions](docs/sample.md) · [Try the flooring calculator](https://plumb.hudger.com/estimating)
 
 ![The estimate after counting the seventh door. Each priced line shows its quantity, waste, material, labor and subcontract cost.](docs/readme/estimate.png)

@@ -55,20 +55,20 @@ priv struct PaperOuter {
     inner_h: f32
 }
 
-priv fn paper_cam(s: State, w: f32, h: f32) -> PaperCam {
+priv fn paper_cam_for(project: plan.Project, sheet: u64, zoom_in: f64, pan_x_in: f64, pan_y_in: f64, w: f32, h: f32) -> PaperCam {
     let vw: f64 = if std.f32.is_finite(w) && w > 0.0 { w.to_f64() } else { 0.0 }
     let vh: f64 = if std.f32.is_finite(h) && h > 0.0 { h.to_f64() } else { 0.0 }
-    let zoom: f64 = if s.zoom.is_finite() && s.zoom > 0.0 { s.zoom } else { 1.0 }
-    let pan_x: f64 = if s.pan_x.is_finite() { s.pan_x } else { 0.0 }
-    let pan_y: f64 = if s.pan_y.is_finite() { s.pan_y } else { 0.0 }
+    let zoom: f64 = if zoom_in.is_finite() && zoom_in > 0.0 { zoom_in } else { 1.0 }
+    let pan_x: f64 = if pan_x_in.is_finite() { pan_x_in } else { 0.0 }
+    let pan_y: f64 = if pan_y_in.is_finite() { pan_y_in } else { 0.0 }
     let sheet_w: f64 = 0.0
     let sheet_h: f64 = 0.0
     let rot_deg: f64 = 0.0
     let flip_x: f64 = 1.0
     let flip_y: f64 = 1.0
     let valid: bool = false
-    for page in s.project.sheets {
-        if page.id != s.sheet { continue }
+    for page in project.sheets {
+        if page.id != sheet { continue }
         if !page.width.is_finite() || !page.height.is_finite() { continue }
         if page.width <= 0.0 || page.height <= 0.0 { continue }
         sheet_w = page.width
@@ -102,6 +102,10 @@ priv fn paper_cam(s: State, w: f32, h: f32) -> PaperCam {
         vw, vh, sheet_w, sheet_h, fit, zoom, pan_x, pan_y,
         cos_t, sin_t, flip_x, flip_y, exp_w, exp_h, valid
     }
+}
+
+priv fn paper_cam(s: State, w: f32, h: f32) -> PaperCam {
+    paper_cam_for(s.project, s.sheet, s.zoom, s.pan_x, s.pan_y, w, h)
 }
 
 priv fn paper_project_cam(cam: PaperCam, pt: plan.Point) -> plan.Point {
