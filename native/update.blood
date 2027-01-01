@@ -86,18 +86,11 @@ priv fn activate(mut s: State, op: str, id: u64) {
         return
     }
     if op.starts_with("chat:") {
-        if op=="chat:send" && s.chat.draft.trim().is_empty() {return}
+        if op=="chat:send" && (s.chat.draft.trim().is_empty() || disconnected_chat(s.chat)) {return}
         if op=="chat:send" && s.chat.profileId.is_empty() {
             edit(mut s,"vision","no")
             chat_request(mut s,"open-providers")
             return
-        }
-        let change_thread=op=="chat:new-thread" || op=="chat:thread-open" || op=="chat:thread-delete"
-        let change_provider=op=="chat:profile-use" || op=="chat:model-select" || op=="chat:custom-endpoint" || op=="chat:profile-delete" || op=="chat:signout"
-        if change_thread || change_provider {
-            s.chat.includeContext=false
-            edit(mut s,"includeContext","no")
-            edit(mut s,"propose","no")
         }
         if op!="chat:send" { edit(mut s,"vision","no") }
         if op != "chat:custom-endpoint" { edit(mut s,"api_key","") }

@@ -313,7 +313,20 @@ priv fn cnv_turn(mut v: ui.View<Msg>, s: State, i: u64, m: desk.ChatMessage) {
     }
 }
 
+fn disconnected_chat(chat:desk.ChatView) -> bool {
+    if chat.threadId.is_empty() {return false}
+    for p in chat.profiles {if p.id==chat.profileId {return false}}
+    true
+}
+
 priv fn cnv_composer(mut v: ui.View<Msg>, s: State) {
+    if disconnected_chat(s.chat) {
+        v.col("read-only",ui.Box {gap:8.0,pad:ui.Insets.all(16.0)}) {mut v =>
+            paragraph(mut v,s,"reason","This connection was removed. You can still read and copy replies.")
+            button(mut v,s,"new","New conversation","chat:new-thread",0,"primary")
+        }
+        return
+    }
     let plan_on=value(s,"propose")=="yes"
     let ctx_on=cnv_yes(s,"includeContext",s.chat.includeContext)
     let vision=plan_on && value(s,"vision")=="yes"
