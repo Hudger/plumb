@@ -20,6 +20,13 @@ priv fn command(mut s: State,mut child: std.sys.IoChild) needs {ui.WindowHost} {
                 if !key.is_empty() { edit(mut s,"api_key",key) }
             }
         }
+    } else if s.command=="copy-answer" {
+        s.command=""
+        if s.index<s.chat.messages.len() && s.chat.messages[s.index].role=="assistant" {
+            if ui.engine.host_clipboard_write(s.window,s.chat.messages[s.index].text) {
+                edit(mut s,"copied","${s.index}")
+            } else {s.error="Could not copy to the clipboard."}
+        }
     } else if s.command=="copy-grant" || s.command=="copy-db" {
         let text=if s.command=="copy-grant" {s.grant.clone()} else {s.db_path.clone()}
         s.command=""
@@ -82,6 +89,10 @@ pub fn main() -> u8 {
                         s.image = ui.ImageId.none()
                         s.icons = Map.new()
                         load_tools(mut s,mut r)
+                    }
+                    if s.chat_follow {
+                        s.chat_follow=false
+                        if s.chat_open && s.panel.is_empty() {follow_reply(mut r,s)}
                     }
                     if s.command.is_empty() && s.chat.busy { s.command = "chat"; s.argument = "poll" }
                     if !s.command.is_empty() {

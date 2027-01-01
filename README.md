@@ -97,9 +97,16 @@ Keep the original files. Plumb packages contain rendered sheets and searchable t
 
 ## Ask about the quantities
 
-Open **Assistant → Providers** to use a ChatGPT sign-in through Codex, a local model or an OpenAI- or Anthropic-compatible endpoint. Browse the models.dev catalog or enter an endpoint yourself. Context sharing starts off. Review what will be sent before including project data.
+Open **Assistant → Providers** (the sliders icon) to use a ChatGPT sign-in through Codex, a local model or an OpenAI- or Anthropic-compatible endpoint. Browse the models.dev catalog or enter an endpoint yourself. **Add context** lets you review quantities before sharing them. Expand the line above a reply to see which model answered and what you shared for that turn.
 
 ![A question about the white oak order in the native conversation sidebar. The drawing stays visible beside the answer.](docs/readme/conversation.png)
+
+<details>
+<summary><strong>Check what went to the model</strong></summary>
+
+![The expanded reply in dark mode shows that Plumb sent quantities from revision 7 and two earlier messages, but no drawing.](docs/readme/activity-dark.png)
+
+</details>
 
 **Plan a takeoff** starts with coordinates. To measure directly from the drawing, use a vision-capable model and choose **Attach drawing for this turn**. Plumb asks before sending the entire base sheet, including its title block. Try “Trace the patios as paving and count the area drains.” Plumb checks the geometry, calculates the price and shows the marks on the plan. Exclude bad suggestions or discard the draft. Nothing is added until you approve. The conversation screenshots use a local test endpoint and fictional project.
 

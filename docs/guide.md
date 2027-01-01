@@ -2,7 +2,8 @@
 
 ## Ask about a takeoff
 
-Open **Assistant → Providers**. Choose a provider and search its models, or
+Open **Assistant** and choose **Providers** (the sliders in the header).
+Choose a provider and search its models, or
 select **Add custom endpoint**. Plumb looks up names, logos, supported models
 and published prices on [models.dev](https://models.dev/). Verify the
 endpoint, model and actual billing with your provider.
@@ -24,10 +25,20 @@ up to five recent question-and-answer pairs, with a combined 24,000-byte budget
 including context. Start a new conversation to change providers. A model may
 retain what you send according to its own terms.
 
-**Share project context** starts off. Enable it to ask, for example, “Which
+**Add context** starts off. Enable it to ask, for example, “Which
 rooms make up the white oak order?” Review the exact context before sending.
 Ordinary questions share structured quantities only. Attached context isn't
 saved as a message, but answers can repeat it.
+
+Press **Enter** or the up arrow to send. **Stop** cancels a pending request.
+Use the copy icon under a reply to copy its text. The clock arrow in the
+header opens **History**. The pencil starts a new conversation.
+
+Expand the line above a reply to check what Plumb shared for that turn.
+It shows the model, how many earlier messages went with the question, and
+the project revision when you shared quantities, coordinates or a drawing.
+These details stay with the local conversation. Plumb leaves prior replies
+without recorded details unchanged and never forwards those records to a model.
 
 ## Trace a drawing
 

@@ -33,7 +33,10 @@ const endpoint=qa?Bun.serve({hostname:'127.0.0.1',port:0,async fetch(request){
   if(wire.model!=='local-qa')return new Response('',{status:400})
   const draft=JSON.stringify(wire.messages).includes('Draft a door')
   if(draft && !wire.messages.at(-1).content?.[1]?.image_url?.url?.startsWith('data:image/png;base64,'))return new Response('',{status:400})
-  const content=draft?JSON.stringify({items:[{kind:'count',condition:8,points:[{x:585,y:402}]}]}):'The oak covers 480.8 ft². With 8% waste, order 519.26 ft² before rounding to full cartons. Labor is still based on the installed area.'
+  const labor=JSON.stringify(wire.messages.at(-1)).includes('labor on the waste')
+  const content=draft?JSON.stringify({items:[{kind:'count',condition:8,points:[{x:585,y:402}]}]})
+    :labor?'No. Labor applies to the installed area only.\n\n480.8 ft² × $3.10/ft² = $1,490.48\n\nThe extra 38.46 ft² affects material cost, not labor.'
+    :'Order 519.26 ft² of white oak before rounding up to full cartons. That includes 8% waste on the 480.8 ft² shown on the plan.'
   return Response.json({id:'fixture',object:'chat.completion',model:wire.model,choices:[{index:0,message:{role:'assistant',content},finish_reason:'stop'}],usage:{prompt_tokens:30,completion_tokens:20,total_tokens:50}})
 }}):null
 const bin=resolve('target',process.platform==='win32'?'Plumb.exe':'Plumb')

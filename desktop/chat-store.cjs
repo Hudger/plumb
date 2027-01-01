@@ -8,6 +8,30 @@ const { DatabaseSync } = require('node:sqlite');
 
 const controls = /[\u0000-\u001f\u007f]/;
 const secureBackends = new Set(['keychain_access', 'dpapi', 'gnome_libsecret', 'kwallet', 'kwallet5', 'kwallet6']);
+const receiptModes = new Set(['chat', 'quantities', 'geometry', 'drawing']);
+
+function cleanReceipt(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid receipt');
+  const keys = Object.keys(value);
+  if (keys.length !== 5 || !['mode', 'historyCount', 'rev', 'sheet', 'model'].every(key => keys.includes(key))) {
+    throw new Error('Invalid receipt');
+  }
+  const { mode, historyCount, rev, sheet, model } = value;
+  if (!receiptModes.has(mode)) throw new Error('Invalid receipt');
+  if (!Number.isSafeInteger(historyCount) || historyCount < 0) throw new Error('Invalid receipt');
+  if (!Number.isSafeInteger(rev) || rev < 0) throw new Error('Invalid receipt');
+  if (!Number.isSafeInteger(sheet) || sheet < 0) throw new Error('Invalid receipt');
+  if (mode === 'chat' && (rev !== 0 || sheet !== 0)) throw new Error('Invalid receipt');
+  if (typeof model !== 'string' || !model.trim() || model.length > 128 || controls.test(model)) {
+    throw new Error('Invalid receipt');
+  }
+  return { mode, historyCount, rev, sheet, model: model.trim() };
+}
+
+function storedReceipt(value) {
+  if (typeof value !== 'string') return null;
+  try { return cleanReceipt(JSON.parse(value)); } catch { return null; }
+}
 
 function text(value, label, limit = 512) {
   if (typeof value !== 'string' || !value.trim() || value.length > limit || controls.test(value)) {
@@ -76,6 +100,11 @@ function openChats({ filename, safeStorage } = {}) {
         position INTEGER NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL,
         PRIMARY KEY(thread_id, position)
       );
+      CREATE TABLE IF NOT EXISTS chat_receipts (
+        thread_id TEXT NOT NULL, position INTEGER NOT NULL, receipt TEXT NOT NULL,
+        PRIMARY KEY(thread_id, position),
+        FOREIGN KEY(thread_id, position) REFERENCES chat_messages(thread_id, position) ON DELETE CASCADE
+      );
     `);
     if (target !== ':memory:') for (const file of [target, `${target}-wal`, `${target}-shm`]) chmodPrivate(file);
   } catch (err) { db.close(); throw err; }
@@ -107,8 +136,16 @@ function openChats({ filename, safeStorage } = {}) {
     ensureOpen(); text(projectId, 'project id', 128); text(threadId, 'thread id', 128);
     const row = db.prepare('SELECT id,title,profile_id FROM chat_threads WHERE id=? AND project_id=?').get(threadId, projectId);
     if (!row) throw new Error('Thread not found');
-    const messages = db.prepare('SELECT role,text FROM chat_messages WHERE thread_id=? ORDER BY position').all(threadId)
-      .map(({ role, text }) => ({ role, text }));
+    const messages = db.prepare(`SELECT role,text,receipt FROM chat_messages
+      LEFT JOIN chat_receipts USING (thread_id,position) WHERE thread_id=? ORDER BY position`).all(threadId)
+      .map(({ role, text, receipt }) => {
+        const message = { role, text };
+        if (role === 'assistant' && receipt !== null) {
+          const parsed = storedReceipt(receipt);
+          if (parsed) message.receipt = parsed;
+        }
+        return message;
+      });
     return { id: row.id, title: row.title, profileId: row.profile_id, messages };
   }
   function addProfile(input) {
@@ -142,12 +179,13 @@ function openChats({ filename, safeStorage } = {}) {
     if (sessionOnly) memoryKeys.set(id, key);
     return profile(findProfile(id));
   }
-  function append({ projectId, threadId, profileId, user, assistant }) {
+  function append({ projectId, threadId, profileId, user, assistant, receipt }) {
     text(projectId, 'project id', 128); text(profileId, 'profile id', 128);
     if (typeof threadId !== 'string' || threadId.length > 128 || controls.test(threadId)) throw new Error('Invalid thread id');
     for (const message of [user, assistant]) {
       if (typeof message !== 'string' || !message.trim() || Buffer.byteLength(message) > 1024 * 1024) throw new Error('Invalid message');
     }
+    const activity = receipt === undefined ? null : JSON.stringify(cleanReceipt(receipt));
     return transaction(() => {
       findProfile(profileId);
       let id = threadId;
@@ -162,8 +200,9 @@ function openChats({ filename, safeStorage } = {}) {
       }
       const { count } = db.prepare('SELECT count(*) AS count FROM chat_messages WHERE thread_id=?').get(id);
       if (count + 2 > 200) throw new Error('Message limit reached; start a new thread');
-      const insert = db.prepare('INSERT INTO chat_messages VALUES (?,?,?,?)');
+      const insert = db.prepare('INSERT INTO chat_messages (thread_id,position,role,text) VALUES (?,?,?,?)');
       insert.run(id, count, 'user', user); insert.run(id, count + 1, 'assistant', assistant);
+      if (activity) db.prepare('INSERT INTO chat_receipts VALUES (?,?,?)').run(id, count + 1, activity);
       return read(projectId, id);
     });
   }

@@ -1,6 +1,7 @@
 namespace studio
 
-const QA_LAST: u64 = 62
+const CHAT_FRAMES: u64 = 6
+const QA_LAST: u64 = 62 + CHAT_FRAMES
 
 priv fn input(mut scene: ui.Scene<Msg>,mut s: State,ev: ui.Input) {
     scene.input_with(mut s,ev,draw,{mut app,move msg,move cmds =>
@@ -25,8 +26,8 @@ priv fn click(mut scene: ui.Scene<Msg>,mut s: State,id: ui.Id,mark: bool = false
     true
 }
 
-fn qa_turn(mut s: State,mut r: ui.app.Runner<u64,Msg>,step: u64) -> bool needs {ui.WindowHost,std.sys.Stdio,std.sys.Fs} {
-    if step > QA_LAST { return review_qa(mut s, mut r, step - QA_LAST - 1u64) }
+fn qa_turn(mut s: State,mut r: ui.app.Runner<u64,Msg>,frame: u64) -> bool needs {ui.WindowHost,std.sys.Stdio,std.sys.Fs} {
+    if frame > QA_LAST { return review_qa(mut s, mut r, frame - QA_LAST - 1u64) }
     let .Some(ix) = r.find_slot(0u64) else { return false }
     let .Some(slot) = r.take_slot(ix) else { return false }
     defer r.restore_slot(ix,move slot)
@@ -35,6 +36,48 @@ fn qa_turn(mut s: State,mut r: ui.app.Runner<u64,Msg>,step: u64) -> bool needs {
     let center = root.child("work").child("center")
     let tools = center.child("tools")
     let marks = plan.sample().marks.len()
+    let dock=root.child("work").child("chat-dock")
+    let card=dock.child("composer").child("composer-card")
+    if frame>=22 && frame<22+CHAT_FRAMES {
+        if s.qa_port.is_empty() {return true}
+        let turn=dock.child("chat-scroll").child("pad").child("timeline").index(3).child("turn")
+        match frame {
+            22=>{
+                if s.chat.messages.len()!=2 || !s.chat.messages[1].text.contains("519.26") {return false}
+                let .Some(receipt)=s.chat.messages[1].receipt else {return false}
+                if receipt.mode!="quantities" || receipt.rev!=s.rev {return false}
+                update(mut s,.Edit("draft","Do I pay for labor on the waste, too?"))
+                return true
+            },
+            23=>{
+                return click(mut slot.session.scene,mut s,card.child("composer-bar").child("send"))
+            },
+            24=>{
+                if s.chat.messages.len()!=4 || !s.chat.messages[3].text.contains("1,490.48") {return false}
+                let .Some(receipt)=s.chat.messages[3].receipt else {return false}
+                if receipt.mode!="quantities" || receipt.historyCount!=2 {return false}
+                if !slot.sh.screenshot("target/qa/conversation.png") {return false}
+                return click(mut slot.session.scene,mut s,turn.child("trace"))
+            },
+            25=>{
+                if value(s,"trace")!="3" || slot.session.scene.rect_of(turn.child("steps")).is_none() {return false}
+                if !slot.sh.screenshot("target/qa/activity.png") {return false}
+                s.dark=true
+                return true
+            },
+            26=>{
+                if !slot.sh.screenshot("target/qa/activity-dark.png") {return false}
+                s.dark=false
+                update(mut s,.Edit("draft","Draft a door at x 585, y 402."))
+                return click(mut slot.session.scene,mut s,dock.child("composer").child("options").child("plan"))
+            },
+            _=>{
+                if value(s,"propose")!="yes" {return false}
+                return click(mut slot.session.scene,mut s,card.child("vision"))
+            },
+        }
+    }
+    let step=if frame<22 {frame} else {frame-CHAT_FRAMES}
     match step {
         0 => {
             if s.image.is_none() || !s.icons.contains("brand-accent") || !slot.sh.screenshot("target/qa/takeoff.png") { return false }
@@ -170,19 +213,16 @@ fn qa_turn(mut s: State,mut r: ui.app.Runner<u64,Msg>,step: u64) -> bool needs {
             if s.chat.profileId.is_empty() {return false}
             update(mut s,.Edit("draft","How much white oak should I order?"))
             update(mut s,.Edit("includeContext","yes"))
-            update(mut s,.Act("chat:send",0))
-            true
+            click(mut slot.session.scene,mut s,card.child("composer-bar").child("send"))
         },
         22 => {
             if s.qa_port.is_empty() {return true}
-            if s.chat.messages.len()!=2 || !s.chat.messages[1].text.contains("519.26") {return false}
-            if !slot.sh.screenshot("target/qa/conversation.png") {return false}
-            update(mut s,.Edit("draft","Draft a door at x 585, y 402."))
-            update(mut s,.Act("chat:plan",0))
-            update(mut s,.Act("chat:vision",0))
             if value(s,"vision")!="yes" {return false}
-            update(mut s,.Act("chat:send",0))
-            true
+            if !slot.sh.screenshot("target/qa/attachment.png") {return false}
+            std.sys.Stdio.eprintln("PASS assistant activity disclosure, takeoff mode and drawing controls")
+            input(mut slot.session.scene,mut s,.Focus {id:card.child("draft")})
+            input(mut slot.session.scene,mut s,.Key {key:ui.KeyIn.Enter})
+            s.command=="chat" && s.argument=="send"
         },
         23 => {
             if s.qa_port.is_empty() {return true}

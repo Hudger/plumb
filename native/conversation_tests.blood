@@ -81,11 +81,15 @@ test "chat dock is 390 wide with timeline, composer and consent" {
     assert !cnv_t_has(scene, pad.child("timeline").index(2))
     let card = dock.child("composer").child("composer-card")
     assert cnv_t_has(scene, card.child("draft"))
-    assert cnv_t_has(scene, card.child("consent"))
-    assert scene.a11y.speak(card.child("consent").child("consent-head").child("consent-label").child("consent-title")).contains("Share project context")
+    let composer=dock.child("composer")
+    assert scene.a11y.speak(composer.child("options").child("ctx-toggle")).contains("Share project context")
+    assert scene.a11y.speak(composer.child("disclosure")).contains("Only recent messages")
+    assert !cnv_t_has(scene,dock.child("chat-tabs"))
+    let .Some(rect)=scene.rect_of(composer) else {assert false;return}
+    assert rect.h<180.0 && rect.y+rect.h<=800.0
     assert scene.a11y.speak(card.child("composer-bar").child("send")).contains("Send")
     assert scene.a11y.speak(card.child("composer-bar").child("open-models")).contains("Acme One")
-    assert scene.a11y.speak(card.child("plan")).contains("Plan a takeoff")
+    assert scene.a11y.speak(composer.child("options").child("plan")).contains("Plan a takeoff")
 }
 
 test "sending, consent toggle and plan toggle emit the contract" {
@@ -93,10 +97,11 @@ test "sending, consent toggle and plan toggle emit the contract" {
     let scene = cnv_t_step(mut_assets.clone())
     let s = mut_assets.clone()
     let card = ui.key("chat-dock").child("composer").child("composer-card")
-    cnv_t_press(mut scene, mut s, card.child("consent").child("consent-head").child("ctx-toggle"))
+    let options=ui.key("chat-dock").child("composer").child("options")
+    cnv_t_press(mut scene, mut s, options.child("ctx-toggle"))
     assert value(s, "__edit") == "includeContext"
     assert value(s, "includeContext") == "yes"
-    cnv_t_press(mut scene, mut s, card.child("plan"))
+    cnv_t_press(mut scene, mut s, options.child("plan"))
     assert value(s, "__act") == "chat:plan"
     cnv_t_press(mut scene, mut s, card.child("composer-bar").child("send"))
     assert value(s, "__act") == "chat:send"
@@ -104,16 +109,22 @@ test "sending, consent toggle and plan toggle emit the contract" {
     assert value(s, "__act") == "chat:open-models"
 }
 
-test "busy composer shows Stop instead of Send and typing row" {
+test "busy composer has one status, shows the outgoing message, and allows Stop" {
     let s = cnv_t_base()
     s.chat.busy = true
+    s.chat.status = "Requesting a reply…"
     let scene = cnv_t_step(s)
     let card = ui.key("chat-dock").child("composer").child("composer-card")
     assert cnv_t_has(scene, card.child("composer-bar").child("stop"))
     assert !cnv_t_has(scene, card.child("composer-bar").child("send"))
     let pad = ui.key("chat-dock").child("chat-scroll").child("pad")
-    assert scene.a11y.speak(pad.child("timeline").child("typing").child("typing-text")).contains("thinking")
-    assert scene.a11y.speak(ui.key("chat-dock").child("chat-status").child("chat-status-text")).contains("Thinking")
+    assert scene.a11y.speak(pad.child("timeline").index(3).child("bubble").child("body")).contains("keep this draft")
+    assert scene.a11y.speak(card.child("composer-bar").child("working")).contains("Requesting a reply")
+    assert !cnv_t_has(scene,ui.key("chat-dock").child("chat-status"))
+    assert !cnv_t_has(scene,card.child("draft"))
+    let st=s.clone()
+    cnv_t_press(mut scene,mut st,card.child("composer-bar").child("stop"))
+    assert value(st,"__act")=="chat:stop"
 }
 
 test "empty timeline offers the three suggestions by index" {
@@ -121,11 +132,79 @@ test "empty timeline offers the three suggestions by index" {
     s.chat.messages = []
     let scene = cnv_t_step(s.clone())
     let pad = ui.key("chat-dock").child("chat-scroll").child("pad")
-    assert scene.a11y.speak(pad.child("empty-title")).contains("How can I help")
+    assert scene.a11y.speak(pad.child("empty-title")).contains("Ask about this bid")
     let st = s.clone()
     cnv_t_press(mut scene, mut st, pad.child("suggestion-1"))
     assert value(st, "__act") == "chat:suggestion"
     assert value(st, "__act-id") == "1"
+}
+
+test "chat activity reflects recorded disclosure, not current controls, and old turns have no invented steps" {
+    let s=cnv_t_base()
+    let turn=ui.key("chat-dock").child("chat-scroll").child("pad").child("timeline").index(1).child("turn")
+    let old=cnv_t_step(s.clone())
+    assert !cnv_t_has(old,turn.child("trace"))
+    s.chat.messages[1].receipt=.Some(desk.ChatReceipt {mode:"drawing",rev:3,sheet:1,model:"acme-1",historyCount:2})
+    let scene=cnv_t_step(s.clone())
+    assert scene.a11y.speak(turn.child("trace")).contains("Shared base drawing")
+    assert !cnv_t_has(scene,turn.child("steps"))
+    cnv_t_press(mut scene,mut s,turn.child("trace"))
+    assert value(s,"__act")=="chat:trace" && value(s,"__act-id")=="1"
+    update(mut s,.Act("chat:trace",1))
+    assert s.command.is_empty()
+    let open=cnv_t_step(s.clone())
+    let steps=turn.child("steps")
+    assert value(s,"trace")=="1"
+    assert cnv_t_has(open,steps.child("source").child("label"))
+    let source=open.a11y.speak(steps.child("source").child("label"))
+    assert source.contains("title block") && source.contains("Rev 3")
+    assert open.a11y.speak(steps.child("history").child("label")).contains("2 earlier messages")
+    assert open.a11y.speak(steps.child("model").child("label")).contains("acme-1")
+    update(mut s,.Act("chat:trace",1))
+    assert value(s,"trace").is_empty()
+}
+
+test "chat follows the newest turn once and keeps a long answer readable from its start" {
+    let s=cnv_t_base()
+    s.chat.messages.clear()
+    for i in 0..12 {
+        s.chat.messages.push(desk.ChatMessage {role:"user",text:"Is area $i correct?"})
+        s.chat.messages.push(desk.ChatMessage {role:"assistant",text:"Check the scale before using that area."})
+    }
+    let body=""
+    for i in 0..100 {body.push("Allowance $i. Check current rate.\n")}
+    s.chat.messages[23].text=body
+    let scene=cnv_t_step(s.clone())
+    let dock=ui.key("chat-dock")
+    let scroll=dock.child("chat-scroll")
+    let id=scroll.child("pad").child("timeline").index(23)
+    let .Some(before)=scene.rect_of(id) else {assert false;return}
+    assert before.y>800.0 && before.h>800.0
+    assert reveal_turn(mut scene,dock,23)
+    assert scene.scroll_of(scroll)>0.0
+    let window=ui.Window.headless(.Light)
+    scene.invalidate()
+    let _=scene.step_with(s,mut window,ui.OutlineText {},cnv_t_draw)
+    let .Some(after)=scene.rect_of(id) else {assert false;return}
+    let .Some(view)=scene.rect_of(scroll) else {assert false;return}
+    assert after.y>=view.y && after.y<view.y+30.0
+}
+
+test "chat switching destinations clears disclosure choices and copying is reply-only" {
+    let s=cnv_t_base()
+    s.chat_open=true
+    update(mut s,.Act("chat:copy",0))
+    assert s.command==""
+    update(mut s,.Act("chat:copy",1))
+    assert s.command=="copy-answer" && s.index==1
+    for op in ["chat:new-thread","chat:thread-open","chat:thread-delete","chat:profile-use","chat:model-select","chat:custom-endpoint","chat:profile-delete","chat:signout"] {
+        s.command=""
+        update(mut s,.Act("chat:plan",0))
+        update(mut s,.Act("chat:vision",0))
+        assert value(s,"vision")=="yes"
+        update(mut s,.Act(op.clone(),0))
+        assert value(s,"vision")=="no" && !s.chat.includeContext && value(s,"propose")=="no"
+    }
 }
 
 test "history rows open and delete by displayed index" {

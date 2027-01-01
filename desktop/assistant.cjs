@@ -6,6 +6,8 @@ const {ask}=require('./transport.cjs')
 const {createCodex}=require('./codex.cjs')
 
 const byteCount=value=>Buffer.byteLength(value,'utf8')
+const shortModel=value=>{const id=String(value??'').trim();return id.length>128?id.slice(0,128):id}
+const count=value=>Number.isSafeInteger(value)&&value>=0?value:0
 
 // Keep complete recent pairs; a single oversized answer never crowds out
 // the current question. Attached figures are intentionally not persisted.
@@ -18,7 +20,7 @@ function recent(history,question,context){
     const user=history[i],assistant=history[i+1]
     bytes+=byteCount(user.text)+byteCount(assistant.text)
     if(bytes>24000)break
-    messages.unshift(user,assistant)
+    messages.unshift({role:'user',text:user.text},{role:'assistant',text:assistant.text})
   }
   return messages
 }
@@ -146,7 +148,9 @@ function createAssistant({userData,safeStorage,openExternal,confirm,store,run,co
         proposal=run({project:record.project,action:{op:'propose',sheet:params.sheet,bid:params.bid,fields:{json:result.text,...(vision?{vision:'yes'}:{})}}})
         if(proposal.error||!proposal.project)throw Error(proposal.error||'The model did not return a valid proposal.')
       }
-      const updated=data.append({projectId,threadId:threadId||'',profileId,user:params.question.trim(),assistant:proposal?.body||result.text})
+      const mode=vision?'drawing':params.propose===true?'geometry':params.includeContext===true?'quantities':'chat'
+      const receipt={mode,historyCount:messages.length-1,rev:mode==='chat'?0:count(record.rev),sheet:mode==='chat'?0:count(params.sheet),model:shortModel(profile.model)}
+      const updated=data.append({projectId,threadId:threadId||'',profileId,user:params.question.trim(),assistant:proposal?.body||result.text,receipt})
       return {thread:updated,inputTokens:result.inputTokens,outputTokens:result.outputTokens,historyCount:messages.length-1,...(proposal?{project:proposal.project,summary:proposal.body||''}:{})}
     }finally{
       if(active===task)active=undefined
