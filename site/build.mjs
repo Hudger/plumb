@@ -12,7 +12,7 @@ mkdirSync(out, { recursive: true })
 const trades = ['landscaping','electrical','fencing','flooring']
 const allowed = new Set(['meadow.webp', ...trades.flatMap(name=>['html','webp','plumb','pdf','xml'].map(ext=>name+'.'+ext)), 'index.html', 'site.css', '_headers', 'manrope.woff2', 'manrope-license.txt', 'lucide-license.txt',
   '404.html','agents.html','takeoff.html','estimating.html','get-started.html','robots.txt','sitemap.xml','juniper.webp','social.jpg','arrow-right.svg',
-  'takeoff.png', 'summary.png', 'overlay.png', 'estimate.png', 'conversation.png', 'proposal.png', 'drafting-compass.svg', 'arrow-down.svg', 'arrow-up-right.svg', 'expand.svg'])
+  'takeoff.png', 'summary.png', 'overlay.png', 'estimate.png', 'conversation.png', 'proposal.png', 'rooms.png', 'rollup.png', 'areas.png', 'linked.png', 'drafting-compass.svg', 'arrow-down.svg', 'arrow-up-right.svg', 'expand.svg'])
 for (const file of readdirSync(out, { withFileTypes: true })) {
   if (!file.isFile() || !allowed.has(file.name)) throw Error('Unexpected file in site output: ' + file.name)
 }
@@ -45,7 +45,7 @@ for (const name of trades) {
   writeFileSync(`${out}${name}.pdf`,estimatePdf(print))
 }
 
-for (const name of ['takeoff', 'summary', 'overlay', 'estimate', 'conversation', 'proposal']) {
+for (const name of ['takeoff', 'summary', 'overlay', 'estimate', 'conversation', 'proposal', 'rooms', 'rollup', 'areas', 'linked']) {
   copy(`docs/readme/${name}.png`, `${name}.png`)
 }
 copy('node_modules/@fontsource-variable/manrope/files/manrope-latin-wght-normal.woff2', 'manrope.woff2')

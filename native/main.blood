@@ -48,6 +48,7 @@ pub fn main() -> u8 {
         } }
         defer close_helper(move child)
         let s = State { command:"startup" }
+        rv_init(mut s)
         if qa {
             s.qa_port=std.sys.Env.var("PLUMB_QA_PORT") ?? ""
             s.qa_rooms=std.sys.Env.var("PLUMB_QA_ROOMS") ?? ""
@@ -59,8 +60,8 @@ pub fn main() -> u8 {
         }
         provide { ui.WindowHost } {
             let r = if qa && std.os.target() is .Linux {
-                ui.app.Runner.open_headless<ui.app.Main,Msg>(.Scale1x)
-            } else { ui.app.Runner.open<ui.app.Main,Msg>() }
+                ui.app.Runner.open_headless<u64,Msg>(.Scale1x)
+            } else { ui.app.Runner.open<u64,Msg>() }
             defer r.close()
             let _ = r.font(ui.FACE_USER,"target/manrope.woff2",0u8)
             let _ = r.font(ui.FACE_USER+1u8,"target/manrope-semibold.woff2",0u8)
@@ -69,44 +70,43 @@ pub fn main() -> u8 {
             r.set_idle_wait_ms(if qa || smoke { 24u64 } else { 250u64 })
             while r.next(
                 mut s,
-                { st, mut sh => { sh.window_with(ui.app.MAIN,"Plumb",ui.app.WindowSpec {
-                    kind:.Standard {initial_size:ui.Size {w:1480.0,h:960.0}},
-                    theme:if st.dark { .Dark } else { .Light }
-                }) } },
-                { _id, st, mut v => { draw(st,mut v) } },
+                { st, mut sh => { rv_shell(st, mut sh) } },
+                { wid, st, mut v => { rv_draw_window(wid, st, mut v) } },
                 { mut st, move msg, mut _cmds => { update(mut st,move msg) } },
             ) {
-                let handle = r.window_handle(ui.app.MAIN)
-                if handle == 0 { continue }
-                if s.window != handle {
-                    s.window = handle
-                    s.refresh = true
-                    s.image = ui.ImageId.none()
-                    s.icons = Map.new()
-                    load_tools(mut s,mut r)
+                if r.is_open(0u64) {
+                    let handle = r.window_handle(0u64)
+                    if handle != 0 && s.window != handle {
+                        s.window = handle
+                        s.refresh = true
+                        s.image = ui.ImageId.none()
+                        s.icons = Map.new()
+                        load_tools(mut s,mut r)
+                    }
+                    if s.command.is_empty() && s.chat.busy { s.command = "chat"; s.argument = "poll" }
+                    if !s.command.is_empty() {
+                        command(mut s,mut child)
+                        if !s.badges.is_empty() { upload_icons(mut s,mut r) }
+                        r.set_idle_wait_ms(if qa || smoke { 24u64 } else if s.chat.busy { 85u64 } else { 250u64 })
+                        r.invalidate(0u64)
+                    }
+                    if s.refresh { paint_sheet(mut s,mut r,mut child); r.invalidate(0u64) }
                 }
-                if s.command.is_empty() && s.chat.busy { s.command = "chat"; s.argument = "poll" }
-                if !s.command.is_empty() {
-                    command(mut s,mut child)
-                    if !s.badges.is_empty() { upload_icons(mut s,mut r) }
-                    r.set_idle_wait_ms(if qa || smoke { 24u64 } else if s.chat.busy { 85u64 } else { 250u64 })
-                    r.invalidate(ui.app.MAIN)
-                }
-                if s.refresh { paint_sheet(mut s,mut r,mut child); r.invalidate(ui.app.MAIN) }
+                rv_sync(mut s, mut r, mut child)
                 if qa || smoke {
                     if !s.error.is_empty() { std.sys.Stdio.eprintln("QA step $step: ${s.error}"); return 1u8 }
                     if s.chat.busy || !s.command.is_empty() { redraw=true; continue }
-                    if redraw { redraw = false; r.invalidate(ui.app.MAIN); continue }
+                    if redraw { redraw = false; r.invalidate_all(); continue }
                     if smoke {
                         if s.image.is_none() { return 1u8 }
                         std.sys.Stdio.eprintln("PASS native window and drawing")
                         return 0u8
                     }
                     if !qa_turn(mut s,mut r,step) { std.sys.Stdio.eprintln("Failed native step $step"); return 1u8 }
-                    if step == QA_LAST { std.sys.Stdio.eprintln("PASS native desktop journey"); return 0u8 }
+                    if step == QA_LAST + REVIEW_QA_STEPS { std.sys.Stdio.eprintln("PASS native desktop journey"); return 0u8 }
                     step += 1
                     redraw = true
-                    r.invalidate(ui.app.MAIN)
+                    r.invalidate_all()
                 }
             }
             if qa || smoke { return 1u8 }

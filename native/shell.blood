@@ -126,6 +126,11 @@ priv fn options(mut v: ui.View<Msg>, s: State) {
         menu_item(mut v,s,"join","Join shared project")
     } else if s.panel == "menu" {
         menu_item(mut v,s,"list","Open project")
+        if rv_can_open(s) {
+            menu_item(mut v,s,"review-window","New review window")
+        } else {
+            paragraph(mut v,s,"review-full","Close a review window before opening another.","muted")
+        }
         menu_item(mut v,s,"new","New project")
         menu_item(mut v,s,"template","New project with these rates")
         menu_item(mut v,s,"project","Project settings")

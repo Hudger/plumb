@@ -38,10 +38,13 @@ A standalone checkout must build using only public dependencies.
   independently computed results and verify failed edits leave state intact.
   Keep workbook formula caches and printable estimates tied to the same
   report. Check rate changes in a real spreadsheet reader after formula edits.
-- `native/` owns the Blood UI window, forms, gestures and native Loom bindings.
+- `native/` owns the Blood UI windows, forms, gestures and native Loom bindings.
+  The editor owns mutations. Review windows use independent cameras and image
+  handles. Render only the saved revision; release images on their owning window.
   Keep the `loom_draft/` profile and native tokens in sync. Treat the helper's
   validated SQLite revision as authoritative. Never apply a model draft without
-  review or draw against a stale sheet image.
+  review or draw against a stale sheet image. Attaching an entire base sheet
+  requires explicit consent for that turn. Offline room tracing stays local.
 - `desk/` owns the overlay, model context, proposal validation, `render` and
   `agent` WebAssembly exports and MCP policy. `platform/` contains decoding,
   projection and engine bindings. Never load remote UI code.

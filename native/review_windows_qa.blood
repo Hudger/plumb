@@ -1,0 +1,205 @@
+namespace studio
+
+const REVIEW_QA_STEPS: u64 = 14u64
+
+priv fn rv_qa_input(mut scene: ui.Scene<Msg>, mut s: State, wid: u64, ev: ui.Input) {
+    scene.input_with(mut s, ev, { st, mut v => rv_draw_window(wid, st, mut v) }, { mut app, move msg, move cmds =>
+        update(mut app, move msg)
+        cmds
+    })
+}
+
+priv fn rv_qa_main_click(mut r: ui.app.Runner<u64,Msg>, mut s: State, id: ui.Id) -> bool needs {ui.WindowHost,std.sys.Stdio} {
+    let .Some(ix) = r.find_slot(0u64) else { return false }
+    let .Some(slot) = r.take_slot(ix) else { return false }
+    defer r.restore_slot(ix, move slot)
+    click(mut slot.session.scene, mut s, id)
+}
+
+priv fn rv_qa_main_mark(mut r: ui.app.Runner<u64,Msg>, mut s: State) -> bool needs {ui.WindowHost,std.sys.Stdio} {
+    let .Some(ix) = r.find_slot(0u64) else { return false }
+    let .Some(slot) = r.take_slot(ix) else { return false }
+    defer r.restore_slot(ix, move slot)
+    click(mut slot.session.scene, mut s, ui.key("root").child("work").child("center").child("paper"), true)
+}
+
+priv fn rv_qa_click(mut r: ui.app.Runner<u64,Msg>, mut s: State, wid: u64, id: ui.Id) -> bool needs {ui.WindowHost,std.sys.Stdio} {
+    let .Some(ix) = r.find_slot(wid) else { std.sys.Stdio.eprintln("Missing review window $wid"); return false }
+    let .Some(slot) = r.take_slot(ix) else { return false }
+    defer r.restore_slot(ix, move slot)
+    let .Some(box) = slot.session.scene.rect_of(id) else { std.sys.Stdio.eprintln("Missing review control window $wid"); return false }
+    if box.w <= 0.0 || box.h <= 0.0 { return false }
+    let x = box.x + box.w / 2.0
+    let y = box.y + box.h / 2.0
+    rv_qa_input(mut slot.session.scene, mut s, wid, .Move {x,y})
+    rv_qa_input(mut slot.session.scene, mut s, wid, .Down {x,y})
+    rv_qa_input(mut slot.session.scene, mut s, wid, .Up {x,y})
+    true
+}
+
+priv fn rv_qa_shot(mut r: ui.app.Runner<u64,Msg>, wid: u64, path: str) -> bool needs {ui.WindowHost} {
+    let .Some(ix) = r.find_slot(wid) else { return false }
+    let .Some(slot) = r.take_slot(ix) else { return false }
+    defer r.restore_slot(ix, move slot)
+    slot.sh.screenshot(path)
+}
+
+priv fn rv_qa_next_sheet(s: State, from: u64) -> u64 {
+    let count = s.project.sheets.len()
+    if count == 0u64 { return 0u64 }
+    for i in 0..count {
+        if s.project.sheets[i].id == from {
+            if i + 1u64 < count { return s.project.sheets[i + 1u64].id }
+            return s.project.sheets[0].id
+        }
+    }
+    s.project.sheets[0].id
+}
+
+priv fn rv_qa_parse(s: State, key: str) -> u64 {
+    let raw = value(s, key)
+    std.num.parse_u64(raw) catch { std.Malformed => 0u64, std.Overflow => 0u64 }
+}
+
+fn review_qa(mut s: State, mut r: ui.app.Runner<u64,Msg>, step: u64) -> bool needs {ui.WindowHost,std.sys.Stdio} {
+    let main_root = ui.key("root")
+    let main_menu = main_root.child("header").child("menu")
+    let main_review_row = main_root.child("work").child("inspector").child("fields-menu").child("controls").child("row-review-window-0")
+    let main_count = main_root.child("work").child("center").child("tools").child("count")
+    let rv_root = ui.key("root")
+    let rv_tools = rv_root.child("work").child("center").child("tools")
+    let rv_close = rv_root.child("header").child("close")
+    match step {
+        0 => {
+            if !s.reviews.is_empty() && s.reviews.len() >= 2u64 && (s.reviews[0].open || s.reviews[1].open) { return false }
+            if !rv_qa_main_click(mut r, mut s, main_menu) { return false }
+            true
+        },
+        1 => {
+            if s.panel != "menu" { return false }
+            if !rv_qa_main_click(mut r, mut s, main_review_row) { return false }
+            if !s.reviews[0].open || s.reviews[0].closing { return false }
+            true
+        },
+        2 => {
+            if !r.is_open(1u64) || r.open_count() != 2u64 { return false }
+            if !s.reviews[0].open || s.reviews[0].closing || s.reviews[0].image.is_none() { return false }
+            if s.reviews[0].sheet != s.sheet || s.reviews[0].image_sheet != s.reviews[0].sheet || s.reviews[0].image_rev != s.rev { return false }
+            if !rv_qa_shot(mut r, 1u64, "target/qa/review-window.png") { return false }
+            std.sys.Stdio.eprintln("PASS open read-only review window from File menu")
+            if !rv_qa_click(mut r, mut s, 1u64, rv_tools.child("next")) { return false }
+            true
+        },
+        3 => {
+            let want = rv_qa_next_sheet(s, s.sheet)
+            if s.reviews[0].sheet != want || s.reviews[0].sheet == s.sheet { return false }
+            if s.reviews[0].image_sheet != want || s.reviews[0].image_rev != s.rev || s.reviews[0].image.is_none() { return false }
+            if !rv_qa_shot(mut r, 1u64, "target/qa/review-navigation.png") { return false }
+            std.sys.Stdio.eprintln("PASS review window navigates sheets independently")
+            if !rv_qa_click(mut r, mut s, 1u64, rv_tools.child("zoom-in")) { return false }
+            if !rv_qa_click(mut r, mut s, 1u64, rv_tools.child("pan-right")) { return false }
+            if !rv_qa_click(mut r, mut s, 1u64, rv_tools.child("pan-down")) { return false }
+            true
+        },
+        4 => {
+            if s.reviews[0].zoom <= 1.0 || s.reviews[0].pan_x <= 0.0 || s.reviews[0].pan_y <= 0.0 { return false }
+            if s.zoom != 1.0 || s.pan_x != 0.0 || s.pan_y != 0.0 { return false }
+            if !rv_qa_shot(mut r, 1u64, "target/qa/review-zoom-pan.png") { return false }
+            std.sys.Stdio.eprintln("PASS independent review zoom and pan")
+            if !rv_qa_main_click(mut r, mut s, main_menu) { return false }
+            true
+        },
+        5 => {
+            if s.panel != "menu" { return false }
+            if !rv_qa_main_click(mut r, mut s, main_review_row) { return false }
+            if !s.reviews[1].open || s.reviews[1].closing { return false }
+            true
+        },
+        6 => {
+            if !r.is_open(2u64) || r.open_count() != 3u64 { return false }
+            if !s.reviews[1].open || s.reviews[1].closing || s.reviews[1].image.is_none() { return false }
+            if s.reviews[1].sheet != s.sheet || s.reviews[1].image_sheet != s.sheet || s.reviews[1].image_rev != s.rev { return false }
+            if s.reviews[1].zoom != 1.0 || s.reviews[1].pan_x != 0.0 || s.reviews[1].pan_y != 0.0 { return false }
+            if s.reviews[0].sheet == s.reviews[1].sheet || s.reviews[0].zoom <= 1.0 { return false }
+            if rv_can_open(s) { return false }
+            if !rv_qa_shot(mut r, 2u64, "target/qa/review-second-window.png") { return false }
+            std.sys.Stdio.eprintln("PASS second independent review window (maximum two)")
+            edit(mut s, "qa-review-marks", "${s.project.marks.len()}")
+            edit(mut s, "qa-review-rev", "${s.rev}")
+            if !rv_qa_main_click(mut r, mut s, main_count) { return false }
+            true
+        },
+        7 => {
+            if s.tool != "count" { return false }
+            if !rv_qa_main_mark(mut r, mut s) { return false }
+            true
+        },
+        8 => {
+            if s.rev <= rv_qa_parse(s, "qa-review-rev") { return false }
+            if s.project.marks.len() <= rv_qa_parse(s, "qa-review-marks") { return false }
+            if s.reviews[0].image_rev != s.rev || s.reviews[1].image_rev != s.rev { return false }
+            if s.reviews[0].image_sheet != s.reviews[0].sheet || s.reviews[1].image_sheet != s.reviews[1].sheet { return false }
+            if s.reviews[0].zoom <= 1.0 || s.reviews[0].pan_x <= 0.0 { return false }
+            if s.reviews[0].image.is_none() || s.reviews[1].image.is_none() { return false }
+            if !rv_qa_shot(mut r, 2u64, "target/qa/review-sync.png") { return false }
+            if !rv_qa_shot(mut r, 1u64, "target/qa/review-sync-sheet2.png") { return false }
+            std.sys.Stdio.eprintln("PASS saved edit syncs into both review windows")
+            if !s.qa_port.is_empty() {
+                // Move the editor to the review window's sheet so the fixture's
+                // proposed door is valid there; it must stay out of the review.
+                if s.project.sheets.len() > 1u64 { update(mut s, .Act("page", s.project.sheets[1].id)) }
+                s.chat_open = true
+                edit(mut s, "propose", "yes")
+                edit(mut s, "includeContext", "yes")
+                s.chat.includeContext = true
+                update(mut s, .Edit("draft", "Draft a door at x 585, y 402."))
+                update(mut s, .Act("chat:vision",0))
+                update(mut s, .Act("chat:send", 0))
+            }
+            true
+        },
+        9 => {
+            if s.qa_port.is_empty() { return true }
+            if s.panel != "proposal" || s.summary.is_empty() || s.preview.marks.len() <= s.project.marks.len() { return false }
+            if s.reviews[0].image_rev != s.rev || s.reviews[1].image_rev != s.rev { return false }
+            if s.reviews[0].image_sheet != s.reviews[0].sheet || s.reviews[1].image_sheet != s.reviews[1].sheet { return false }
+            if s.project.sheets.len() > 1u64 && s.reviews[0].sheet != s.project.sheets[1].id { return false }
+            if !rv_qa_shot(mut r, 0u64, "target/qa/review-preview-main.png") { return false }
+            if !rv_qa_shot(mut r, 1u64, "target/qa/review-preview-ignored.png") { return false }
+            std.sys.Stdio.eprintln("PASS draft preview never syncs into review windows")
+            update(mut s, .Act("discard", 0))
+            s.chat_open = false
+            true
+        },
+        10 => {
+            if s.panel == "proposal" { return false }
+            if !rv_qa_click(mut r, mut s, 1u64, rv_close) { return false }
+            if s.reviews[0].open || !s.reviews[0].closing { return false }
+            true
+        },
+        11 => {
+            if r.is_open(1u64) || r.open_count() != 2u64 { return false }
+            if s.reviews[0].open || s.reviews[0].closing || !s.reviews[0].image.is_none() || s.reviews[0].handle != 0u64 { return false }
+            if !r.is_open(2u64) || s.reviews[1].image_rev != s.rev || s.reviews[1].image.is_none() { return false }
+            std.sys.Stdio.eprintln("PASS close review window releases its image and keeps sibling")
+            if !rv_qa_main_click(mut r, mut s, main_menu) { return false }
+            true
+        },
+        12 => {
+            if s.panel != "menu" { return false }
+            if !rv_qa_shot(mut r, 0u64, "target/qa/review-closed.png") { return false }
+            if !rv_qa_main_click(mut r, mut s, main_review_row) { return false }
+            if !s.reviews[0].open || s.reviews[0].closing { return false }
+            true
+        },
+        _ => {
+            if !r.is_open(1u64) || r.open_count() != 3u64 { return false }
+            if !s.reviews[0].open || s.reviews[0].closing || s.reviews[0].image.is_none() { return false }
+            if s.reviews[0].sheet != s.sheet || s.reviews[0].image_sheet != s.sheet || s.reviews[0].image_rev != s.rev { return false }
+            if s.reviews[0].zoom != 1.0 || s.reviews[0].pan_x != 0.0 || s.reviews[0].pan_y != 0.0 { return false }
+            if !rv_qa_shot(mut r, 1u64, "target/qa/review-reopened.png") { return false }
+            std.sys.Stdio.eprintln("PASS review window reopens with fresh saved drawing")
+            true
+        }
+    }
+}

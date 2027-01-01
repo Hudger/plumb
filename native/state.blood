@@ -55,6 +55,8 @@ struct State {
     qa_port: str = ""
     qa_rooms: str = ""
     qa_project: str = ""
+    reviews: Vec<ReviewWindow> = []
+    review_redraw: bool = false
 }
 
 fn value(s: State,key: str, fallback: str = "") -> str {

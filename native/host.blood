@@ -166,7 +166,7 @@ priv fn render_mode(s: State) -> str {
     "base"
 }
 
-fn paint_sheet(mut s: State, mut r: ui.app.Runner<ui.app.Main,Msg>, mut child: std.sys.IoChild) needs { std.sys.Fs, ui.WindowHost } {
+fn paint_sheet(mut s: State, mut r: ui.app.Runner<u64,Msg>, mut child: std.sys.IoChild) needs { std.sys.Fs, ui.WindowHost } {
     s.refresh = false
     if s.sheet == 0 { return }
     let p = if s.summary.is_empty() { s.project.clone() } else { s.preview.clone() }
@@ -177,7 +177,7 @@ fn paint_sheet(mut s: State, mut r: ui.app.Runner<ui.app.Main,Msg>, mut child: s
     let pixels: Vec<u8> = []
     let .Ok(size) = try image.decode_into(bytes,image.Caps.default(),mut pixels) else { s.error = "Cannot decode the sheet preview."; s.image = ui.ImageId.none(); return }
     let id = s.image
-    let _ = r.with_window(ui.app.MAIN, |mut win| {
+    let _ = r.with_window(0u64, |mut win| {
         if id == ui.ImageId.none() {
             id = win.upload_image(pixels,size.w.to_u64(),size.h.to_u64())
         } else {

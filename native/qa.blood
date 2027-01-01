@@ -25,8 +25,9 @@ priv fn click(mut scene: ui.Scene<Msg>,mut s: State,id: ui.Id,mark: bool = false
     true
 }
 
-fn qa_turn(mut s: State,mut r: ui.app.Runner<ui.app.Main,Msg>,step: u64) -> bool needs {ui.WindowHost,std.sys.Stdio,std.sys.Fs} {
-    let .Some(ix) = r.find_slot(ui.app.MAIN) else { return false }
+fn qa_turn(mut s: State,mut r: ui.app.Runner<u64,Msg>,step: u64) -> bool needs {ui.WindowHost,std.sys.Stdio,std.sys.Fs} {
+    if step > QA_LAST { return review_qa(mut s, mut r, step - QA_LAST - 1u64) }
+    let .Some(ix) = r.find_slot(0u64) else { return false }
     let .Some(slot) = r.take_slot(ix) else { return false }
     defer r.restore_slot(ix,move slot)
     let root = ui.key("root")
