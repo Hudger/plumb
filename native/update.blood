@@ -83,6 +83,7 @@ priv fn activate(mut s: State, op: str, id: u64) {
     if s.chat.busy && op!="fit" { s.error = "Stop the active request before changing the project."; return }
     if location_control(mut s,op,id) { return }
     if form_action(mut s,op,id) { return }
+    if layers_activate(mut s,op,id) {return}
     if op.starts_with("tab:") {
         s.tab = op[4..].clone()
         panel(mut s,"")
@@ -114,6 +115,12 @@ priv fn activate(mut s: State, op: str, id: u64) {
             panel(mut s,"")
         },
         "page" | "scope" | "trace" => {
+            if op == "page" && id != s.sheet { nav_push(mut s) }
+            if op == "trace" {
+                for m in s.project.marks {
+                    if m.id == id { nav_push(mut s);break }
+                }
+            }
             if op == "scope" { s.bid = id } else { s.tab = "takeoff" }
             s.selected.clear()
             s.tile_cells.clear()
@@ -139,9 +146,10 @@ priv fn activate(mut s: State, op: str, id: u64) {
         },
         "sharing" => { s.chat_open=false; s.command="sharing" },
         "all-sheets" | "one-sheet" => edit(mut s,"scope",if op=="one-sheet" {"sheet"} else {"all"}),
-        "menu" | "export" | "tools" | "selection" | "search" | "share-scale" | "import-range" | "rooms" => {
+        "menu" | "export" | "tools" | "selection" | "search" | "share-scale" | "import-range" | "rooms" | "views" => {
             s.chat_open = false
             panel(mut s,op)
+            if op=="search" {s.hits.clear();s.points.clear();s.tool="select"}
             if op=="export" && (s.tab=="summary" || s.tab=="estimate") {edit(mut s,"area",s.report_area)}
         },
         "new" | "project" | "condition" | "bid" | "sheet" | "image" | "scale" | "annotation" | "alignment" | "transform" | "assign" | "tiles" => {
@@ -164,6 +172,7 @@ priv fn activate(mut s: State, op: str, id: u64) {
             let area=value(s,"area").trim().clone()
             let problem=plan.location_error(area)
             if !problem.is_empty() {s.error=problem.clone();return}
+            if id != s.sheet { nav_push(mut s) }
             if id!=s.sheet { fit(mut s) }
             s.sheet=id
             s.refresh=true
@@ -183,9 +192,22 @@ priv fn activate(mut s: State, op: str, id: u64) {
         "apply-scale" => queue(mut s,plan.Action {op:"share-scale",sheet:s.sheet,ids:[id]}),
         "suggest-condition" => { s.command="assist"; s.argument=value(s,"name") },
         "find" => { s.command="find"; s.argument=value(s,"query") },
+        "add-reference" => {
+            if s.panel!="search" || id>=s.hits.len() || value(s,"located")!="$id" {return}
+            let hit=s.hits[id]
+            if hit.sheet!=s.sheet || hit.target==0 || hit.points.len()!=1 {return}
+            if s.bid==999999999 {s.error="Choose one bid option first.";return}
+            let a=plan.Action {op:"draw",sheet:s.sheet,bid:s.bid,points:hit.points.clone()}
+            a.fields.insert("kind","link")
+            a.fields.insert("target","${hit.target}")
+            a.fields.insert("text",hit.name.clone())
+            queue(mut s,a)
+        },
         "hit" => {
             if id>=s.hits.len() { return }
             let hit=s.hits[id].clone()
+            if hit.target!=0 {edit(mut s,"located","$id")}
+            nav_push(mut s)
             s.sheet=hit.sheet
             s.tab="takeoff"
             s.tool="select"
@@ -221,6 +243,19 @@ priv fn activate(mut s: State, op: str, id: u64) {
             for c in s.project.conditions {
                 if c.id==id { s.command="assist"; s.argument="${c.name} · ${c.kind}" }
             }
+        },
+        "nav-back" => { let _ = nav_back(mut s); }
+        "nav-forward" => { let _ = nav_forward(mut s); }
+        "view-open" => { let _ = nav_open_view(mut s, id); }
+        "follow-link" => { let _ = nav_follow_link(mut s, id); }
+        "view-save" => {
+            if s.sheet == 0 { s.error = "Open a sheet first."; return }
+            let name = value(s, "view-name").trim()
+            if name.is_empty() { s.error = "Enter a name for this view."; return }
+            queue(mut s, nav_save_action(s))
+        },
+        "view-delete" => {
+            queue(mut s, plan.Action { op: "remove-view", id })
         },
         _ => { s.command = op.clone(); s.index = id }
     }

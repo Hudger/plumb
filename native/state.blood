@@ -6,6 +6,14 @@ enum Msg {
     Pointer(str,f64,f64,f64,bool)
 }
 
+@derive(Copy)
+struct NavSpot {
+    sheet: u64 = 0
+    pan_x: f64 = 0.0
+    pan_y: f64 = 0.0
+    zoom: f64 = 1.0
+}
+
 struct State {
     project: plan.Project = plan.Project {}
     id: str = ""
@@ -57,6 +65,9 @@ struct State {
     qa_project: str = ""
     reviews: Vec<ReviewWindow> = []
     review_redraw: bool = false
+    nav_back: Vec<NavSpot> = []
+    nav_forward: Vec<NavSpot> = []
+    nav_project: str = ""
 }
 
 fn value(s: State,key: str, fallback: str = "") -> str {

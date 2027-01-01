@@ -168,6 +168,7 @@ Useful edits (all take id for one mark or ids for up to 100):
 | place-assembly | ids from one scaled source sheet, sheet = destination, points[0] = new top-left of the selection bounding box | Preserves physical size across scales (sourceScale / destScale) and copies attached openings independently |
 | link-assembly | same inputs, optionally fields.area for the destination | Source edits propagate. Before editing originals, inspect placements and show the user all affected sheets and bid areas. Never edit a linked copy directly. |
 | location | fields.path, e.g. "East / Level 2 / Kitchen" | Creates an empty bid area. Moving whole branches and detaching linked groups require a desktop operator. |
+| add-view | sheet and fields.name, optional fields.zoom, fields.pan_x and fields.pan_y as strings | Save a new detail view for the estimator. Inspect existing views first. Do not replace or delete them. |
 | layer / visibility | fields {"layer": ..., "hidden": "yes"/"no"} / op visibility with id | Hiding never removes cost; hidden conditions reject new draws/counts |
 | sheet | metadata fields (name, repeat, rotation, alignment, image adjustment) | asset is operator-only; repeat multiplies every quantity on the sheet |
 | bid | create with id omitted; fields {"name": ..., "kind": "alternate"/"change"} | accepted is operator-only; creating a bid never accepts it |

@@ -64,6 +64,20 @@ pub fn validate(p: Project) -> str {
     for page in p.sheets {
         if page.overlay != 0 && (page.overlay == page.id || !pages.contains(page.overlay)) { return "Select a different revision." }
     }
+    if p.views.len() > 200 { return "Saved views are limited to 200 per project." }
+    let names: std.Set<str>=std.Set.new()
+    for v in p.views {
+        if !id_ok(mut ids,v.id,p.next) { return "Check saved views." }
+        let trimmed = v.name.trim()
+        if !names.insert(trimmed.clone()) {return "Use a unique name for each saved view."}
+        if trimmed.is_empty() || trimmed.len() > 80 { return "Check saved view names." }
+        if trimmed.contains("://") { return "Saved view names cannot contain links." }
+        if trimmed.contains("\n") || trimmed.contains("\r") { return "Check saved view names." }
+        if !pages.contains(v.sheet) { return "Saved view sheet not found." }
+        if !v.pan_x.is_finite() || !v.pan_y.is_finite() || !v.zoom.is_finite() { return "Saved view position must use numbers." }
+        if v.pan_x.abs() > 50000.0 || v.pan_y.abs() > 50000.0 { return "Saved view position is outside the sheet." }
+        if v.zoom < 0.1 || v.zoom > 64.0 { return "Saved view zoom must be between 0.1 and 64." }
+    }
     for c in p.conditions {
         if !id_ok(mut ids,c.id,p.next) || !label(c.name) || !is_color(c.color) { return "Check the condition name and color." }
         if !kinds.contains(c.kind) || !bases.contains(c.basis) { return "Invalid measurement type." }

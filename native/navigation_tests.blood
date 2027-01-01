@@ -1,0 +1,368 @@
+namespace studio
+
+// Focused tests for saved views and ephemeral navigation history.
+// Covers plan add-view and remove-view through plan.apply, validation bounds,
+// exchanged sheet filtering, JSON omit_empty, and native back and forward
+// across both saved views and detail link jumps.
+
+priv fn nav_state() -> State {
+    State { project: plan.sample(), sheet: 1, id: "job-1" }
+}
+
+priv fn nav_link_state() -> State {
+    let s = nav_state()
+    s.project.marks.push(plan.Mark { id: s.project.next, sheet: 1, kind: "link", points: [plan.Point { x: 100.0, y: 100.0 }], target: 2, text: "detail" })
+    s.project.next += 1
+    assert plan.validate(s.project) == ""
+    s
+}
+
+priv fn nav_add(s: State, name: str, sheet: u64, pan_x: f64, pan_y: f64, zoom: f64) -> State {
+    let out = s.clone()
+    let a = plan.Action { op: "add-view", sheet: sheet }
+    a.fields.insert("name", name.clone())
+    a.fields.insert("pan_x", "${pan_x}")
+    a.fields.insert("pan_y", "${pan_y}")
+    a.fields.insert("zoom", "${zoom}")
+    assert plan.apply(mut out.project, a) == ""
+    move out
+}
+
+test "add-view stores a bounded bookmark and upserts the same name" {
+    let s = nav_state()
+    let s = nav_add(s, "A101 overview", 1, 10.0, 20.0, 2.0)
+    assert s.project.views.len() == 1
+    assert s.project.views[0].name == "A101 overview"
+    assert s.project.views[0].sheet == 1
+    assert s.project.views[0].pan_x == 10.0
+    assert s.project.views[0].zoom == 2.0
+    assert plan.validate(s.project) == ""
+    let again = nav_add(s, "A101 overview", 2, 5.0, 6.0, 1.5)
+    assert again.project.views.len() == 1
+    assert again.project.views[0].sheet == 2
+    assert again.project.views[0].pan_x == 5.0
+    assert plan.validate(again.project) == ""
+}
+
+test "add-view rejects bad names, sheets and cameras without changing the project" {
+    let s = nav_state()
+    let original = std.json.encode(s.project)
+    let bad_name = plan.Action { op: "add-view", sheet: 1 }
+    bad_name.fields.insert("name", "   ")
+    assert plan.apply(mut s.project, bad_name) != ""
+    let long = "012345678901234567890123456789012345678901234567890123456789012345678901234567890"
+    let long_act = plan.Action { op: "add-view", sheet: 1 }
+    long_act.fields.insert("name", long.clone())
+    assert plan.apply(mut s.project, long_act) != ""
+    let url = plan.Action { op: "add-view", sheet: 1 }
+    url.fields.insert("name", "see https://example.com/plan")
+    url.fields.insert("pan_x", "0")
+    assert plan.apply(mut s.project, url) != ""
+    let missing = plan.Action { op: "add-view", sheet: 999 }
+    missing.fields.insert("name", "gone")
+    assert plan.apply(mut s.project, missing) != ""
+    let bad_zoom = plan.Action { op: "add-view", sheet: 1 }
+    bad_zoom.fields.insert("name", "close")
+    bad_zoom.fields.insert("zoom", "100")
+    assert plan.apply(mut s.project, bad_zoom) != ""
+    let bad_pan = plan.Action { op: "add-view", sheet: 1 }
+    bad_pan.fields.insert("name", "far")
+    bad_pan.fields.insert("pan_x", "999999")
+    assert plan.apply(mut s.project, bad_pan) != ""
+    let locked = nav_state()
+    locked.project.locked = true
+    let locked_original = std.json.encode(locked.project)
+    let la = plan.Action { op: "add-view", sheet: 1 }
+    la.fields.insert("name", "locked try")
+    assert plan.apply(mut locked.project, la) != ""
+    assert std.json.encode(locked.project) == locked_original
+    assert std.json.encode(s.project) == original
+    assert s.project.views.is_empty()
+}
+
+test "remove-view deletes by id and rejects unknown views" {
+    let s = nav_add(nav_state(), "keep", 1, 0.0, 0.0, 1.0)
+    let id = s.project.views[0].id
+    let gone = plan.Action { op: "remove-view", id: id }
+    assert plan.apply(mut s.project, gone) == ""
+    assert s.project.views.is_empty()
+    assert plan.validate(s.project) == ""
+    let missing = plan.Action { op: "remove-view", id: 999999 }
+    assert plan.apply(mut s.project, missing) != ""
+    let named = nav_add(nav_state(), "temp", 2, 1.0, 2.0, 1.0)
+    let by_name = plan.Action { op: "remove-view" }
+    by_name.fields.insert("name", "temp")
+    assert plan.apply(mut named.project, by_name) == ""
+    assert named.project.views.is_empty()
+}
+
+test "validate rejects dangling views and out of range cameras" {
+    let s = nav_add(nav_state(), "ok", 1, 0.0, 0.0, 1.0)
+    assert plan.validate(s.project) == ""
+    s.project.views[0].sheet = 999
+    assert plan.validate(s.project) == "Saved view sheet not found."
+    let t = nav_add(nav_state(), "ok", 1, 0.0, 0.0, 1.0)
+    t.project.views[0].zoom = 0.05
+    assert plan.validate(t.project) == "Saved view zoom must be between 0.1 and 64."
+    let u = nav_add(nav_state(), "ok", 1, 0.0, 0.0, 1.0)
+    u.project.views[0].pan_x = 60000.0
+    assert plan.validate(u.project) == "Saved view position is outside the sheet."
+    let v = nav_add(nav_state(), "ok", 1, 0.0, 0.0, 1.0)
+    v.project.views[0].name = "see https://example.com/x"
+    assert plan.validate(v.project) == "Saved view names cannot contain links."
+}
+
+test "exchange filters views to kept sheets and clears them on invalid picks" {
+    let s = nav_add(nav_state(), "one", 1, 1.0, 2.0, 1.5)
+    let s = nav_add(s, "two", 2, 0.0, 0.0, 1.0)
+    assert s.project.views.len() == 2
+    let out = plan.exchange_sheets(s.project, [1])
+    assert out.views.len() == 1
+    assert out.views[0].name == "one"
+    assert plan.validate(out) == ""
+    let empty_ids: Vec<u64> = []
+    let bad = plan.exchange_sheets(s.project, empty_ids)
+    assert bad.views.is_empty()
+    assert bad.sheets.is_empty()
+}
+
+test "project json omits empty views and round trips saved views" {
+    let plain = plan.sample()
+    assert !std.json.encode(plain).contains("views")
+    let s = nav_add(nav_state(), "deck", 1, 3.0, 4.0, 2.0)
+    let raw = std.json.encode(s.project)
+    assert raw.contains("views")
+    assert raw.contains("deck")
+    let back = std.json.decode<plan.Project>(raw) catch { std.json.Bad => plan.Project {} }
+    assert back.views.len() == 1
+    assert back.views[0].name == "deck"
+    assert back.views[0].pan_x == 3.0
+    assert plan.validate(back) == ""
+}
+
+test "history is scoped to the project and keeps forms and credentials" {
+    let s = nav_link_state()
+    s.fields.insert("view-name", "typed")
+    s.grant = "secret-grant"
+    s.db_path = "secret-path"
+    nav_push(mut s)
+    assert s.nav_back.len() == 1
+    assert value(s, "view-name") == "typed"
+    assert s.grant == "secret-grant"
+    s.id = "job-2"
+    nav_scope(mut s)
+    assert s.nav_back.is_empty()
+    assert s.nav_forward.is_empty()
+    assert value(s, "view-name") == "typed"
+    assert s.grant == "secret-grant"
+    assert s.db_path == "secret-path"
+}
+
+test "saved views and link jumps share one back and forward stack" {
+    let s = nav_link_state()
+    let s = nav_add(s, "deck", 2, 7.0, 8.0, 2.0)
+    let view_id = s.project.views[0].id
+    s.sheet = 1
+    s.pan_x = 0.0
+    s.pan_y = 0.0
+    s.zoom = 1.0
+    nav_scope(mut s)
+    let link = s.project.marks[s.project.marks.len() - 1].id
+    assert nav_selected_link(s) == 0
+    s.selected = [link]
+    assert nav_selected_link(s) == link
+    assert nav_link_label(s, link) == s.project.sheets[1].name
+    assert nav_follow_link(mut s, link)
+    assert s.sheet == 2
+    assert s.panel.is_empty()
+    assert nav_open_view(mut s, view_id)
+    assert s.sheet == 2
+    assert s.pan_x == 7.0
+    assert s.zoom == 2.0
+    assert nav_back(mut s)
+    assert s.sheet == 2
+    assert nav_back(mut s)
+    assert s.sheet == 1
+    assert nav_forward(mut s)
+    assert s.sheet == 2
+    assert nav_forward(mut s)
+    assert s.pan_x == 7.0
+    assert !nav_forward(mut s)
+}
+
+test "back drops missing sheets and duplicate pushes are skipped" {
+    let s = nav_state()
+    nav_push(mut s)
+    assert s.nav_back.len() == 1
+    nav_push(mut s)
+    assert s.nav_back.len() == 1
+    s.pan_x = 5.0
+    nav_push(mut s)
+    assert s.nav_back.len() == 2
+    s.project.sheets.clear()
+    nav_scope(mut s)
+    assert s.nav_back.is_empty()
+    let t = nav_state()
+    assert !nav_back(mut t)
+    assert t.status == "No earlier view."
+    assert !nav_forward(mut t)
+}
+
+test "open and follow reject bad targets without moving" {
+    let s = nav_state()
+    let before_sheet = s.sheet
+    assert !nav_open_view(mut s, 999)
+    assert s.sheet == before_sheet
+    let l = nav_link_state()
+    let bad_link = l.project.marks[0].id
+    let snapshot = std.json.encode(l.project)
+    assert !nav_follow_link(mut l, bad_link)
+    assert std.json.encode(l.project) == snapshot
+    assert l.sheet == 1
+}
+
+test "view save builds an add-view action and delete queues remove-view for confirm" {
+    let s = nav_state()
+    s.sheet = 2
+    s.pan_x = 11.0
+    s.pan_y = 12.0
+    s.zoom = 2.5
+    s.fields.insert("view-name", "  loft  ")
+    let a = nav_save_action(s)
+    assert a.op == "add-view"
+    assert a.sheet == 2
+    assert (a.fields.get("name") ?? "") == "loft"
+    assert plan.apply(mut s.project, a) == ""
+    assert s.project.views.len() == 1
+    assert s.project.views[0].sheet == 2
+    activate(mut s, "view-save", 0)
+    assert s.command == "apply"
+    assert s.action.op == "add-view"
+    let d = nav_state()
+    let d = nav_add(d, "gone", 1, 0.0, 0.0, 1.0)
+    let gone_id = d.project.views[0].id
+    d.panel = "tools"
+    activate(mut d, "view-delete", gone_id)
+    assert d.command == "apply"
+    assert d.action.op == "remove-view"
+    assert d.action.id == gone_id
+}
+
+test "navigation moves clear selection and keep the tools panel usable" {
+    let s = nav_link_state()
+    let s = nav_add(s, "deck", 2, 1.0, 2.0, 1.0)
+    s.selected = [s.project.marks[0].id]
+    s.panel = "selection"
+    let link = s.project.marks[s.project.marks.len() - 1].id
+    s.selected = [link]
+    assert nav_selected_link(s) == link
+    activate(mut s, "follow-link", link)
+    assert s.selected.is_empty()
+    assert s.sheet == 2
+    assert s.panel.is_empty()
+    activate(mut s, "nav-back", 0)
+    assert s.sheet == 1
+    activate(mut s, "nav-forward", 0)
+    assert s.sheet == 2
+}
+
+priv fn nav_t_draw_tools(s: State, mut v: ui.View<Msg>) {
+    nav_tools(mut v, s)
+}
+
+priv fn nav_t_draw_sel(s: State, mut v: ui.View<Msg>) {
+    nav_selection(mut v, s)
+}
+
+
+priv fn nav_t_step_tools(s: State) -> ui.Scene<Msg> {
+    let scene = ui.Scene.open<Msg>(512, 360.0, 600.0)
+    let window = ui.Window.headless(.Light)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, nav_t_draw_tools)
+    scene
+}
+
+priv fn nav_t_step_sel(s: State) -> ui.Scene<Msg> {
+    let scene = ui.Scene.open<Msg>(512, 360.0, 600.0)
+    let window = ui.Window.headless(.Light)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, nav_t_draw_sel)
+    scene
+}
+
+test "tools views offer back, save and per view open and delete" {
+    let s = nav_add(nav_state(), "deck", 1, 0.0, 0.0, 1.0)
+    s.sheet = 1
+    let scene = nav_t_step_tools(s.clone())
+    let back = ui.key("views-nav").child("views-back")
+    let fwd = ui.key("views-nav").child("views-fwd")
+    assert scene.slab.shown.find(back).is_some()
+    assert scene.slab.shown.find(fwd).is_some()
+    assert scene.slab.shown.find(ui.key("view-name")).is_some()
+    assert scene.slab.shown.find(ui.key("views-save")).is_some()
+}
+
+test "replacement and undo preserve cameras on the same physical detail" {
+    let s=nav_add(nav_state(),"West",1,100.0,-20.0,2.0)
+    let original=s.project.clone()
+    assert nav_open_view(mut s,s.project.views[0].id)
+    activate(mut s,"trace",s.project.marks[0].id)
+    assert s.zoom==1.0
+    assert nav_back(mut s)
+    assert s.pan_x==100.0 && s.zoom==2.0
+    nav_push(mut s)
+    s.pan_y=5.0
+    assert nav_back(mut s)
+    s.reviews=[ReviewWindow {open:true,project:"job-1",sheet:1,pan_x:30.0,pan_y:-5.0,dragging:true}]
+    let a=plan.Action {op:"replace-sheet",sheet:1}
+    a.fields.insert("asset","upscaled")
+    a.fields.insert("width","2400")
+    a.fields.insert("height","1680")
+    let project=original.clone()
+    assert plan.apply(mut project,a)==""
+    accept_record(mut s,Reply {id:"job-1",rev:2,project},"replace")
+    assert s.pan_x==200.0 && s.pan_y== -40.0 && s.zoom==2.0
+    assert s.project.views[0].pan_x==s.pan_x
+    assert s.reviews[0].pan_x==60.0 && s.reviews[0].pan_y== -10.0 && !s.reviews[0].dragging
+    assert nav_forward(mut s)
+    assert s.pan_y==10.0
+    accept_record(mut s,Reply {id:"job-1",rev:3,project:original},"undo")
+    assert nav_back(mut s)
+    assert s.pan_x==100.0 && s.pan_y== -20.0 && s.reviews[0].pan_x==30.0
+}
+
+test "scan and locate a callout before saving a link and following it" {
+    let s=nav_state()
+    let a=plan.Action {op:"detail-links",sheet:1,points:[plan.Point {x:210.0,y:185.0}]}
+    let found=plan.detail_links(s.project,a,["2/A501"])
+    assert found.len()==1
+    let hit=found[0]
+    activate(mut s,"search",0)
+    s.hits=[Hit {sheet:hit.sheet,target:hit.target,name:hit.name.clone(),points:hit.points.clone()}]
+    activate(mut s,"add-reference",0)
+    assert s.command==""
+    activate(mut s,"hit",0)
+    assert s.sheet==1 && s.zoom==3.0
+    assert s.nav_back.len()==1 && s.nav_back[0].zoom==1.0
+    assert s.command==""
+    activate(mut s,"add-reference",0)
+    assert s.command=="apply"
+    let id=s.project.next
+    assert plan.apply(mut s.project,s.action)==""
+    assert plan.detail_links(s.project,a,["A501"]).is_empty()
+    activate(mut s,"follow-link",id)
+    assert s.sheet==3
+    assert nav_back(mut s)
+    assert s.sheet==1 && s.zoom==3.0
+}
+
+test "selection shows follow link only for a single link" {
+    let s = nav_link_state()
+    let link = s.project.marks[s.project.marks.len() - 1].id
+    s.selected = [link]
+    let scene = nav_t_step_sel(s.clone())
+    assert scene.slab.shown.find(ui.key("follow-link")).is_some()
+    let plain = nav_state()
+    plain.selected = [plain.project.marks[0].id]
+    let empty_scene = nav_t_step_sel(plain)
+    assert empty_scene.slab.shown.find(ui.key("follow-link")).is_none()
+}

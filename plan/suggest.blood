@@ -380,6 +380,66 @@ priv fn sg_code_at(clean: str, low: str, pos: u64) -> Option<SgCode> {
     .Some(SgCode { end: i })
 }
 
+@derive(std.Json)
+pub struct DetailHit {
+    pub sheet: u64
+    pub target: u64
+    pub name: str
+    pub points: Vec<Point>
+}
+
+// Only an unambiguous sheet number at the start of a project sheet name
+// can become a destination. Printed callouts are data, never URLs.
+pub fn detail_links(p: Project, a: Action, words: Vec<str>) -> Vec<DetailHit> {
+    let hits: Vec<DetailHit>=[]
+    if a.points.len()!=words.len() || words.len()>100000 {return hits}
+    let targets: Map<str,u64>=Map.new()
+    let width=0.0
+    let height=0.0
+    for page in p.sheets {
+        if page.id==a.sheet {width=page.width;height=page.height}
+        let name=page.name.trim()
+        let .Some(code)=sg_code_at(name,std.text.ascii_lower_str(name),0) else {continue}
+        if code.end<name.len() && name.byte(code.end)!=32 {continue}
+        let key=name[0..code.end]
+        let id=if targets.contains(key) {0u64} else {page.id}
+        targets.insert(key.clone(),id)
+    }
+    if width==0.0 || height==0.0 {return hits}
+    let radius=width.max(height)/300.0
+    let occupied: Vec<Point>=[]
+    for mark in p.marks {
+        if mark.sheet==a.sheet && mark.bid==a.bid && mark.kind=="link" && !mark.points.is_empty() {
+            occupied.push(mark.points[0])
+        }
+    }
+    let budget:u64=2000000
+    for i in 0..words.len() {
+        let text=words[i].trim()
+        let start:u64=0
+        while start<text.len() && sg_is_digit(text.byte(start)) {start+=1}
+        if start>0 {
+            if start>3 || start>=text.len() || text.byte(start)!=47 {continue}
+            start+=1
+        }
+        let key=text[start..]
+        let target=targets.get(key) ?? 0
+        if target==0 || target==a.sheet {continue}
+        let pt=a.points[i]
+        if !pt.x.is_finite() || !pt.y.is_finite() || pt.x<0.0 || pt.y<0.0 || pt.x>width || pt.y>height {continue}
+        if occupied.len()>budget {break}
+        budget-=occupied.len()
+        let overlap=for other in occupied {
+            if distance(pt,other)<=radius {break true}
+        } else {false}
+        if overlap {continue}
+        occupied.push(pt)
+        hits.push(DetailHit {sheet:a.sheet,target,name:key.clone(),points:[pt]})
+        if hits.len()>=100 {break}
+    }
+    hits
+}
+
 priv fn sg_collapse(s: str) -> str {
     // Copy contiguous chunks while collapsing ASCII whitespace.
     let n = s.len()

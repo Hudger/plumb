@@ -149,6 +149,9 @@ priv fn options(mut v: ui.View<Msg>, s: State) {
         menu_item(mut v,s,"rail","Toggle project sidebar")
         menu_item(mut v,s,"dark",if s.dark { "Light appearance" } else { "Dark appearance" })
     } else if s.panel == "tools" {
+        menu_item(mut v,s,"views","Saved views and history")
+        menu_item(mut v,s,"layers","Layers")
+        divider(mut v,s,"measure-line")
         text(mut v,s,"draw-label","Measure",15.0)
         menu_item(mut v,s,"rooms","Trace enclosed rooms")
         for t in ["pan","zoom-region","marquee","scale","arc","circle","attachment","split","backout","place-assembly","symbols","group"] {
@@ -161,6 +164,10 @@ priv fn options(mut v: ui.View<Msg>, s: State) {
         menu_item(mut v,s,"alignment","Align revision")
         menu_item(mut v,s,"legend","Toggle legend")
         menu_item(mut v,s,"mode","Cycle revision view")
+    } else if s.panel=="views" {
+        nav_tools(mut v,s)
+    } else if s.panel=="layers" {
+        draw_layers(mut v,s)
     } else if s.panel=="locations" {
         draw_locations(mut v,s)
     } else if s.panel=="import-range" {
@@ -216,7 +223,18 @@ priv fn options(mut v: ui.View<Msg>, s: State) {
     } else if s.panel=="search" {
         field(mut v,s,"query","Search plans","Sheet name or PDF text")
         button(mut v,s,"find","Find","find",0,"primary",true)
-        for i in 0..s.hits.len() { menu_item(mut v,s,"hit",s.hits[i].name,i) }
+        menu_item(mut v,s,"detail-links","Find detail links on this sheet")
+        if value(s,"references")=="yes" {
+            paragraph(mut v,s,"hint",if s.hits.is_empty() {"No new sheet references found."} else {"Locate a printed reference before adding its link. Up to 100 matches are shown."})
+        }
+        for i in 0..s.hits.len() {
+            let hit=s.hits[i]
+            if hit.target==0 {menu_item(mut v,s,"hit",hit.name,i);continue}
+            menu_item(mut v,s,"hit","Locate ${i+1} · ${hit.name}",i)
+            if value(s,"located")=="$i" {
+                button(mut v,s,"add-ref","Add link to ${hit.name}","add-reference",i,"primary",true)
+            }
+        }
     } else if s.panel=="rooms" {
         paragraph(mut v,s,"intro","Find closed outlines on the base drawing, on this device. Pick an area condition, then review each result before saving.")
         for c in s.project.conditions {
@@ -280,6 +298,7 @@ priv fn options(mut v: ui.View<Msg>, s: State) {
             menu_item(mut v,s,"detach-assembly","Detach group",m.id)
             return
         }
+        if nav_selected_link(s)!=0 {nav_selection(mut v,s); menu_item(mut v,s,"delete","Delete link",first);return}
         menu_item(mut v,s,"repeat-group","Repeat group")
         menu_item(mut v,s,"area-assign","Assign to bid area")
         for t in ["assign","transform","tiles","duplicate","simplify","join-paths","delete"] { menu_item(mut v,s,t,t,first) }
@@ -310,7 +329,7 @@ priv fn inspector(mut v: ui.View<Msg>, s: State) {
                 "grants"=>"Agent access", "history"=>"Revision history", "review-scope"=>"Scope review",
                 "candidates"=>"Symbol matches", "destination"=>"Repeat group", "share-scale"=>"Apply scale",
                 "proposal"=>"Review draft", "rooms"=>"Trace enclosed rooms", "sharing"=>"Shared drive", "selection"=>"Selection",
-                "locations"=>"Bid areas",
+                "locations"=>"Bid areas", "layers"=>"Layers", "views"=>"Drawing navigation",
                 "bid"=>"Bid option", "sheet"=>"Sheet setup", "image"=>"Artwork", "condition"=>"Condition",
                 "project"=>"Project settings", "tiles"=>"Tile layout", "export"=>"Export", "search"=>"Find on plans",
                 "transform"=>"Transform", "assign"=>"Assign", "alignment"=>"Align revision",

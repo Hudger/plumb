@@ -1,0 +1,314 @@
+namespace studio
+
+// Preserve both page indices across a visibility change. The host replaces
+// the project with its saved revision, but the estimator stays on this layer.
+
+priv fn layers_per_page() -> u64 { 20 }
+
+priv fn layer_rows_per_page() -> u64 { 50 }
+
+fn layer_norm(raw: str) -> str {
+    plan.layer_name(raw)
+}
+
+fn layer_names(p: plan.Project) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: std.Set<str>=std.Set.new()
+    for c in p.conditions {
+        let name = layer_norm(c.layer)
+        if seen.insert(name.clone()) { out.push(name) }
+    }
+    out
+}
+
+fn layer_count(p: plan.Project, layer: str) -> u64 {
+    let n: u64 = 0
+    for c in p.conditions {
+        if layer_norm(c.layer.clone()) == layer { n += 1 }
+    }
+    n
+}
+
+fn layer_visible_count(p: plan.Project, layer: str) -> u64 {
+    let n: u64 = 0
+    for c in p.conditions {
+        if layer_norm(c.layer.clone()) == layer && !c.hidden { n += 1 }
+    }
+    n
+}
+
+fn layer_status(p: plan.Project, layer: str) -> str {
+    let total = layer_count(p, layer)
+    if total == 0 { return "empty" }
+    let shown = layer_visible_count(p, layer.clone())
+    if shown == 0 { return "hidden" }
+    if shown == total { return "shown" }
+    "mixed"
+}
+
+fn layer_status_text(p: plan.Project, layer: str) -> str {
+    let total = layer_count(p, layer)
+    let shown = layer_visible_count(p, layer.clone())
+    if shown == 0 { return "All hidden" }
+    if shown == total { return "All visible" }
+    "${shown} of ${total} visible · Mixed"
+}
+
+fn layer_hide_target(p: plan.Project, layer: str) -> bool {
+    for c in p.conditions {
+        if layer_norm(c.layer.clone()) == layer && !c.hidden { return true }
+    }
+    false
+}
+
+fn layer_toggle_action(layer: str, hide: bool) -> plan.Action {
+    let a = plan.Action { op: "layer" }
+    a.fields.insert("layer", layer.clone())
+    a.fields.insert("hidden", if hide { "yes" } else { "no" })
+    a
+}
+
+fn layer_condition_ids(p: plan.Project, layer: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for c in p.conditions {
+        if layer_norm(c.layer.clone()) == layer { out.push(c.id) }
+    }
+    out
+}
+
+fn layer_condition(p: plan.Project, id: u64) -> plan.Condition {
+    for c in p.conditions {
+        if c.id == id { return c.clone() }
+    }
+    plan.Condition { id: 0, name: "", kind: "line", color: "#7342f4" }
+}
+
+fn layer_duplicate_name(p: plan.Project, id: u64) -> str {
+    let source = layer_condition(p, id)
+    if source.id == 0 { return "" }
+    let base = "Copy of condition"
+    if !source.name.is_empty() { base = "Copy of ${source.name}" }
+    let taken: Vec<str> = []
+    for other in p.conditions {
+        taken.push(other.name.clone())
+    }
+    let name = base.clone()
+    let n: u64 = 2
+    loop {
+        let clash = false
+        for i in 0..taken.len() {
+            if taken[i] == name { clash = true }
+        }
+        if !clash { return name }
+        name = "$base $n"
+        n += 1
+    }
+}
+fn layers_page(s: State) -> u64 {
+    let raw = value(s, "layers-page", "0").trim()
+    if raw.is_empty() { return 0 }
+    let n = std.num.parse_u64(raw) catch { std.Malformed => return 0, std.Overflow => return 0 }
+    n
+}
+
+fn layers_cpage(s: State) -> u64 {
+    let raw = value(s, "layers-cpage", "0").trim()
+    if raw.is_empty() { return 0 }
+    let n = std.num.parse_u64(raw) catch { std.Malformed => return 0, std.Overflow => return 0 }
+    n
+}
+
+fn open_layers(mut s: State) {
+    panel(mut s, "layers")
+    let names = layer_names(s.project)
+    if names.is_empty() {
+        s.error = ""
+        return
+    }
+    edit(mut s, "layers-page", "0")
+    edit(mut s, "layers-cpage", "0")
+    edit(mut s, "layers-sel", names[0].clone())
+    s.error = ""
+}
+
+fn select_layer(mut s: State, index: u64) {
+    let names = layer_names(s.project)
+    if index >= names.len() {
+        s.error = "Layer not found."
+        return
+    }
+    s.error = ""
+    edit(mut s, "layers-sel", names[index].clone())
+    edit(mut s, "layers-cpage", "0")
+}
+
+fn toggle_layer(mut s: State, index: u64) {
+    let names = layer_names(s.project)
+    if index >= names.len() {
+        s.error = "Layer not found."
+        return
+    }
+    let layer = names[index].clone()
+    let hide = layer_hide_target(s.project, layer.clone())
+    s.error = ""
+    queue(mut s, layer_toggle_action(layer, hide))
+}
+
+fn turn_layer_page(mut s: State, page: u64) {
+    edit(mut s, "layers-page", "${page}")
+    s.error = ""
+}
+
+fn turn_layer_cpage(mut s: State, page: u64) {
+    edit(mut s, "layers-cpage", "${page}")
+    s.error = ""
+}
+
+fn open_duplicate_condition(mut s: State, id: u64) -> bool {
+    let found = false
+    for c in s.project.conditions {
+        if c.id == id { found = true }
+    }
+    if !found {
+        s.error = "Condition not found."
+        return false
+    }
+    open_form(mut s, "condition", id)
+    s.editing = 0
+    edit(mut s, "name", layer_duplicate_name(s.project, id))
+    s.error = ""
+    true
+}
+
+/// Route layer-inspector buttons. Returns true when the op was handled
+/// here; anything else returns false so update can keep routing. Called
+/// after the proposal and chat guards in update, so layer edits stay
+/// blocked while a draft proposal is open, like every other mutation.
+fn layers_activate(mut s: State, op: str, id: u64) -> bool {
+    if op == "layers" {
+        open_layers(mut s)
+        return true
+    }
+    if op == "layer-select" {
+        select_layer(mut s, id)
+        return true
+    }
+    if op == "layer-toggle" {
+        toggle_layer(mut s, id)
+        return true
+    }
+    if op=="isolate-layer" || op=="show-layers" {
+        let names=layer_names(s.project)
+        if id>=names.len() {s.error="Layer not found.";return true}
+        let a=plan.Action {op:"layer"}
+        a.fields.insert("mode",if op=="isolate-layer" {"only"} else {"all"})
+        a.fields.insert("layer",names[id].clone())
+        queue(mut s,a)
+        return true
+    }
+    if op == "layer-page" {
+        turn_layer_page(mut s, id)
+        return true
+    }
+    if op == "layer-cpage" {
+        turn_layer_cpage(mut s, id)
+        return true
+    }
+    if op == "duplicate-condition" {
+        open_duplicate_condition(mut s, id)
+        return true
+    }
+    false
+}
+
+priv fn draw_layer_condition(mut v: ui.View<Msg>, s: State, id: u64) {
+    let c = layer_condition(s.project, id)
+    if c.id == 0 { return }
+    let name = if c.name.is_empty() { "Condition #$id" } else { c.name.clone() }
+    v.row("layer-cond-$id", ui.Box { align: .Center, gap: 3.0 }) { mut v =>
+        rpt_swatch(mut v, s, "layer-chip-$id", id)
+        button(mut v, s, "layer-edit-$id", name, "condition", id, "", true)
+        text(mut v, s, "layer-state-$id", if c.hidden { "Hidden" } else { "Visible" }, 12.0, "muted")
+    }
+    v.row("layer-cond-ops-$id", ui.Box { gap: 4.0 }) { mut v =>
+        button(mut v, s, "layer-vis-$id", if c.hidden { "Show" } else { "Hide" }, "visibility", id)
+        button(mut v, s, "layer-go-$id", "Edit", "condition", id)
+        button(mut v, s, "layer-dup-$id", "Duplicate", "duplicate-condition", id)
+    }
+}
+
+priv fn draw_layer_row(mut v: ui.View<Msg>, s: State, layer: str, index: u64) {
+    let status = layer_status(s.project, layer.clone())
+    let selected = value(s, "layers-sel") == layer
+    v.row("layer-$index", ui.Box { align: .Center, gap: 3.0 }) { mut v =>
+        button(mut v, s, "layer-pick-$index", layer.clone(), "layer-select", index, if selected { "active" } else { "" }, true)
+        text(mut v, s, "layer-status-$index", layer_status_text(s.project, layer.clone()), 12.0, "muted")
+    }
+    v.row("layer-ops-$index", ui.Box { gap: 4.0 }) { mut v =>
+        button(mut v, s, "layer-toggle-$index", if status == "hidden" { "Show all" } else { "Hide all" }, "layer-toggle", index)
+        button(mut v,s,"isolate-$index","Only this layer","isolate-layer",index)
+    }
+    if !selected { return }
+    divider(mut v, s, "layer-rule-$index")
+    let ids = layer_condition_ids(s.project, layer.clone())
+    let per = layer_rows_per_page()
+    let pages = (ids.len() + per - 1) / per
+    let last = if pages == 0 { 0 } else { pages - 1 }
+    let at = layers_cpage(s)
+    let page = if at > last { last } else { at }
+    let start = page * per
+    let stop = if start + per > ids.len() { ids.len() } else { start + per }
+    if pages > 1 {
+        v.row("layer-cpages-$index", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            if page > 0 {
+                button(mut v, s, "layer-cprev-$index", "Previous", "layer-cpage", page - 1)
+            }
+            text(mut v, s, "layer-ccount-$index", "Page ${page + 1} of ${pages}", 12.0, "muted")
+            if page < last {
+                button(mut v, s, "layer-cnext-$index", "Next", "layer-cpage", page + 1)
+            }
+        }
+    }
+    for j in start..stop {
+        draw_layer_condition(mut v, s, ids[j])
+    }
+}
+
+fn draw_layers(mut v: ui.View<Msg>, s: State) {
+    let g = v.open_col("layers-content", ui.Box { gap: 12.0 })
+    if !s.error.is_empty() {
+        paragraph(mut v, s, "layers-error", s.error, "red")
+        v.describe_live_polite()
+    }
+    paragraph(mut v, s, "layers-intro", "Group conditions by layer. Show or hide a whole layer without changing priced totals.")
+    let names = layer_names(s.project)
+    if names.is_empty() {
+        paragraph(mut v, s, "layers-empty", "No conditions yet. Add one to start a layer.")
+        button(mut v, s, "layers-new", "+ New condition", "condition", 0, "primary", true)
+        v.end(move g)
+        return
+    }
+    let per = layers_per_page()
+    button(mut v,s,"reveal-layers","Show every layer","show-layers",0,"active")
+    let pages = (names.len() + per - 1) / per
+    let last = if pages == 0 { 0 } else { pages - 1 }
+    let want = layers_page(s)
+    let at = if want > last { last } else { want }
+    let start = at * per
+    let stop = if start + per > names.len() { names.len() } else { start + per }
+    if pages > 1 {
+        v.row("layers-pages", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            if at > 0 {
+                button(mut v, s, "layers-prev", "Previous", "layer-page", at - 1)
+            }
+            text(mut v, s, "layers-count", "Page ${at + 1} of ${pages}", 12.0, "muted")
+            if at < last {
+                button(mut v, s, "layers-next", "Next", "layer-page", at + 1)
+            }
+        }
+    }
+    for i in start..stop {
+        draw_layer_row(mut v, s, names[i].clone(), i)
+    }
+    v.end(move g)
+}

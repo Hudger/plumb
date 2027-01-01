@@ -1,0 +1,172 @@
+namespace studio
+
+// Tests for the More > Layers inspector: grouping, mixed status,
+// whole-layer toggles through the existing plan layer action (totals
+// unchanged), condition-editor navigation, duplicate prefill, panel
+// routing and bounded rendering.
+
+priv fn ly_state() -> State {
+    State { project: plan.sample(), sheet: 1 }
+}
+
+priv fn ly_field(s: State, key: str) -> str {
+    s.action.fields.get(key) ?? "<missing>"
+}
+
+test "layer names follow first appearance and blank reads as General" {
+    let p = plan.sample()
+    let names = layer_names(p.clone())
+    assert names.len() == 3
+    assert names[0] == "Floor finishes"
+    assert names[1] == "Millwork"
+    assert names[2] == "Openings"
+    assert layer_norm("") == "General"
+    assert layer_norm("  ") == "General"
+    p.conditions.push(plan.Condition { id: 50, name: "Spare", kind: "line", color: "#000000", layer: "" })
+    let names2 = layer_names(p)
+    assert names2.len() == 4
+    assert names2[3] == "General"
+}
+
+test "isolating General includes blank layers and restores all in one edit without repricing" {
+    let s=State {project:plan.sample()}
+    let total=plan.report(s.project,0,0,"").total
+    s.project.conditions[0].layer=""
+    s.project.conditions[1].layer="General"
+    assert layers_activate(mut s,"isolate-layer",0)
+    assert plan.apply(mut s.project,s.action).is_empty()
+    assert !s.project.conditions[0].hidden && !s.project.conditions[1].hidden && s.project.conditions[2].hidden
+    assert plan.report(s.project,0,0,"").total==total
+    assert layers_activate(mut s,"show-layers",0)
+    assert plan.apply(mut s.project,s.action).is_empty()
+    for c in s.project.conditions {assert !c.hidden}
+}
+
+test "layer status tracks shown, mixed and hidden" {
+    let p = plan.sample()
+    assert layer_count(p.clone(), "Floor finishes") == 3
+    assert layer_visible_count(p.clone(), "Floor finishes") == 3
+    assert layer_status(p.clone(), "Floor finishes") == "shown"
+    assert layer_status_text(p.clone(), "Floor finishes") == "All visible"
+    assert layer_hide_target(p.clone(), "Openings")
+    let vis = plan.Action { op: "visibility", id: 4 }
+    assert plan.apply(mut p, vis) == ""
+    assert layer_status(p.clone(), "Floor finishes") == "mixed"
+    assert layer_status_text(p.clone(), "Floor finishes") == "2 of 3 visible · Mixed"
+    assert layer_hide_target(p.clone(), "Floor finishes")
+    assert layer_visible_count(p.clone(), "Floor finishes") == 2
+}
+
+test "whole-layer toggle hides every condition and never changes totals" {
+    let p = plan.sample()
+    let before = plan.report(p.clone(), 1, 0, "").total
+    assert before == 1867059
+    let hide = layer_toggle_action("Floor finishes", true)
+    assert hide.op == "layer"
+    assert plan.apply(mut p, hide) == ""
+    assert layer_status(p.clone(), "Floor finishes") == "hidden"
+    assert layer_status_text(p.clone(), "Floor finishes") == "All hidden"
+    assert !layer_hide_target(p.clone(), "Floor finishes")
+    assert plan.report(p.clone(), 1, 0, "").total == before
+    let show = layer_toggle_action("Floor finishes", false)
+    assert plan.apply(mut p, show) == ""
+    assert layer_status(p.clone(), "Floor finishes") == "shown"
+    assert plan.report(p.clone(), 1, 0, "").total == before
+    assert layer_status(p.clone(), "Missing") == "empty"
+}
+
+test "duplicate names stay unique and prefill a new condition" {
+    let p = plan.sample()
+    assert layer_duplicate_name(p.clone(), 4) == "Copy of White oak"
+    p.conditions.push(plan.Condition { id: 60, name: "Copy of White oak", kind: "area", color: "#168e77" })
+    assert layer_duplicate_name(p.clone(), 4) == "Copy of White oak 2"
+    assert layer_duplicate_name(p.clone(), 999) == ""
+    let s = ly_state()
+    assert layers_activate(mut s, "duplicate-condition", 4)
+    assert s.panel == "condition" && s.editing == 0
+    assert value(s, "name") == "Copy of White oak"
+    assert value(s, "kind") == "area"
+    assert value(s, "layer") == "Floor finishes"
+    assert value(s, "color") == "#168e77"
+    assert value(s, "material") == "6.75"
+    assert form_action(mut s, "form:save", 0)
+    assert s.command == "apply" && s.action.op == "condition" && s.action.id == 0
+    assert ly_field(s, "name") == "Copy of White oak"
+    assert ly_field(s, "layer") == "Floor finishes"
+}
+
+test "duplicate works from a locked condition as a fresh unlocked entry" {
+    let s = ly_state()
+    s.project.conditions[0].locked = true
+    assert layers_activate(mut s, "duplicate-condition", 4)
+    assert s.panel == "condition" && s.editing == 0
+    assert value(s, "name") == "Copy of White oak"
+    assert form_action(mut s, "form:save", 0)
+    assert s.command == "apply" && s.action.id == 0
+    s.command = ""
+    assert layers_activate(mut s, "duplicate-condition", 999)
+    assert !s.error.is_empty() && s.command == ""
+}
+
+test "layers panel opens, selects, toggles and pages" {
+    let s = ly_state()
+    assert layers_activate(mut s, "layers", 0)
+    assert s.panel == "layers" && s.error.is_empty()
+    assert value(s, "layers-sel") == "Floor finishes"
+    assert layers_page(s) == 0
+    assert layers_activate(mut s, "layer-select", 2)
+    assert value(s, "layers-sel") == "Openings"
+    assert value(s, "layers-cpage") == "0"
+    assert layers_activate(mut s, "layer-page", 3)
+    assert layers_page(s) == 3
+    assert layers_activate(mut s, "layer-cpage", 2)
+    assert layers_cpage(s) == 2
+    assert layers_activate(mut s, "layer-toggle", 2)
+    assert s.command == "apply" && s.action.op == "layer"
+    assert ly_field(s, "layer") == "Openings"
+    assert ly_field(s, "hidden") == "yes"
+    assert s.panel == "layers"
+    assert !layers_activate(mut s, "unknown-op", 0)
+}
+
+test "layer routing rejects unknown indexes without queueing" {
+    let s = ly_state()
+    assert layers_activate(mut s, "layers", 0)
+    assert layers_activate(mut s, "layer-select", 99)
+    assert !s.error.is_empty() && s.command == ""
+    assert value(s, "layers-sel") == "Floor finishes"
+    assert layers_activate(mut s, "layer-toggle", 99)
+    assert !s.error.is_empty() && s.command == ""
+}
+
+test "layers panel renders rows for the sample project" {
+    let s = ly_state()
+    open_layers(mut s)
+    let v = ui.View.empty<Msg>(360.0, 900.0)
+    draw_layers(mut v, s)
+    assert v.node_count() > 10u64
+}
+
+test "layers panel covers empty projects and many layers with pages" {
+    let s = State { project: plan.Project {}, sheet: 0 }
+    open_layers(mut s)
+    assert s.panel == "layers"
+    let v = ui.View.empty<Msg>(360.0, 900.0)
+    draw_layers(mut v, s)
+    assert v.node_count() > 3u64
+    let p = plan.Project { name: "Many", unit: "ft" }
+    for i in 0..25 {
+        p.conditions.push(plan.Condition { id: 100 + i, name: "Cond $i", kind: "line", color: "#7342f4", layer: "Layer $i" })
+    }
+    assert layer_names(p.clone()).len() == 25
+    let t = State { project: p, sheet: 0 }
+    open_layers(mut t)
+    let w = ui.View.empty<Msg>(360.0, 900.0)
+    draw_layers(mut w, t)
+    assert w.node_count() > 5u64
+    turn_layer_page(mut t, 1)
+    assert layers_page(t) == 1
+    let w2 = ui.View.empty<Msg>(360.0, 900.0)
+    draw_layers(mut w2, t)
+    assert w2.node_count() > 5u64
+}

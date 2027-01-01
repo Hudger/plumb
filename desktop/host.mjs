@@ -48,7 +48,7 @@ const GUIDE_ENV_ALLOWLIST = [
 ];
 
 const READ_ONLY_ACTIONS = new Set([
-  'read', 'form', 'csv', 'tiles', 'search', 'find-symbols', 'suggest',
+  'read', 'form', 'csv', 'tiles', 'search', 'find-symbols', 'suggest', 'detail-links',
   'validate', 'sample', 'rate-template', 'exchange', 'sync-choice',
   'chat-context', 'chat', 'workbook', 'estimate-pdf', 'page-range', 'trace-rooms', 'propose', 'takeoff-context',
 ]);
@@ -1580,6 +1580,7 @@ async function dispatch(req) {
       return reply;
     }
     case 'find':
+    case 'detail-links':
     case 'trace-rooms':
     case 'symbols':
     case 'suggest-sheet': return handleSearch(req);

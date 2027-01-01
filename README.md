@@ -22,6 +22,12 @@ The sample opens with three drawings, six interior doors and an **$18,670.59** b
 
 ![Three native windows on Linux: the ground floor in the editor, the revision above and the section below.](docs/readme/three-windows.png)
 
+**Save the view, not a screenshot.** Zoom in on the kitchen. In **More → Saved views and history**, name the view and save it. You can reopen it after restarting Plumb. Select a detail link and choose **Edit → Follow link** to visit the target sheet. **Back** returns to the previous sheet at the same zoom and position.
+
+**Link the drawings.** On a searchable PDF, open **Search → Find detail links on this sheet**. Plumb checks printed callouts such as `2/A501` against sheet names beginning with a unique number like `A501`. Choose **Locate**, check the callout, then **Add link**. Nothing opens outside the project.
+
+**Separate trades.** Open **More → Layers** to hide Floor finishes while checking the millwork. Hidden conditions still count toward the bid. Use **Duplicate** to start a new condition with the same style and rates, then adjust it before saving.
+
 [Check the sample dimensions](docs/sample.md) · [Try the flooring calculator](https://plumb.hudger.com/estimating)
 
 ![The estimate after counting the seventh door. Each priced line shows its quantity, waste, material, labor and subcontract cost.](docs/readme/estimate.png)
