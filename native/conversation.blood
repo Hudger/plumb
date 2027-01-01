@@ -1,9 +1,8 @@
 namespace studio
 
 // Assistant conversation sidebar for the native Blood UI.
-// Port of desk/chat.blood (same ChatView data and verbs), drawn with the
-// native kit in kit.blood. The coordinator owns the outer shell, focus and
-// scrolling host, Msg.Edit wiring, and all network/sign-in activity.
+// Drawn with the native Loom kit. Message receipts are a local record of
+// completed turns, independent of the current draft and sharing settings.
 //
 // Action contract: every press sends Msg.Act("chat:<verb>", index), where
 // index is 0-based into the displayed s.chat.threads (thread-open,
@@ -11,7 +10,7 @@ namespace studio
 // s.chat.providers (provider-models), or the flattened displayed models of
 // s.chat.providers (model-select; the host shows one provider there).
 // Verbs: back, new-thread, open-providers, open-models, open-custom,
-// tab-chat, tab-history, tab-providers, suggestion (0 summarize,
+// tab-history, trace, copy, suggestion (0 summarize,
 // 1 missing rates, 2 review scope), thread-open, thread-delete,
 // model-select, profile-use, profile-delete, provider-models,
 // signin-existing, signin-browser, signout, send, stop,
@@ -79,11 +78,6 @@ priv fn cnv_monogram(mut v: ui.View<Msg>, s: State, key: str, name: str, id: str
         v.image(key,ui.Size {w:24.0,h:24.0},logo)
         return
     }
-    let emblem=s.icons.get("assistant-accent") ?? ui.ImageId.none()
-    if id=="assistant" && !emblem.is_none() {
-        v.image(key,ui.Size {w:21.0,h:21.0},emblem)
-        return
-    }
     let style = v.style(ui.Style {
         bg: .Some(color(s, "soft")), radius: 13.0, color: .Some(color(s, "accentText"))
         font: ui.Font.aligned(12.0, ui.FACE_SEMIBOLD, ui.TextAlign.Center)
@@ -127,17 +121,6 @@ priv fn cnv_chip(mut v: ui.View<Msg>, s: State, key: str, label: str, role: str 
     v.text_box(key, label, .Hug, .Hug, style)
 }
 
-priv fn cnv_thread_title(s: State) -> str {
-    for i in 0..s.chat.threads.len() {
-        let t = s.chat.threads.get_cloned(i) ?? desk.ChatThread {}
-        if t.id == s.chat.threadId && !s.chat.threadId.is_empty() {
-            if t.title.is_empty() { return "Assistant" }
-            return t.title.clone()
-        }
-    }
-    "Assistant"
-}
-
 priv fn cnv_profile_name(p: desk.ChatProfile) -> str {
     if !p.name.is_empty() { return p.name.clone() }
     if !p.model.is_empty() { return p.model.clone() }
@@ -168,182 +151,240 @@ priv fn cnv_model_label(s: State) -> str {
     "Choose a model"
 }
 
-priv fn cnv_model_provider(s: State) -> desk.ChatProvider {
-    for pr in s.chat.profiles {
-        if pr.id==s.chat.profileId && !pr.id.is_empty() { return desk.ChatProvider {name:pr.name.clone(),id:pr.id.clone()} }
+// Keep the complete label for accessibility; fit long names at Unicode boundaries.
+priv fn cnv_fit(mut v: ui.View<Msg>, label: str, width: f32, size: f32) -> str {
+    let font=ui.Font.sized(size,ui.FACE_USER+1u8)
+    let title=label.replace("\n"," ").replace("\r"," ")
+    if v.measure_text(title,font)<=width {return title}
+    let out=""
+    for c:u32 in title.chars() {
+        let next=std.text.from_scalar(c)
+        if v.measure_text("$out$next…",font)>width {break}
+        out.push(next)
     }
-    if !s.chat.modelId.is_empty() {
-        for i in 0..s.chat.providers.len() {
-            let p = s.chat.providers.get_cloned(i) ?? desk.ChatProvider {}
-            if !s.chat.providerId.is_empty() && p.id != s.chat.providerId { continue }
-            for j in 0..p.models.len() {
-                let m = p.models.get_cloned(j) ?? desk.ChatModel {}
-                if m.id == s.chat.modelId { return p.clone() }
-            }
+    "$out…"
+}
+
+priv fn cnv_tint(s: State) -> str {
+    if s.dark {"dim"} else {"muted"}
+}
+
+// A shared compact action for the header, timeline and prompt. Each action
+// keeps an accessible name even when only its icon is visible.
+priv fn cnv_action(mut v: ui.View<Msg>, s: State, key: str, icon: str, label: str, move msg: Msg, kind: str = "", caption: str = "") {
+    let primary=kind=="primary"
+    let active=kind=="active"
+    let bg=if primary {color(s,"accent")} else if active || kind=="idle" {color(s,"soft")} else {ui.Color.clear()}
+    let tint=if primary {"light"} else if active && !s.dark {"accent"} else {cnv_tint(s)}
+    let fg=if active {"accentText"} else if kind=="trace" {"muted"} else {"ink"}
+    let style=v.style(ui.Style {
+        bg:.Some(bg),radius:if primary || kind=="idle" {16.0} else {7.0},focus_for:v.scope_id().child(key)
+        hover_bg:.Some(color(s,if primary {"accentHover"} else {"hover"}))
+        pressed_bg:.Some(color(s,if primary {"accentPress"} else {"soft"}))
+    })
+    let trace=kind=="trace"
+    let snug=trace || kind=="copy"
+    if caption.is_empty() && !s.icons.contains("$icon-$tint") {
+        let fallback=match icon {
+            "newChat"=>"New", "dismiss"=>"Close", "copy"=>"Copy", _=>label.clone(),
+        }
+        let ink=v.style(ui.Style {font:ui.Font.sized(12.0,ui.FACE_USER),color:.Some(color(s,"ink")),pad:ui.Insets.xy(5.0,0.0)})
+        v.button_box(key,fallback,.Hug,.Fixed {pt:32.0},ink,move msg)
+        v.describe_label(label)
+        return
+    }
+    let dy:f32=if snug {25.0} else {32.0}
+    let dx:f32=if snug {2.0} else {7.0}
+    let width:ui.Sizing=if caption.is_empty() {.Fixed {pt:dy}} else if kind=="idea" {.Fill} else {.Hug}
+    v.row(key,ui.Box {w:width,h:.Fixed {pt:dy},align:.Center,justify:if caption.is_empty() {.Center} else {.Start},gap:6.0,pad:ui.Insets.xy(dx,0.0),style}) {mut v =>
+        badge(mut v,s,icon,tint,if primary || kind=="idle" {18.0} else if snug {14.0} else {16.0})
+        if !caption.is_empty() {
+            let size:f32=if trace {12.0} else {13.0}
+            let ink=v.style(ui.Style {font:ui.Font.sized(size,if trace {ui.FACE_USER} else {ui.FACE_USER+1u8}),color:.Some(color(s,fg))})
+            v.text("caption",caption,ink)
+            if kind=="model" {badge(mut v,s,"down",tint,13.0)}
         }
     }
-    desk.ChatProvider {}
+    v.on_click(move msg)
+    v.describe_label(label)
+    v.describe_click_label(label)
 }
 
 priv fn cnv_header(mut v: ui.View<Msg>, s: State) {
-    let scr = cnv_screen(s)
-    v.row("chat-head", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>
-        if scr == "chat" {
-            let title = cnv_thread_title(s)
-            cnv_monogram(mut v, s, "brand-mark", title, "assistant")
-            v.col("head-title", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
-                cnv_heading(mut v, s, "head-title-text", title.clone(), 15.0)
+    let scr=cnv_screen(s)
+    v.row("chat-head",ui.Box {gap:2.0,align:.Center,pad:ui.Insets.xy(12.0,8.0)}) {mut v =>
+        if scr=="chat" {
+            let head=v.scope_id()
+            let title=if v.is_hovered(head.child("new-thread")) {"New conversation"}
+                else if v.is_hovered(head.child("tab-history")) {"Conversation history"}
+                else if v.is_hovered(head.child("open-providers")) {"Providers"}
+                else if v.is_hovered(head.child("close")) {"Close Assistant"}
+                else {"Assistant"}
+            v.col("head-title",ui.Box {w:.Fill,pad:ui.Insets.xy(5.0,0.0)}) {mut v =>
+                cnv_heading(mut v,s,"head-title-text",title,14.0)
             }
-            button(mut v, s, "new-thread", "New", "chat:new-thread")
-            button(mut v, s, "open-providers", "Providers", "chat:open-providers")
+            cnv_action(mut v,s,"new-thread","newChat","New conversation",.Act("chat:new-thread",0))
+            cnv_action(mut v,s,"tab-history","history","History",.Act("chat:tab-history",0))
+            cnv_action(mut v,s,"open-providers","connections","Providers",.Act("chat:open-providers",0))
         } else {
-            button(mut v, s, "back", "Back", "chat:back")
-            let title = if scr == "history" {
-                "History"
-            } else if scr == "models" {
-                "Choose a model"
-            } else if scr == "providers" {
-                "Providers"
-            } else {
-                "Custom endpoint"
+            button(mut v,s,"back","Back","chat:back")
+            let title=match scr {
+                "history"=>"History",
+                "models"=>"Choose a model",
+                "providers"=>"Providers",
+                _=>"Custom endpoint",
             }
-            v.col("head-title", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
-                cnv_heading(mut v, s, "head-title-text", title, 15.0)
-            }
+            cnv_heading(mut v,s,"head-title-text",title,14.0)
+            if s.chat.busy {button(mut v,s,"stop","Stop","chat:stop",0,"danger")}
         }
+        cnv_action(mut v,s,"close","dismiss","Close Assistant",.Act("assistant",0))
     }
-    divider(mut v, s, "head-rule")
+    divider(mut v,s,"head-rule")
 }
 
 priv fn cnv_alerts(mut v: ui.View<Msg>, s: State) {
     if !s.chat.error.is_empty() {
-        v.col("chat-alert", ui.Box { gap: 2.0, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
-            let style = v.style(ui.Style { color: .Some(color(s, "red")), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
-            v.text_box("chat-error", s.chat.error.clone(), .Fill, .Hug, style)
+        v.col("chat-alert",ui.Box {pad:ui.Insets.xy(16.0,8.0)}) {mut v =>
+            paragraph(mut v,s,"chat-error",s.chat.error,"red")
             v.describe_live_polite()
         }
-    } else if s.chat.busy || !s.chat.status.is_empty() {
-        let label = if s.chat.status.is_empty() { "Thinking…" } else { s.chat.status.clone() }
-        v.col("chat-status", ui.Box { gap: 2.0, pad: ui.Insets.xy(12.0, 6.0) }) { mut v =>
-            paragraph(mut v, s, "chat-status-text", label)
+    } else if cnv_screen(s)!="chat" && !s.chat.status.is_empty() {
+        v.col("chat-status",ui.Box {pad:ui.Insets.xy(16.0,6.0)}) {mut v =>
+            cnv_small(mut v,s,"chat-status-text",s.chat.status)
             v.describe_live_polite()
         }
     }
 }
 
-priv fn cnv_tabs(mut v: ui.View<Msg>, s: State) {
-    let scr = cnv_screen(s)
-    v.row("chat-tabs", ui.Box { gap: 6.0, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
-        button(mut v, s, "tab-chat", "Conversation", "chat:tab-chat", 0, if scr == "chat" { "active" } else { "" }, true)
-        button(mut v, s, "tab-history", "History", "chat:tab-history", 0, if scr == "history" { "active" } else { "" }, true)
-        button(mut v, s, "tab-providers", "Providers", "chat:tab-providers", 0, if scr == "providers" { "active" } else { "" }, true)
+priv fn cnv_step(mut v:ui.View<Msg>,s:State,key:str,icon:str,label:str) {
+    v.row(key,ui.Box {gap:8.0,align:.Center}) {mut v =>
+        badge(mut v,s,icon,cnv_tint(s),14.0)
+        cnv_small(mut v,s,"label",label)
+    }
+}
+
+priv fn cnv_trace(mut v:ui.View<Msg>,s:State,i:u64,r:desk.ChatReceipt) {
+    let title=match r.mode {
+        "drawing"=>"Shared base drawing",
+        "geometry"=>"Shared measurement coordinates",
+        "quantities"=>"Shared project quantities",
+        "chat"=>"Message details",
+        _=>return,
+    }
+    let expanded=value(s,"trace")=="$i"
+    cnv_action(mut v,s,"trace",if expanded {"down"} else {"chevron"},title,.Act("chat:trace",i),"trace",title)
+    if expanded {
+        v.col("steps",ui.Box {gap:8.0,pad:ui.Insets {left:22.0,right:2.0,top:0.0,bottom:6.0}}) {mut v =>
+            if r.mode!="chat" {
+                let data=if r.mode=="drawing" {"Whole sheet, including title block"} else if r.mode=="geometry" {"Coordinates, no image"} else {"Quantities, no image"}
+                cnv_step(mut v,s,"source",if r.mode=="drawing" {"drawing"} else {"project"},"$data · Rev ${r.rev}")
+            }
+            let context=if r.historyCount==0 {"No earlier messages"} else {"Included ${r.historyCount} earlier messages"}
+            cnv_step(mut v,s,"history","chat",context)
+            cnv_step(mut v,s,"model","model","Reply from ${r.model}")
+            if r.mode=="drawing" || r.mode=="geometry" {
+                cnv_step(mut v,s,"draft","done","Checked proposed measurements")
+            }
+        }
     }
 }
 
 priv fn cnv_turn(mut v: ui.View<Msg>, s: State, i: u64, m: desk.ChatMessage) {
-    if m.role == "user" {
-        let bubble = v.style(ui.Style { bg: .Some(color(s, "accent")), radius: 12.0, pad: ui.Insets.all(10.0) })
-        v.row_ix(i, ui.Box { justify: .End }) { mut v =>
-            v.col("bubble", ui.Box { w: .Hug, max_w: 300.0, gap: 4.0, style: bubble }) { mut v =>
-                let who = v.style(ui.Style { color: .Some(color(s, "onAccent")), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD) })
-                v.text_box("who", "You", .Fill, .Hug, who)
-                let body = v.style(ui.Style { color: .Some(color(s, "onAccent")), font: ui.Font.sized(13.0, ui.FACE_USER) })
-                v.text_box("body", m.text.clone(), .Fill, .Hug, body)
+    let font=ui.Font {line_height:21.0,..ui.Font.sized(14.0,ui.FACE_USER)}
+    let body=v.style(ui.Style {color:.Some(color(s,"ink")),font})
+    if m.role=="user" {
+        let bubble=v.style(ui.Style {bg:.Some(color(s,"soft")),radius:12.0,pad:ui.Insets.xy(13.0,10.0)})
+        v.row_ix(i,ui.Box {justify:.End}) {mut v =>
+            v.col("bubble",ui.Box {w:.Hug,max_w:307.0,style:bubble}) {mut v =>
+                v.text_box("body",m.text,.Fill,.Hug,body)
+                v.describe_label("You: ${m.text}")
             }
         }
     } else {
-        v.row_ix(i, ui.Box { gap: 8.0, align: .Start }) { mut v =>
-            cnv_monogram(mut v, s, "mark", "Assistant", "assistant")
-            v.col("turn", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-                cnv_small(mut v, s, "who", "Assistant", "ink")
-                let body = v.style(ui.Style { color: .Some(color(s, "ink")), font: ui.Font.sized(13.0, ui.FACE_USER) })
-                v.text_box("body", m.text.clone(), .Fill, .Hug, body)
+        v.row_ix(i,ui.Box {}) {mut v =>
+            v.col("turn",ui.Box {gap:6.0}) {mut v =>
+                if m.receipt is .Some(r) {cnv_trace(mut v,s,i,r)}
+                v.text_box("body",m.text,.Fill,.Hug,body)
+                v.describe_label("Assistant: ${m.text}")
+                let copied=value(s,"copied")=="$i"
+                cnv_action(mut v,s,"copy",if copied {"done"} else {"copy"},if copied {"Copied"} else {"Copy reply"},.Act("chat:copy",i),"copy")
             }
         }
     }
 }
 
 priv fn cnv_composer(mut v: ui.View<Msg>, s: State) {
-    let plan_on = value(s, "propose") == "yes"
-    let ctx_on = cnv_yes(s, "includeContext", s.chat.includeContext)
-    let card = v.style(ui.Style {
-        bg: .Some(color(s, "bg")), radius: 12.0, border_w: 1.0, border: .Some(color(s, "edge"))
-        pad: ui.Insets.all(10.0)
-    })
-    v.col("composer", ui.Box { gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v =>
-        divider(mut v, s, "composer-rule")
-        v.col("composer-card", ui.Box { gap: 8.0, style: card }) { mut v =>
-            let plan_label = if plan_on { "Plan a takeoff: on" } else { "Plan a takeoff" }
-            button(mut v, s, "plan", plan_label, "chat:plan", 0, if plan_on { "active" } else { "" }, true)
-            if plan_on {
-                let vision=value(s,"vision")=="yes"
-                button(mut v,s,"vision",if vision {"Base sheet attached · Remove"} else {"Attach drawing for this turn"},"chat:vision",0,if vision {"active"} else {""},true)
-                cnv_small(mut v,s,"plan-note",if vision {"Whole base sheet, including title block. Confirm before sending."} else {"Coordinates only. Review proposed marks before applying."},"muted")
+    let plan_on=value(s,"propose")=="yes"
+    let ctx_on=cnv_yes(s,"includeContext",s.chat.includeContext)
+    let vision=plan_on && value(s,"vision")=="yes"
+    let card=v.style(ui.Style {bg:.Some(color(s,"raised")),radius:14.0,border_w:1.0,border:.Some(color(s,"edge"))})
+    v.col("composer",ui.Box {gap:6.0,pad:ui.Insets.all(14.0)}) {mut v =>
+        if !s.chat.busy {
+            v.row("options",ui.Box {gap:6.0,align:.Center}) {mut v =>
+                let context=if ctx_on {"Context on"} else {"Add context"}
+                cnv_action(mut v,s,"ctx-toggle",if ctx_on {"done"} else {"project"},"Share project context · $context",.Edit("includeContext",if ctx_on {"no"} else {"yes"}),active(ctx_on),context)
+                v.describe_switch(ctx_on)
+                cnv_action(mut v,s,"plan","scale","Plan a takeoff",.Act("chat:plan",0),active(plan_on),"Plan a takeoff")
+                v.describe_switch(plan_on)
             }
-            cnv_field(mut v, s, "draft", "Message", "Message the assistant…", s.chat.draft.clone())
-            let consent = v.style(ui.Style {
-                bg: .Some(color(s, "soft")), radius: 7.0, border_w: 1.0, border: .Some(color(s, "line"))
-                pad: ui.Insets.all(10.0)
-            })
-            v.col("consent", ui.Box { gap: 6.0, style: consent }) { mut v =>
-                v.row("consent-head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                    let label = if s.chat.contextLabel.is_empty() {
-                        "Share project context"
-                    } else {
-                        "Share project context · ${s.chat.contextLabel}"
-                    }
-                    v.col("consent-label", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
-                        let st = v.style(ui.Style { color: .Some(color(s, "ink")), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
-                        v.text_box("consent-title", label, .Fill, .Hug, st)
-                    }
-                    let next = if ctx_on { "no" } else { "yes" }
-                    let on_label = if ctx_on { "On" } else { "Off" }
-                    cnv_press(mut v, s, "ctx-toggle", on_label, .Edit("includeContext", next), ctx_on)
-                }
-                let note = if ctx_on {
-                    "Project context goes to the chosen model with this message. Without it, only recent messages are sent."
-                } else {
-                    "Only recent messages go to the chosen model. Project context stays off until you turn this on."
-                }
-                cnv_small(mut v, s, "consent-note", note, "muted")
+        }
+        v.col("composer-card",ui.Box {gap:5.0,style:card,pad:ui.Insets.xy(9.0,8.0)}) {mut v =>
+            if plan_on && !s.chat.busy {
+                cnv_action(mut v,s,"vision",if vision {"dismiss"} else {"attach"},"Attach drawing for this turn",.Act("chat:vision",0),active(vision),if vision {"Remove drawing"} else {"Attach drawing for this turn"})
+                v.describe_switch(vision)
+                cnv_small(mut v,s,"plan-note",if vision {"Whole base sheet, including the title block."} else {"Share coordinates only. Review before applying."})
             }
-            v.row("composer-bar", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                let model = cnv_model_label(s)
-                let provider = cnv_model_provider(s)
-                let mark = cnv_monogram_text(provider.name, provider.id)
-                let label=if provider.name.is_empty() { model.clone() } else { "$mark · $model" }
-                button(mut v, s, "open-models", label, "chat:open-models",0,"",true)
+            if !s.chat.busy {
+                let draft=value(s,"draft",s.chat.draft)
+                let style=v.style(ui.Style {
+                    color:.Some(color(s,"ink")),font:ui.Font.sized(14.0,ui.FACE_USER),pad:ui.Insets.xy(5.0,0.0)
+                    caret_ink:.Some(color(s,"accent")),focus_for:v.scope_id().child("draft"),radius:7.0
+                })
+                let hint=if plan_on {"Describe what to measure…"} else {"Ask a question…"}
+                v.field("draft",hint,draft,ui.FieldSpec {style,h:.Fixed {pt:40.0}},|move t| {Msg.Edit("draft",move t)})
+                v.describe_label("Message")
+                if !cnv_blank(draft) {v.on_key(.Enter,ui.Mods {},.Act("chat:send",0))}
+            }
+            v.row("composer-bar",ui.Box {gap:4.0,align:.Center}) {mut v =>
                 if s.chat.busy {
-                    button(mut v, s, "stop", "Stop", "chat:stop", 0, "danger")
+                    cnv_small(mut v,s,"working",if s.chat.status.is_empty() {"Waiting for a reply…"} else {s.chat.status.clone()})
+                    v.describe_live_polite()
+                    cnv_action(mut v,s,"stop","stop","Stop",.Act("chat:stop",0),"primary")
                 } else {
-                    button(mut v, s, "send", "Send", "chat:send", 0, "primary")
+                    let model=cnv_model_label(s)
+                    let short=cnv_fit(mut v,model,214.0,13.0)
+                    cnv_action(mut v,s,"open-models","model",model,.Act("chat:open-models",0),"model",short)
+                    v.spacer("fill",.Fill,.Hug)
+                    let empty=cnv_blank(value(s,"draft",s.chat.draft))
+                    cnv_action(mut v,s,"send","send","Send",.Act("chat:send",0),if empty {"idle"} else {"primary"})
                 }
             }
+        }
+        if !s.chat.busy {
+            let note=if plan_on {"Review what you share before sending."} else if ctx_on {"Review quantities before sharing with the model."} else {"Only recent messages go to the model."}
+            cnv_small(mut v,s,"disclosure",note)
         }
     }
 }
 
 priv fn cnv_chat_screen(mut v: ui.View<Msg>, s: State) {
-    v.col("pad", ui.Box { gap: 12.0, pad: ui.Insets.all(14.0) }) { mut v =>
+    v.col("pad",ui.Box {gap:8.0,pad:ui.Insets.xy(17.0,20.0)}) {mut v =>
         if s.chat.messages.is_empty() && !s.chat.busy {
-            cnv_heading(mut v, s, "empty-title", "How can I help with this takeoff?", 17.0)
-            cnv_small(mut v, s, "empty-sub", "Ask about quantities, rates or scope. Nothing is sent until you press Send.", "muted")
-            button(mut v, s, "suggestion-0", "Summarize quantities", "chat:suggestion", 0, "", true)
-            button(mut v, s, "suggestion-1", "Check for missing rates", "chat:suggestion", 1, "", true)
-            button(mut v, s, "suggestion-2", "Review scope for gaps", "chat:suggestion", 2, "", true)
+            cnv_heading(mut v,s,"empty-title","Ask about this bid",18.0)
+            cnv_small(mut v,s,"empty-sub","Add context to include project quantities.")
+            v.spacer("intro-gap",.Hug,.Fixed {pt:4.0})
+            cnv_action(mut v,s,"suggestion-0","summary","Summarize quantities",.Act("chat:suggestion",0),"idea","Summarize quantities")
+            cnv_action(mut v,s,"suggestion-1","rates","Check for missing rates",.Act("chat:suggestion",1),"idea","Check for missing rates")
+            cnv_action(mut v,s,"suggestion-2","scope","Review scope for gaps",.Act("chat:suggestion",2),"idea","Review scope for gaps")
         } else {
-            v.col("timeline", ui.Box { gap: 14.0 }) { mut v =>
+            v.col("timeline",ui.Box {gap:14.0}) {mut v =>
                 v.describe_live_polite()
                 for i in 0..s.chat.messages.len() {
-                    let m = s.chat.messages.get_cloned(i) ?? desk.ChatMessage {}
-                    if cnv_blank(m.text) { continue }
-                    cnv_turn(mut v, s, i, m)
+                    let m=s.chat.messages[i]
+                    if !cnv_blank(m.text) {cnv_turn(mut v,s,i,m)}
                 }
-                if s.chat.busy {
-                    v.row("typing", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                        cnv_monogram(mut v, s, "typing-mark", "Assistant", "assistant")
-                        paragraph(mut v, s, "typing-text", "Assistant is thinking…")
-                    }
+                if s.chat.busy && !cnv_blank(s.chat.draft) {
+                    cnv_turn(mut v,s,s.chat.messages.len(),desk.ChatMessage {role:"user",text:s.chat.draft.clone()})
                 }
             }
         }
@@ -595,6 +636,33 @@ priv fn cnv_custom_screen(mut v: ui.View<Msg>, s: State) {
     }
 }
 
+// Move only when a new turn arrives or a conversation opens. Never fight
+// manual scrolling while a provider is busy. Start long answers at the top.
+fn reveal_turn(mut scene:ui.Scene<Msg>,dock:ui.Id,index:u64) -> bool {
+    let id=dock.child("chat-scroll")
+    let pad=id.child("pad")
+    let .Some(view)=scene.rect_of(id) else {return false}
+    let .Some(content)=scene.rect_of(pad) else {return false}
+    let .Some(last)=scene.rect_of(pad.child("timeline").index(index)) else {return false}
+    let limit=std.num.max<f32>(0.0,content.h-view.h)
+    let top=std.num.max<f32>(0.0,last.y-content.y-14.0)
+    let target=std.num.min(top,limit)
+    let delta=target-scene.scroll_of(id)
+    if delta==0.0 {return false}
+    scene.eph.scroll_by(id,delta,limit,scene.now_ns)
+}
+
+fn follow_reply(mut r:ui.app.Runner<u64,Msg>,s:State) {
+    let count=s.chat.messages.len()+if s.chat.busy && !cnv_blank(s.chat.draft) {1u64} else {0u64}
+    if count==0 {return}
+    let .Some(ix)=r.find_slot(0u64) else {return}
+    let .Some(slot)=r.take_slot(ix) else {return}
+    let dock=ui.key("root").child("work").child("chat-dock")
+    let changed=reveal_turn(mut slot.session.scene,dock,count-1)
+    r.restore_slot(ix,move slot)
+    if changed {r.invalidate(0u64)}
+}
+
 /// Draw the assistant sidebar: a fixed 390 pt dock for the current
 /// s.chat.screen (chat, history, providers, models, custom).
 pub fn draw_chat(mut v: ui.View<Msg>, s: State) {
@@ -603,9 +671,6 @@ pub fn draw_chat(mut v: ui.View<Msg>, s: State) {
     v.col("chat-dock", ui.Box { w: .Fixed { pt: 390.0 }, h: .Fill, style: root }) { mut v =>
         cnv_header(mut v, s)
         cnv_alerts(mut v, s)
-        if scr == "chat" || scr == "history" || scr == "providers" {
-            cnv_tabs(mut v, s)
-        }
         v.scroll("chat-scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             if scr == "history" {
                 cnv_history_screen(mut v, s)

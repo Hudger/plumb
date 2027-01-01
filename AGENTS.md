@@ -51,7 +51,8 @@ A standalone checkout must build using only public dependencies.
 - `desktop/` owns the private Bun helper, SQLite transactions, grants, stdio and
   optional assistant process. Use `tests/` with disposable profiles. Preserve
   immutable history and asset isolation. Reject stale revisions and recheck
-  grant scope inside writes. Never log credentials or grant tokens.
+  grant scope inside writes. Never log credentials or grant tokens. Keep
+  chat activity local: only role and text belong in provider history.
 - Document new operations in [the MCP contract](docs/agents.md). Test UI and
   agent results against the same document. Keep imports, grants, destructive
   actions, approval and external model consent under human control.

@@ -20,10 +20,20 @@ copyFileSync('node_modules/@fontsource/manrope/files/manrope-latin-500-normal.wo
 copyFileSync('node_modules/@fontsource/manrope/files/manrope-latin-600-normal.woff2',out+'manrope-semibold.woff2')
 const glyphs=createRequire(import.meta.url)('lucide')
 const buttons={brand:'DraftingCompass',select:'MousePointer2',pan:'Hand',line:'Waypoints',area:'Pentagon',count:'CircleDot',scale:'Ruler',more:'Layers',undo:'Undo2',redo:'Redo2',fit:'Scan',plus:'Plus',minus:'Minus',assistant:'MessageSquareText',export:'Upload',search:'Search',import:'FilePlus2'}
+const chatIcons={
+  history:'History',newChat:'SquarePen',connections:'SlidersHorizontal',dismiss:'X',
+  send:'ArrowUp',stop:'Square',copy:'Copy',done:'Check',chevron:'ChevronRight',down:'ChevronDown',
+  project:'Folder',attach:'Paperclip',summary:'ListTree',rates:'ReceiptText',scope:'ListChecks',
+  model:'Box',drawing:'FileImage',chat:'MessagesSquare'
+}
 const sprites=[]
-for(const [name,key] of Object.entries(buttons)){
+for(const [name,key] of Object.entries({...buttons,...chatIcons})){
   const paths=glyphs[key].map(([tag,attrs])=>`<${tag} ${Object.entries(attrs).map(([k,v])=>`${k}="${v}"`).join(' ')}/>`).join('')
-  for(const [variant,ink] of Object.entries({normal:'#39343d',accent:'#6628da',light:'#f6f6f5'})){
+  const colors=buttons[name]?{normal:'#39343d',accent:'#6628da',light:'#f6f6f5'}:{}
+  if(chatIcons[name]||name==='scale')Object.assign(colors,{muted:'#69666f',dim:'#ababab'})
+  if(name==='send'||name==='stop')colors.light='#f6f6f5'
+  if(name==='done'||name==='dismiss')colors.accent='#6628da'
+  for(const [variant,ink] of Object.entries(colors)){
     const svg=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="60" height="60" fill="none" stroke="${ink}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`
     sprites.push({name:`${name}-${variant}`,png:[...new Resvg(svg).render().asPng()]})
   }

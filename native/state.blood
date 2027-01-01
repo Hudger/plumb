@@ -35,6 +35,7 @@ struct State {
     report_area: str = ""
     chat: desk.ChatView = desk.ChatView {}
     chat_open: bool = false
+    chat_follow: bool = false
     command: str = ""
     argument: str = ""
     action: plan.Action = plan.Action {op:""}

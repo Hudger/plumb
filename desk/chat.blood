@@ -1,9 +1,19 @@
 namespace desk
 
 @derive(std.Json)
+pub struct ChatReceipt {
+    pub mode: str = ""
+    pub historyCount: u64 = 0
+    pub rev: u64 = 0
+    pub sheet: u64 = 0
+    pub model: str = ""
+}
+
+@derive(std.Json)
 pub struct ChatMessage {
     pub role: str = ""
     pub text: str = ""
+    pub receipt: Option<ChatReceipt> = .None
 }
 
 @derive(std.Json)

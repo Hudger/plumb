@@ -46,11 +46,11 @@ export function createChatHost({ userData, store, run, confirm, openExternal }) 
       if (!remaining) { chat.status='Showing the first matches. Search to narrow results.'; break }
     }
   }
-  function start(req, chat, work) {
+  function start(req, chat, work, status) {
     if (job) throw Error('Wait for the current request or stop it first.')
-    const task = { id: randomUUID(), projectId: req.id, rev: req.rev, sheet:req.sheet, bid:req.bid, done: false, cancelled: false }
+    const task = { id: randomUUID(), projectId: req.id, rev: req.rev, sheet:req.sheet, bid:req.bid, done: false, cancelled: false, status }
     job = task
-    chat.busy = true; chat.error = ''; chat.status = 'Working…'
+    chat.busy = true; chat.error = ''; chat.status = status
     Promise.resolve().then(() => task.cancelled || closed ? undefined : work(task)).then(result => {
       if (!task.cancelled && !closed) { task.result = result; task.done = true }
     }, error => {
@@ -69,12 +69,13 @@ export function createChatHost({ userData, store, run, confirm, openExternal }) 
         await assistant.operate('cancel', { id: job.id })
         job = null
         chat.busy = false
+        chat.status = ''
       }
       for (const key of ['draft', 'providerQuery', 'modelQuery', 'threadQuery']) if (typeof fields[key] === 'string') chat[key] = fields[key]
       if (fields.includeContext === 'yes' || fields.includeContext === 'no') chat.includeContext = fields.includeContext === 'yes'
       if (verb === 'poll') {
         if (!job || job.projectId !== req.id) { chat.busy = false; return reply }
-        if (!job.done) { chat.busy = true; return reply }
+        if (!job.done) { chat.busy = true; chat.status = job.status || chat.status; return reply }
         const task = job; job = null; chat.busy = false; chat.status = ''
         if (task.error) { chat.error = task.error; reply.error = task.error; return reply }
         if (task.result?.project && (req.sheet!==task.sheet || req.bid!==task.bid)) throw Error('The sheet or bid changed. Request a new draft.')
@@ -94,7 +95,7 @@ export function createChatHost({ userData, store, run, confirm, openExternal }) 
         if (job && job.projectId === req.id) { job.cancelled = true; assistant.operate('cancel', { id: job.id }); job = null }
         chat.busy = false; chat.status = ''; return reply
       }
-      if (job) { chat.busy = true; return reply }
+      if (job) { chat.busy = true; chat.status = job.status || chat.status; return reply }
       chat.error = ''; chat.status = ''
       const params = { projectId: req.id, id: randomUUID() }
       if (verb === 'filter') {
@@ -106,7 +107,7 @@ export function createChatHost({ userData, store, run, confirm, openExternal }) 
         const result = await assistant.operate('send', { ...params, id: task.id, profileId: chat.profileId, threadId: chat.threadId || '', rev: req.rev, sheet: req.sheet, bid: req.bid, question: chat.draft || '', includeContext: !!chat.includeContext, propose: fields.propose === 'yes', vision: fields.vision === 'yes' })
         if (!result) return {}
         return { project: result.project, summary: result.summary, apply: async view => { view.threadId = result.thread.id; view.messages = result.thread.messages; view.draft = ''; await list(req.id, view) } }
-      })
+      }, fields.vision === 'yes' ? 'Requesting a takeoff from the drawing…' : fields.propose === 'yes' ? 'Requesting a takeoff…' : chat.includeContext ? 'Requesting a reply with project quantities…' : 'Requesting a reply…')
       if (['open-providers','tab-providers','open-models','provider-models'].includes(verb)) {
         if (verb === 'provider-models') chat.providerId = chat.providers?.[index]?.id || ''
         if (verb === 'open-models') chat.providerId = ''
@@ -115,7 +116,7 @@ export function createChatHost({ userData, store, run, confirm, openExternal }) 
           const found = await assistant.operate('catalog')
           const badges = (await Promise.all(found.slice(0,10).filter(p=>!p.offline).map(p=>providerIcon(assistant,p)))).filter(Boolean)
           return { badges, apply: async view => { providers = found; await list(req.id, view); display(view) } }
-        })
+        }, ['open-models','provider-models'].includes(verb) ? 'Loading models…' : 'Loading providers…')
         await list(req.id, chat); display(chat); return reply
       }
       if (verb === 'model-select') {
@@ -125,7 +126,7 @@ export function createChatHost({ userData, store, run, confirm, openExternal }) 
         if (p.id === 'codex') return start(req, chat, async task => {
           const profile = await assistant.operate('subscription', { ...params, id: task.id, model: m.id })
           return { apply: async view => { await list(req.id, view); view.profileId = profile.id; view.modelId = m.id; view.threadId = ''; view.messages = []; view.screen = 'chat' } }
-        })
+        }, 'Loading models…')
         const existing = (chat.profiles || []).find(x => x.model === m.id && x.protocol === p.protocol && x.url === p.url)
         if (existing) { chat.profileId = existing.id; chat.threadId = ''; chat.messages = []; chat.screen = 'chat' }
         else { chat.presets = { name: p.name, protocol: p.protocol, url: p.url, model: m.id }; chat.screen = 'custom' }
@@ -134,18 +135,19 @@ export function createChatHost({ userData, store, run, confirm, openExternal }) 
       if (verb === 'custom-endpoint') return start(req, chat, async task => {
         const profile = await assistant.operate('save-profile', { ...params, id: task.id, profile: { name: fields.name ?? chat.presets?.name ?? '', protocol: fields.protocol ?? chat.presets?.protocol ?? '', url: fields.url ?? chat.presets?.url ?? '', model: fields.model ?? chat.presets?.model ?? '', api_key: fields.api_key ?? '' } })
         return { apply: async view => { await list(req.id, view); if (profile) { view.profileId = profile.id; view.threadId = ''; view.messages = []; view.screen = 'chat' } } }
-      })
+      }, 'Saving profile…')
       if (verb === 'signin-existing' || verb === 'signin-browser') return start(req, chat, async task => {
         const result = await assistant.operate(verb === 'signin-browser' ? 'login' : 'connect', { ...params, id: task.id })
         return { apply: async view => { subscriptionModels = result.models; view.signedIn = true; view.screen = 'models'; view.providerId = 'codex'; display(view) } }
-      })
+      }, verb === 'signin-browser' ? 'Waiting for ChatGPT sign-in…' : 'Connecting ChatGPT…')
       if (verb === 'profile-delete' || verb === 'thread-delete' || verb === 'signout') {
         const target = verb === 'profile-delete' ? chat.profiles?.[index]?.id : chat.threads?.[index]?.id
         if (verb !== 'signout' && !target) throw Error('Select an item.')
+        const status = verb === 'profile-delete' ? 'Removing profile…' : verb === 'thread-delete' ? 'Removing conversation…' : 'Disconnecting ChatGPT…'
         return start(req, chat, async task => {
           await assistant.operate(verb === 'profile-delete' ? 'remove-profile' : verb === 'thread-delete' ? 'remove-thread' : 'disconnect', { ...params, id: task.id, profileId: target, threadId: target })
           return { apply: async view => { await list(req.id, view); if (verb === 'signout') { view.signedIn = false; subscriptionModels = [] } if (verb === 'thread-delete' && view.threadId === target && !view.threads.some(t => t.id === target)) { view.threadId = ''; view.messages = [] } if (!view.profiles.some(p => p.id === view.profileId)) view.profileId = view.profiles[0]?.id || '' } }
-        })
+        }, status)
       }
       if (verb === 'thread-open') {
         const target = chat.threads?.[index]; if (!target) throw Error('Select a conversation.')
@@ -161,7 +163,7 @@ export function createChatHost({ userData, store, run, confirm, openExternal }) 
       else if (verb === 'list' || verb === 'init') { await list(req.id, chat) }
       else throw Error('Unknown chat action.')
       return reply
-    } catch (error) { chat.busy = false; chat.error = error?.message || 'Chat request failed.'; return { chat, error: chat.error } }
+    } catch (error) { chat.busy = false; chat.status = ''; chat.error = error?.message || 'Chat request failed.'; return { chat, error: chat.error } }
   }
   return { handle, close() { if (!closed) { closed = true; if (job) job.cancelled = true; assistant.close(); job = null } } }
 }
