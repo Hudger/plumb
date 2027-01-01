@@ -234,6 +234,11 @@ priv fn lk_set_derived(mut p: Project, placement_index: u64) -> str {
             return "Linked opening is missing its host."
         }
         let dm = p.marks[di]
+        if !lk_same_points(dm.points,new_points) || !lk_same_holes(dm.holes,new_holes) {
+            for c in p.conditions {
+                if c.id==dm.condition && c.locked {return "Unlock the linked condition before changing its geometry."}
+            }
+        }
         p.marks[di] = Mark {
             id: dm.id,
             sheet: dm.sheet,
@@ -597,6 +602,7 @@ pub fn linked_validate(p: Project) -> str {
         if pl.roots.len() == 0 {
             return "Linked placement has no source roots."
         }
+        if pl.roots.len()>100 {return "Too many source roots in one placement."}
         let .Some(ai) = lk_find_mark(p, pl.id) else {
             return "Linked placement anchor mark is missing."
         }

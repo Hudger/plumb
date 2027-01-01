@@ -309,6 +309,14 @@ test "linked assembly guards derived edits recursion topology locks and off shee
     assert apply(mut locked, lt_link([20], 2, 10.0, 10.0)).contains("locked")
     assert std.json.encode(locked) == locked_original
 
+    let frozen=lt_linked()
+    frozen.conditions[0].locked=true
+    let snapshot=std.json.encode(frozen)
+    let scale=Action {op:"scale",sheet:2}
+    scale.fields.insert("scale","0.2")
+    assert apply(mut frozen,scale).contains("Unlock")
+    assert std.json.encode(frozen)==snapshot
+
     let edge = lt_base()
     assert apply(mut edge, lt_link([20], 2, 240.0, 260.0)) == ""
     let edge_original = std.json.encode(edge)

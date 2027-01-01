@@ -70,12 +70,14 @@ Run the combinations the bid actually needs and never mix them up:
 - bid 0 (base only) vs 999999999 (base + accepted) vs a specific bid id
   (only that bid's marks — base is **not** included). Unaccepted
   alternates appear in neither base nor base+accepted scopes.
-- area "" (all locations) vs an exact mark area label. Area filtering is
-  an exact match on each mark's area field; counts created by the counts
-  op carry an empty area, so an area-filtered estimate legitimately drops
-  them and reports those conditions as "empty". That is a filter artifact
-  to explain, not automatically a takeoff error — confirm with an
-  unfiltered read before flagging.
+- An empty `area` in the estimate means all locations. A named path includes
+  all descendants. `East / 1` includes `East / 1 / Dining`, not `East / 10`.
+  Omit `area` in `inspect_marks` to include everything, or use `area: ""`
+  there to find unassigned marks. Check the unfiltered totals as well.
+- Linked assemblies already contribute one set of measurements per physical
+  placement. Check `link` and `source` against `inspect_project.placements`
+  before treating repeated geometry as a duplicate. A repeat may be priced
+  under a different area than the original.
 
 For each scope record report.lines (condition, qty, unit, order,
 material, labor, sub, total in cents, marks), report.readings (per-mark
