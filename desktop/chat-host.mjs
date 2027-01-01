@@ -104,6 +104,10 @@ export function createChatHost({ userData, store, run, confirm, openExternal }) 
           if (!current()) throw Error('The project changed. Ask again to create a current draft.')
           reply.chat = next
           reply.project = task.result.project; reply.summary = task.result.summary
+          if (task.result.surveyPages) {
+            reply.surveyPages = task.result.surveyPages
+            reply.surveyNotes = task.result.surveyNotes
+          }
         }
         return reply
       }
@@ -120,10 +124,13 @@ export function createChatHost({ userData, store, run, confirm, openExternal }) 
         return reply
       }
       if (verb === 'send') return start(req, chat, async task => {
-        const result = await assistant.operate('send', { ...params, id: task.id, profileId: chat.profileId, threadId: chat.threadId || '', rev: req.rev, sheet: req.sheet, bid: req.bid, question: chat.draft || '', includeContext: !!chat.includeContext, propose: fields.propose === 'yes', vision: fields.vision === 'yes' })
+        const result = await assistant.operate('send', { ...params, id: task.id, profileId: chat.profileId, threadId: chat.threadId || '', rev: req.rev, sheet: req.sheet, bid: req.bid, question: chat.draft || '', includeContext: !!chat.includeContext, propose: fields.propose === 'yes', vision: fields.vision === 'yes',
+          full: fields.full === 'yes', range: fields.surveyRange,
+          progress: status => { if (job===task && !task.cancelled) task.status=status }
+        })
         if (!result) return {}
-        return { project: result.project, summary: result.summary, apply: async view => { view.threadId = result.thread.id; view.messages = result.thread.messages; view.draft = ''; await list(req.id, view) } }
-      }, fields.vision === 'yes' ? 'Requesting a takeoff from the drawing…' : fields.propose === 'yes' ? 'Requesting a takeoff…' : chat.includeContext ? 'Requesting a reply with project quantities…' : 'Requesting a reply…')
+        return { project: result.project, summary: result.summary, surveyPages:result.surveyPages, surveyNotes:result.surveyNotes, apply: async view => { view.threadId = result.thread.id; view.messages = result.thread.messages; view.draft = ''; await list(req.id, view) } }
+      }, fields.full === 'yes' ? 'Preparing selected sheets…' : fields.vision === 'yes' ? 'Requesting a takeoff from the drawing…' : fields.propose === 'yes' ? 'Requesting a takeoff…' : chat.includeContext ? 'Requesting a reply with project quantities…' : 'Requesting a reply…')
       if (['open-providers','tab-providers','open-models','provider-models'].includes(verb)) {
         if (verb === 'provider-models') chat.providerId = chat.providers?.[index]?.id || ''
         if (verb === 'open-models') chat.providerId = ''

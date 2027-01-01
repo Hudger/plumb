@@ -42,6 +42,61 @@ the project revision when you shared quantities, coordinates or a drawing.
 These details stay with the local conversation. Plumb leaves prior replies
 without recorded details unchanged and never forwards those records to a model.
 
+## Run a full takeoff
+
+1. Verify each sheet against a known dimension. Set up priced conditions
+   if you want an estimate. Plumb can create missing conditions, but it
+   leaves them unpriced. A zero rate is not a quote.
+2. Choose **Assistant → Plan a takeoff → Full takeoff**. Select up to 12
+   sheets by position in the project, for example `1, 3-5`. Use only the
+   current drawings. Do not select an original and its replacement or count
+   the same work again on a detail sheet.
+3. Describe the whole scope in this message. For example: “Measure paved
+   areas net of planting beds. Trace the edging along each path. Count
+   proposed trees, not existing trees or legend symbols. Flag unclear work.”
+4. Review the destination, drawing names, scale, repeats and number of calls
+   in the confirmation dialog. Each selected sheet is sent separately as a
+   reduced base image including the title block. Each request includes your
+   instructions, scale, dimensions, repeat, detected lines, eligible condition
+   names and existing measured paths for that sheet and bid. No earlier chat
+   messages or rate fields go with this request. Printed prices or other
+   sensitive information on the drawings are still visible. The summary
+   stays in your local thread. Later chat starts fresh without the summary
+   or any earlier messages.
+5. The first pass measures. Plumb validates geometry and computes quantities
+   locally. A second pass checks the draft against the same drawing and those
+   readings. A malformed answer can trigger one correction, for a maximum
+   of three requests per sheet. **Stop** prevents later passes. Already
+   submitted requests may be billable. A stale revision or failed sheet
+   prevents the batch from being applied.
+6. Open every sheet in **Review draft**. Review uncertain items and unpriced
+   work, zoom to individual measurements and exclude mistakes. Look for missed
+   features, repeated work and offset corners even when totals look right.
+   Plumb supports polygons with holes, polylines and counts, up to 500 new
+   marks per batch. **Apply proposal** saves the selected marks together after
+   confirmation. **Undo** reverses that save. **Discard** leaves the project
+   unchanged. Check the Estimate before issuing a bid.
+
+Use a vision-capable direct profile or a ChatGPT subscription through Codex.
+Full takeoffs with `gpt-6-luna` request `max` reasoning. The text-only
+adapter cannot read drawings. Agents with a project grant can check their
+own geometry using [preview_takeoff](agents.md#preview_takeoff-read-only-dry-run),
+but cannot access images or start a model run through that tool.
+
+### Try the two-sheet example
+
+After building, `bun run test:desktop` generates `target/qa/courtyard.plumb`
+and tests a fixed response on loopback. Open that package to start from
+unmarked plans. The independent takeoff is 446 and 608 ft² of paving,
+44 and 46 ft of edging, and five trees per sheet. The supplied rates and
+5% paving waste yield $9,501.50.
+
+For an optional **live** check, `bun scripts/check-takeoff.mjs --send-synthetic`
+uses the signed-in Codex account for up to six requests. It only sends the
+fictional drawings and their scope, not a project from your library. It
+checks each quantity, the bid total and control point positions. The
+measurement and price tolerances in the script are for this example only.
+
 ## Trace a drawing
 
 Verify the scale against a known dimension and create the area, length or

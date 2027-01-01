@@ -52,3 +52,51 @@ test "review can omit or restore a measured region without changing the saved dr
     assert s.summary.is_empty() && s.preview.marks.is_empty() && s.candidates.is_empty()
     assert s.project.marks.is_empty() && s.rev==27
 }
+
+test "full takeoff only requests a sheet set for one turn" {
+    let s=State {chat_open:true,project:plan.sample(),sheet:2}
+    update(mut s,.Act("chat:full",0))
+    assert value(s,"full")!="yes"
+    update(mut s,.Act("chat:plan",0))
+    update(mut s,.Act("chat:full",0))
+    assert value(s,"full")=="yes" && value(s,"vision")=="yes"
+    assert value(s,"surveyRange")=="2"
+    update(mut s,.Edit("surveyRange","2-3"))
+    update(mut s,.Edit("draft","Measure the scope"))
+    s.chat.profileId="test"
+    update(mut s,.Act("chat:send",0))
+    assert s.command=="chat" && s.argument=="send" && value(s,"surveyRange")=="2-3"
+    let busy=s.chat.clone()
+    busy.busy=true
+    accept_chat(mut s,busy,"send")
+    assert !s.chat.includeContext && value(s,"vision")=="no"
+    assert value(s,"full")=="no" && value(s,"propose")=="no"
+    update(mut s,.Act("chat:full",0))
+    assert value(s,"full")=="no"
+}
+
+test "full review binds every mark to a selected page and removes excluded unpriced work" {
+    let p=plan.sample()
+    p.marks.clear()
+    let s=State {project:p.clone(),sheet:1,rev:19}
+    let raw=r#"{"sheets":[{"sheet":2,"items":[{"kind":"count","condition":"Added tree","points":[{"x":25,"y":20}]}]},{"sheet":3,"items":[{"kind":"count","condition":"Interior doors","points":[{"x":215,"y":85}]}]}]}"#
+    let result=desk.full_takeoff(p,0,raw)
+    assert result.error.is_empty()
+    begin_preview(mut s,result.project,[1,2])
+    assert s.panel.is_empty() && !s.error.is_empty()
+    begin_preview(mut s,result.project,[2,3],"Check access")
+    assert s.sheet==2 && s.panel=="proposal" && s.survey_notes=="Check access"
+    assert s.preview.conditions.len()==p.conditions.len()+1
+    assert s.report.total==0 && s.survey_total>0
+    assert !survey_ready(s)
+    s.survey_seen.push(2)
+    update(mut s,.Act("review-page",3))
+    assert s.sheet==3 && !survey_ready(s) && s.report.total==s.survey_total
+    s.survey_seen.push(3)
+    assert survey_ready(s)
+    update(mut s,.Act("toggle-draft",0))
+    assert s.preview.conditions.len()==p.conditions.len()
+    assert s.preview.marks.len()==1 && s.preview.marks[0].sheet==3
+    update(mut s,.Act("discard",0))
+    assert s.survey_pages.is_empty() && s.report.total==0 && s.project.marks.is_empty()
+}

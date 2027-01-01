@@ -1,7 +1,8 @@
 namespace studio
 
 const CHAT_FRAMES: u64 = 6
-const QA_LAST: u64 = 62 + CHAT_FRAMES
+const COURT_FRAMES: u64 = 15
+const QA_LAST: u64 = 62 + CHAT_FRAMES + COURT_FRAMES
 
 priv fn input(mut scene: ui.Scene<Msg>,mut s: State,ev: ui.Input) {
     scene.input_with(mut s,ev,draw,{mut app,move msg,move cmds =>
@@ -77,7 +78,76 @@ fn qa_turn(mut s: State,mut r: ui.app.Runner<u64,Msg>,frame: u64) -> bool needs 
             },
         }
     }
-    let step=if frame<22 {frame} else {frame-CHAT_FRAMES}
+    let before=if frame<22 {frame} else {frame-CHAT_FRAMES}
+    if before>=33 && before<33+COURT_FRAMES {
+        if s.qa_court.is_empty() {return true}
+        let controls=root.child("work").child("inspector").child("fields-proposal").child("controls")
+        match before-33 {
+            0=>{
+                if s.project.sheets.len()!=2 || !s.project.marks.is_empty() {return false}
+                update(mut s,.Act("assistant",0))
+            },
+            1=>return click(mut slot.session.scene,mut s,dock.child("composer").child("options").child("plan")),
+            2=>return click(mut slot.session.scene,mut s,card.child("mode").child("full")),
+            3=>{
+                if value(s,"full")!="yes" || value(s,"surveyRange")!="1" {return false}
+                update(mut s,.Edit("surveyRange","1-2"))
+                update(mut s,.Edit("draft","Measure paving, edging and trees."))
+            },
+            4=>{
+                if !slot.sh.screenshot("target/qa/full-request.png") {return false}
+                return click(mut slot.session.scene,mut s,card.child("composer-bar").child("send"))
+            },
+            5=>{
+                if s.panel!="proposal" || s.candidates.len()!=14 || s.preview.marks[0].holes.len()!=1 {return false}
+                if survey_ready(s) || !s.project.marks.is_empty() || s.rev!=1 || s.sheet!=1 {return false}
+                if !slot.sh.screenshot("target/qa/full-first.png") {return false}
+                return click(mut slot.session.scene,mut s,controls.child("page-2"))
+            },
+            6=>{
+                if s.sheet!=2 || !survey_ready(s) || plan.report(s.preview,0,0,"").total!=950150 {return false}
+                if !slot.sh.screenshot("target/qa/full-second.png") {return false}
+                update(mut s,.Act("toggle-draft",13))
+            },
+            7=>{
+                if s.preview.marks.len()!=13 || plan.report(s.preview,0,0,"").total!=935150 {return false}
+                update(mut s,.Act("toggle-draft",13))
+            },
+            8=>{
+                if s.preview.marks.len()!=14 || s.rev!=1 {return false}
+                update(mut s,.Act("approve",0))
+            },
+            9=>{
+                if s.rev!=2 || s.project.marks.len()!=14 {return false}
+                s.chat_open=false
+                update(mut s,.Act("tab:estimate",0))
+            },
+            10=>{
+                if s.project.marks.len()!=14 || plan.report(s.project,0,0,"").total!=950150 {return false}
+                if !slot.sh.screenshot("target/qa/full-estimate.png") {return false}
+                s.command="undo"
+            },
+            11=>{
+                if !s.project.marks.is_empty() || s.rev!=3 {return false}
+                s.command="redo"
+            },
+            12=>{
+                if s.rev!=4 || s.project.marks.len()!=14 {return false}
+                s.command="open"
+                s.argument=s.id.clone()
+            },
+            13=>{
+                if s.rev!=4 || s.project.marks.len()!=14 || plan.report(s.project,0,0,"").total!=950150 {return false}
+                std.sys.Stdio.eprintln("PASS full takeoff: 2 checked sheets, 14 marks, hole, exclusion, $9,501.50 approved once, undo, redo and reopen")
+            },
+            _=>{
+                s.command="restore"
+                s.argument=s.qa_rooms.clone()
+            },
+        }
+        return true
+    }
+    let step=if before>=33 {before-COURT_FRAMES} else {before}
     match step {
         0 => {
             if s.image.is_none() || !s.icons.contains("brand-accent") || !slot.sh.screenshot("target/qa/takeoff.png") { return false }
@@ -299,7 +369,7 @@ fn qa_turn(mut s: State,mut r: ui.app.Runner<u64,Msg>,frame: u64) -> bool needs 
             if !s.qa_rooms.is_empty() {
                 s.qa_project=s.id.clone()
                 s.command="restore"
-                s.argument=s.qa_rooms.clone()
+                s.argument=if s.qa_court.is_empty() {s.qa_rooms.clone()} else {s.qa_court.clone()}
             }
             true
         },

@@ -2,6 +2,8 @@ namespace desk
 
 @derive(std.Json)
 pub struct ChatReceipt {
+    pub pages: Vec<u64> = []
+    pub calls: u64 = 0
     pub mode: str = ""
     pub historyCount: u64 = 0
     pub rev: u64 = 0

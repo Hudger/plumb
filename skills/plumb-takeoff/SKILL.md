@@ -1,6 +1,6 @@
 ---
 name: plumb-takeoff
-description: Measures construction drawings and builds priced takeoffs in Plumb through its MCP tools (inspect_project, validate_action, apply_action, inspect_marks, read_estimate, tile_layout). Use when calibrating sheet scale, creating conditions and rates, or adding and correcting line, area, count, arc, circle, hole, or opening marks for explicit user review. Not for importing sheets, verifying scale, accepting bids, locking, or deleting marks, which are operator-only in Plumb desktop.
+description: Measures construction drawings and builds priced takeoffs in Plumb through its MCP tools (inspect_project, validate_action, apply_action, inspect_marks, read_estimate, tile_layout, preview_takeoff). Use when calibrating sheet scale, creating conditions and rates, or adding and correcting line, area, count, arc, circle, hole, or opening marks for explicit user review. Not for importing sheets, verifying scale, accepting bids, locking, or deleting marks, which are operator-only in Plumb desktop.
 ---
 
 # Plumb takeoff
@@ -9,7 +9,7 @@ Plumb measures raw sheet coordinates, converts them with each sheet's scale,
 groups marks under priced conditions, and traces every quantity back to its
 marks. This skill drives that work through the Plumb MCP server
 (inspect_project, inspect_marks, read_estimate, export_csv, tile_layout,
-validate_action, apply_action). Pair it with the plumb-audit skill to
+preview_takeoff, validate_action, apply_action). Pair it with the plumb-audit skill to
 re-check finished work read-only.
 
 ## Hard rules
@@ -178,6 +178,44 @@ Common mark fields on draw: fields.area (also supported by counts; filter
 by a parent to include its subareas, or by a complete leaf path for just
 that room), fields.text, fields.repeat, fields.deduct,
 fields.target, plus top-level bid and parent.
+
+### 4b. Preview a multi-sheet takeoff without saving
+
+preview_takeoff dry-runs a structured takeoff over 1–12 distinct verified
+sheets (up to 500 marks) with desk.full_takeoff and returns a draft report
+for a bid (default 0) without changing the saved revision:
+
+    {"bid": 0, "sheets": [{"sheet": 1,
+      "items": [
+        {"kind": "area", "condition": "Paving",
+         "points": [{"x": 1, "y": 2}, {"x": 40, "y": 2}, {"x": 40, "y": 30}],
+         "holes": [[{"x": 10, "y": 10}, {"x": 15, "y": 10}, {"x": 15, "y": 15}]],
+         "area": "North"},
+        {"kind": "count", "condition": "Bollard",
+         "points": [{"x": 5, "y": 5}, {"x": 25, "y": 5}]}],
+      "issues": ["Verify drain"]}]}
+
+Rules:
+
+- **condition is a name, not an id.** Existing conditions are matched by
+  trimmed, case-insensitive name and must be visible, unlocked, unambiguous
+  and the same kind; a new name creates an unpriced condition in the draft
+  preview only. Report new unpriced conditions to the estimator and set
+  rates later through review and apply_action.
+- kinds are area, line and count. Area accepts optional holes (rings of
+  points) and area (the bid location string). Use 3–128 points for an area,
+  2–128 for a line and 1–500 for a count, up to 32 holes per area and 20,000 vertices
+  per preview. Count items expand their points to one count per point.
+  Unknown fields are rejected at every level, including sheet issues
+  (up to 20 per sheet, 60 total, single-line).
+- Every sheet must exist and be verified; pass distinct sheet ids. The
+  result's rev is the unchanged saved revision, applied is always false,
+  and summary, counts and report describe the draft preview; error is
+  non-empty when validation rejects the draft, including locked projects
+  and projects with an accepted bid.
+- preview_takeoff never saves anything, returns no artwork, leaves grants
+  unchanged, and makes no external calls. Use validate_action and
+  apply_action, after user review, to persist the real marks.
 
 ### 5. Get explicit user review
 

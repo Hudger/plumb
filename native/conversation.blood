@@ -152,7 +152,7 @@ priv fn cnv_model_label(s: State) -> str {
 }
 
 // Keep the complete label for accessibility; fit long names at Unicode boundaries.
-priv fn cnv_fit(mut v: ui.View<Msg>, label: str, width: f32, size: f32) -> str {
+fn cnv_fit(mut v: ui.View<Msg>, label: str, width: f32, size: f32) -> str {
     let font=ui.Font.sized(size,ui.FACE_USER+1u8)
     let title=label.replace("\n"," ").replace("\r"," ")
     if v.measure_text(title,font)<=width {return title}
@@ -266,6 +266,7 @@ priv fn cnv_step(mut v:ui.View<Msg>,s:State,key:str,icon:str,label:str) {
 priv fn cnv_trace(mut v:ui.View<Msg>,s:State,i:u64,r:desk.ChatReceipt) {
     let title=match r.mode {
         "drawing"=>"Shared base drawing",
+        "survey"=>if r.pages.len()==1 {"Full takeoff · 1 sheet"} else {"Full takeoff · ${r.pages.len()} sheets"},
         "geometry"=>"Shared measurement coordinates",
         "quantities"=>"Shared project quantities",
         "chat"=>"Message details",
@@ -275,7 +276,15 @@ priv fn cnv_trace(mut v:ui.View<Msg>,s:State,i:u64,r:desk.ChatReceipt) {
     cnv_action(mut v,s,"trace",if expanded {"down"} else {"chevron"},title,.Act("chat:trace",i),"trace",title)
     if expanded {
         v.col("steps",ui.Box {gap:8.0,pad:ui.Insets {left:22.0,right:2.0,top:0.0,bottom:6.0}}) {mut v =>
-            if r.mode!="chat" {
+            if r.mode=="survey" {
+                let list=""
+                for page in r.pages {
+                    if !list.is_empty() {list.push(", ")}
+                    list.push("$page")
+                }
+                cnv_step(mut v,s,"source","drawing","Base sheets $list · Rev ${r.rev}")
+                cnv_step(mut v,s,"checks","done","Measured and checked · ${r.calls} requests")
+            } else if r.mode!="chat" {
                 let data=if r.mode=="drawing" {"Whole sheet, including title block"} else if r.mode=="geometry" {"Coordinates, no image"} else {"Quantities, no image"}
                 cnv_step(mut v,s,"source",if r.mode=="drawing" {"drawing"} else {"project"},"$data · Rev ${r.rev}")
             }
@@ -328,6 +337,7 @@ priv fn cnv_composer(mut v: ui.View<Msg>, s: State) {
         return
     }
     let plan_on=value(s,"propose")=="yes"
+    let full=value(s,"full")=="yes"
     let ctx_on=cnv_yes(s,"includeContext",s.chat.includeContext)
     let vision=plan_on && value(s,"vision")=="yes"
     let card=v.style(ui.Style {bg:.Some(color(s,"raised")),radius:14.0,border_w:1.0,border:.Some(color(s,"edge"))})
@@ -337,15 +347,24 @@ priv fn cnv_composer(mut v: ui.View<Msg>, s: State) {
                 let context=if ctx_on {"Context on"} else {"Add context"}
                 cnv_action(mut v,s,"ctx-toggle",if ctx_on {"done"} else {"project"},"Share project context · $context",.Edit("includeContext",if ctx_on {"no"} else {"yes"}),active(ctx_on),context)
                 v.describe_switch(ctx_on)
-                cnv_action(mut v,s,"plan","scale","Plan a takeoff",.Act("chat:plan",0),active(plan_on),"Plan a takeoff")
+                cnv_action(mut v,s,"plan","scale","Plan a takeoff",.Act("chat:plan",0),active(plan_on),if full {"Full takeoff"} else {"Plan a takeoff"})
                 v.describe_switch(plan_on)
             }
         }
         v.col("composer-card",ui.Box {gap:5.0,style:card,pad:ui.Insets.xy(9.0,8.0)}) {mut v =>
             if plan_on && !s.chat.busy {
-                cnv_action(mut v,s,"vision",if vision {"dismiss"} else {"attach"},"Attach drawing for this turn",.Act("chat:vision",0),active(vision),if vision {"Remove drawing"} else {"Attach drawing for this turn"})
-                v.describe_switch(vision)
-                cnv_small(mut v,s,"plan-note",if vision {"Whole base sheet, including the title block."} else {"Share coordinates only. Review before applying."})
+                v.row("mode",ui.Box {gap:6.0}) {mut v =>
+                    cnv_press(mut v,s,"single","Single pass",.Act("chat:single",0),!full)
+                    cnv_press(mut v,s,"full","Full takeoff",.Act("chat:full",0),full)
+                }
+                if full {
+                    cnv_field(mut v,s,"surveyRange","Sheet numbers · 1–${s.project.sheets.len()}","1, 3-5","")
+                    cnv_small(mut v,s,"plan-note","Send whole sheets. Measure and check each one.")
+                } else {
+                    cnv_action(mut v,s,"vision",if vision {"dismiss"} else {"attach"},"Attach drawing for this turn",.Act("chat:vision",0),active(vision),if vision {"Remove drawing"} else {"Attach drawing for this turn"})
+                    v.describe_switch(vision)
+                    cnv_small(mut v,s,"plan-note",if vision {"Whole base sheet, including the title block."} else {"Share coordinates only. Review before applying."})
+                }
             }
             if !s.chat.busy {
                 let draft=value(s,"draft",s.chat.draft)
@@ -374,7 +393,7 @@ priv fn cnv_composer(mut v: ui.View<Msg>, s: State) {
             }
         }
         if !s.chat.busy {
-            let note=if plan_on {"Review what you share before sending."} else if ctx_on {"Review quantities before sharing with the model."} else {"Only recent messages go to the model."}
+            let note=if full {"Up to 3 requests per sheet. No chat history."} else if plan_on {"Review what you share before sending."} else if ctx_on {"Review quantities before sharing with the model."} else {"Only recent messages go to the model."}
             cnv_small(mut v,s,"disclosure",note)
         }
     }

@@ -126,6 +126,32 @@ Lays out a rectangular tile grid over one area mark with `plan.tile_layout(proje
   - Repetition duplicates, slope correction, and material waste are not applied; callers apply those factors themselves.
 - Side effects: none. Available to read-only grants and after a bid is accepted, like the other read-only tools.
 
+### `preview_takeoff` (read-only dry run)
+
+Builds a draft multi-sheet takeoff with `desk.full_takeoff(project, bid, raw)`
+without saving. The tool wraps the `sheets` array as `{"sheets":[...]}` and
+passes it to the shared takeoff validator.
+
+- Inputs: `{ project_id?: string, bid?: u64, sheets: Sheet[] }`
+  - `bid`: optional bid option id; omitted defaults to `0` (base scope).
+  - `sheets`: 1–12 entries for distinct verified sheets; up to 500 marks in the preview.
+    - `sheet`: sheet id.
+    - `items`: marks for that sheet.
+      - `kind`: `"area"`, `"line"` or `"count"`.
+      - `condition`: condition **name** (not a numeric id). Existing conditions are matched by trimmed name (case-insensitive) and must be visible, unlocked, unambiguous and the same kind; new names create unpriced conditions in the draft preview only.
+      - `points`: `{ x, y }` points in raw sheet coordinates. Areas need 3–128 points, lines 2–128 points and counts 1–500 points.
+      - `holes` (optional, area): up to 32 hole rings, each an array of 3–128 `{ x, y }` points.
+      - `area` (optional): bid area location string.
+    - `issues` (optional): up to 20 single-line strings per sheet (60 total), carried with the sheet in the draft preview.
+  - Count items expand their points to one count per point. The engine also caps the preview at 20,000 geometry vertices.
+  - Unknown fields are rejected at every level.
+- Returns: `{ project_id, rev, bid, applied, error, summary, counts, report }`
+  - `rev` is the unchanged saved revision and `applied` is always `false`.
+  - `summary` is the engine summary of the proposed marks and before/after price.
+  - On success, `counts` and `report` describe the draft preview for `bid` across all sheets (`plan.report(..., sheet=0, bid, "")`); on a proposal validation error they describe the unchanged project and `error` is non-empty.
+- Errors: unknown arguments, invalid top-level types, project guard mismatches and grant failures are JSON-RPC tool errors. Proposal validation failures (locked project or accepted bid, unknown or unverified sheets, duplicate sheets, invalid geometry, conflicting condition names and kinds, and preview limits) return a structured result with a non-empty `error` and `applied: false`.
+- Side effects: none. `preview_takeoff` never saves a revision, never returns sheet artwork, leaves grants unchanged, makes no external calls, and requires no write grant.
+
 ### `validate_action` (read-only dry run)
 
 Checks an action against the Blood agent policy and runs `plan.apply` on a draft copy without persisting.
@@ -212,4 +238,4 @@ Run the MCP test suite with:
 bun test tests/mcp.test.mjs tests/mcp-layout.test.mjs
 ```
 
-Tests verify bridge contract behavior against real SQLite stores and, when `target/plumb.wasm` exports `agent`, full end-to-end stdio JSON-RPC workflows (handshake, discovery, project inspection, marks filtering, estimate reading, CSV export, tile layout, dry-run validation, write apply, idempotent retry, fingerprint conflict, stale revision, read-only denial, revocation, cross-project isolation, and operator-only rejections).
+Tests verify bridge contract behavior against real SQLite stores and, when `target/plumb.wasm` exports `agent`, full end-to-end stdio JSON-RPC workflows (handshake, discovery, project inspection, marks filtering, estimate reading, CSV export, tile layout, multi-sheet `preview_takeoff` dry runs with unchanged revisions and grant isolation, dry-run validation, write apply, idempotent retry, fingerprint conflict, stale revision, read-only denial, revocation, cross-project isolation, and operator-only rejections).

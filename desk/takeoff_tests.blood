@@ -1,0 +1,498 @@
+namespace desk
+
+priv fn tk_reject(p: plan.Project, bid: u64, raw: str) -> str {
+    let before = std.json.encode(p)
+    let r = full_takeoff(p, bid, raw)
+    assert !r.error.is_empty()
+    assert r.summary.is_empty()
+    assert std.json.encode(r.project) == before
+    r.error
+}
+
+priv fn tk_sheet1(items: str) -> str {
+    "{\"sheets\":[{\"sheet\":1,\"items\":[${items}]}]}"
+}
+
+priv fn tk_count_item(condition: str, points: str) -> str {
+    "{\"kind\":\"count\",\"condition\":\"${condition}\",\"points\":[${points}]}"
+}
+
+priv fn tk_count_batch(n: u64) -> str {
+    let out = "{\"sheets\":[{\"sheet\":1,\"items\":["
+    let i: u64 = 0
+    while i < n {
+        if i > 0 { out.push(",") }
+        out.push("{\"kind\":\"count\",\"condition\":\"Interior doors\",\"points\":[")
+        let chunk = if n - i > 128 { 128 } else { n - i }
+        let j: u64 = 0
+        while j < chunk {
+            if j > 0 { out.push(",") }
+            let idx = i + j
+            let x = (idx % 50) * 10 + 5
+            let y = (idx / 50) * 10 + 5
+            out.push("{\"x\":${x},\"y\":${y}}")
+            j += 1
+        }
+        out.push("]}")
+        i += chunk
+    }
+    out.push("]}]}")
+    out
+}
+
+priv fn tk_line_batch(n: u64) -> str {
+    let out = "{\"sheets\":[{\"sheet\":1,\"items\":[{\"kind\":\"line\",\"condition\":\"Fence\",\"points\":["
+    let i: u64 = 0
+    while i < n {
+        if i > 0 { out.push(",") }
+        let x = i * 2
+        let y: u64 = if i % 2 == 0 { 10 } else { 20 }
+        out.push("{\"x\":${x},\"y\":${y}}")
+        i += 1
+    }
+    out.push("]}]}]}")
+    out
+}
+
+priv fn tk_many_lines(count: u64, points: u64) -> str {
+    let out = "{\"sheets\":[{\"sheet\":1,\"items\":["
+    let item: u64 = 0
+    while item < count {
+        if item > 0 { out.push(",") }
+        let y = (item % 200) * 2 + 2
+        out.push("{\"kind\":\"line\",\"condition\":\"Fence ${item}\",\"points\":[")
+        let j: u64 = 0
+        while j < points {
+            if j > 0 { out.push(",") }
+            let x = j * 5
+            let yy = if j % 2 == 0 { y } else { y + 1 }
+            out.push("{\"x\":${x},\"y\":${yy}}")
+            j += 1
+        }
+        out.push("]}")
+        item += 1
+    }
+    out.push("]}]}")
+    out
+}
+
+test "full takeoff validates mixed sheets, holes, counts, new conditions and summary" {
+    let p = plan.sample()
+    let original = std.json.encode(p)
+    let before_total = plan.report(p, 0, 0, "").total
+    let json = r#"{"sheets":[
+      {"sheet":1,"items":[
+        {"kind":"area","condition":"white oak","points":[{"x":10,"y":10},{"x":60,"y":10},{"x":60,"y":60},{"x":10,"y":60}],"holes":[[{"x":20,"y":20},{"x":40,"y":20},{"x":40,"y":40},{"x":20,"y":40}]],"area":"North"},
+        {"kind":"line","condition":"base cabinets","points":[{"x":0,"y":0},{"x":100,"y":0},{"x":100,"y":50}],"area":"North"},
+        {"kind":"count","condition":"Interior doors","points":[{"x":100,"y":100},{"x":200,"y":100},{"x":300,"y":100}],"area":"North"}
+      ],"issues":["Verify drain","Check slope"]},
+      {"sheet":2,"items":[
+        {"kind":"area","condition":"Paving","points":[{"x":10,"y":10},{"x":110,"y":10},{"x":110,"y":110},{"x":10,"y":110}],"area":"Site / Patio"}
+      ],"issues":["Confirm paving thickness"]}
+    ]}"#
+    let r = full_takeoff(p, 0, json)
+    assert r.error.is_empty()
+    assert std.json.encode(p) == original
+    assert plan.validate(r.project) == ""
+    assert r.project.marks.len() == p.marks.len() + 6
+    assert r.project.conditions.len() == p.conditions.len() + 1
+    let base = p.marks.len()
+    assert r.project.marks[base].kind == "area"
+    assert r.project.marks[base].condition == 4
+    assert r.project.marks[base].holes.len() == 1
+    assert r.project.marks[base].area == "North"
+    assert r.project.marks[base + 1].kind == "line"
+    assert r.project.marks[base + 1].condition == 7
+    assert r.project.marks[base + 1].area == "North"
+    assert r.project.marks[base + 2].kind == "count"
+    assert r.project.marks[base + 2].points.len() == 1
+    assert r.project.marks[base + 2].area == "North"
+    assert r.project.marks[base + 4].condition == 8
+    assert r.project.marks[base + 5].sheet == 2
+    let cond = r.project.conditions[p.conditions.len()]
+    assert cond.name == "Paving"
+    assert cond.kind == "area"
+    assert cond.material == 0 && cond.labor == 0 && cond.sub == 0
+    assert cond.color.starts_with("#") && cond.color.len() == 7
+    assert r.summary.contains("6 marks across 2 sheets")
+    assert r.summary.contains("4 items")
+    assert r.summary.contains("1 new condition")
+    assert r.summary.contains("3 issues")
+    assert r.summary.contains("White oak (area): 21 ft²")
+    assert r.summary.contains("Base cabinets (line): 15 ft")
+    assert r.summary.contains("Interior doors (count): 3 ea")
+    assert r.summary.contains("Paving (area): 100 ft²")
+    assert r.summary.contains("Verify drain")
+    assert r.summary.contains("Check slope")
+    assert r.summary.contains("Confirm paving thickness")
+    assert r.summary.contains("Missing rates (unpriced conditions): Paving")
+    let after_total = plan.report(r.project, 0, 0, "").total
+    assert after_total > before_total
+    assert r.summary.contains("Price before: ${plan.money(before_total)}")
+    assert r.summary.ends_with("Price after: ${plan.money(after_total)}")
+    let lines = r.summary.split("\n")
+    assert lines[lines.len() - 2] == "Price before: ${plan.money(before_total)}"
+    assert lines[lines.len() - 1] == "Price after: ${plan.money(after_total)}"
+}
+
+test "new conditions get deterministic varied colors and zero rates" {
+    let p = plan.sample()
+    let json = r#"{"sheets":[{"sheet":1,"items":[
+      {"kind":"area","condition":"Paving","points":[{"x":700,"y":10},{"x":760,"y":10},{"x":760,"y":60},{"x":700,"y":60}]},
+      {"kind":"line","condition":"Fence","points":[{"x":700,"y":100},{"x":760,"y":100}]},
+      {"kind":"count","condition":"Bollards","points":[{"x":700,"y":200}]}
+    ]}]}"#
+    let r1 = full_takeoff(p, 0, json)
+    assert r1.error.is_empty()
+    let r2 = full_takeoff(p, 0, json)
+    assert r2.error.is_empty()
+    assert std.json.encode(r1.project) == std.json.encode(r2.project)
+    assert r1.project.conditions.len() == p.conditions.len() + 3
+    let a = r1.project.conditions[p.conditions.len()]
+    let b = r1.project.conditions[p.conditions.len() + 1]
+    let c = r1.project.conditions[p.conditions.len() + 2]
+    assert a.name == "Paving" && a.kind == "area"
+    assert b.name == "Fence" && b.kind == "line"
+    assert c.name == "Bollards" && c.kind == "count"
+    assert a.color != b.color && b.color != c.color && a.color != c.color
+    assert a.material == 0 && a.labor == 0 && a.sub == 0
+    assert b.material == 0 && b.labor == 0 && b.sub == 0
+    assert c.material == 0 && c.labor == 0 && c.sub == 0
+    assert r1.summary.contains("3 new conditions")
+    assert r1.summary.contains("Paving")
+    assert r1.summary.contains("Fence")
+    assert r1.summary.contains("Bollards")
+    assert r1.summary.contains("Missing rates (unpriced conditions)")
+}
+
+test "strict batch schema rejects malformed unknown wrong-type and duplicate fields" {
+    let p = plan.sample()
+    let valid = r#"{"sheets":[{"sheet":1,"items":[{"kind":"count","condition":"Interior doors","points":[{"x":50,"y":50}]}]}]}"#
+    let cases: Vec<str> = [
+        "",
+        "not json",
+        "{}",
+        "[]",
+        r#"{"sheets":[]}"#,
+        r#"{"sheets":[{"sheet":1,"items":[{"kind":"count","condition":"Interior doors","points":[{"x":50,"y":50}]}]}],"price":1}"#,
+        r#"{"sheets":[{"sheet":1,"items":[{"kind":"count","condition":"Interior doors","points":[{"x":50,"y":50}]}],"label":"x"}]}"#,
+        r#"{"sheets":[{"sheet":1,"items":[{"kind":"count","condition":"Interior doors","points":[{"x":50,"y":50}],"rate":1}]}]}"#,
+        r#"{"sheets":[{"sheet":1,"items":[{"kind":"count","condition":"Interior doors","points":[{"x":50,"y":50}],"id":1}]}]}"#,
+        r#"{"sheets":[{"sheet":1,"items":[{"kind":"count","condition":"Interior doors","points":[{"x":50,"y":50}],"edit":true}]}]}"#,
+        r#"{"sheets":[{"sheet":1,"items":[{"kind":"count","condition":"Interior doors","points":[{"x":50,"y":50,"z":0}]}]}]}"#,
+        r#"{"sheets":[{"sheet":1,"items":[{"kind":"count","condition":"Interior doors","points":[{"x":50,"y":50,"x":50}]}]}]}"#,
+        r#"{"sheets":[{"sheet":1,"items":[{"kind":"count","condition":"Interior doors","points":[{"x":true,"y":50}]}]}]}"#,
+        r#"{"sheets":[{"sheet":1,"items":[{"kind":"count","condition":"Interior doors","points":[50,50]}]}]}"#,
+        r#"{"sheets":[{"sheet":1,"items":[{"kind":"count","condition":"Interior doors","points":[{"x":50}]}]}]}"#,
+        r#"{"sheets":[{"sheet":1,"items":[{"kind":"count","condition":"Interior doors"}]}]}"#,
+        r#"{"sheets":[{"sheet":1,"items":[{"kind":"count","points":[{"x":50,"y":50}]}]}]}"#,
+        r#"{"sheets":[{"sheet":1,"items":[{"condition":"Interior doors","points":[{"x":50,"y":50}]}]}]}"#,
+        r#"{"sheets":[{"sheet":1,"items":[{"kind":"count","condition":8,"points":[{"x":50,"y":50}]}]}]}"#,
+        r#"{"sheets":[{"sheet":"1","items":[{"kind":"count","condition":"Interior doors","points":[{"x":50,"y":50}]}]}]}"#,
+        r#"{"sheets":[{"sheet":1.5,"items":[{"kind":"count","condition":"Interior doors","points":[{"x":50,"y":50}]}]}]}"#,
+        r#"{"sheets":[{"sheet":1,"items":"x"}]}"#,
+        r#"{"sheets":[{"sheet":1,"items":[{"kind":"count","condition":"Interior doors","points":[{"x":50,"y":50}],"area":1}]}]}"#,
+        r#"{"sheets":[{"sheet":1,"items":[{"kind":"count","condition":"Interior doors","points":[{"x":50,"y":50}],"area":null}]}]}"#,
+        r#"{"sheets":[{"sheet":1,"items":[{"kind":"count","condition":"Interior doors","points":[{"x":50,"y":50}],"holes":"x"}]}]}"#,
+        r#"{"sheets":[{"sheet":1,"items":[{"kind":"count","condition":"Interior doors","points":[{"x":50,"y":50}],"holes":[[{"x":1,"y":1}]]}]}]}"#,
+        r#"{"sheets":[{"sheet":1,"items":[{"kind":"count","condition":"Interior doors","points":[{"x":50,"y":50}]}],"issues":"x"}]}"#,
+        r#"{"sheets":[{"sheet":1,"items":[{"kind":"count","condition":"Interior doors","points":[{"x":50,"y":50}]}],"issues":[1]}]}"#,
+        r#"{"sheets":[{"sheet":1,"items":[{"kind":"count","condition":"Interior doors","points":[{"x":50,"y":50}]}],"issues":[{"text":"x"}]}]}"#,
+        r#"{"sheets":[{"sheet":1,"items":[{"kind":"count","condition":"Interior doors","points":[{"x":50,"y":50}]}],"issues":null}]}"#,
+        r#"{"sheets":[{"sheet":1,"items":[{"kind":"count","condition":"Interior doors","points":[{"x":50,"y":50}]}]}],"sheets":[]}"#,
+    ]
+    let i: u64 = 0
+    while i < cases.len() {
+        let error = tk_reject(p, 0, cases[i])
+        assert !error.is_empty()
+        i += 1
+    }
+    assert i == cases.len()
+    let ok = full_takeoff(p, 0, valid)
+    assert ok.error.is_empty()
+}
+
+test "scope sheet condition and bid guards reject atomically" {
+    let p = plan.sample()
+    let valid = tk_sheet1(r#"{"kind":"count","condition":"Interior doors","points":[{"x":50,"y":50}]}"#)
+    let locked = plan.sample()
+    locked.locked = true
+    assert tk_reject(locked, 0, valid).contains("locked")
+    let accepted = plan.sample()
+    let aid = accepted.next
+    accepted.bids.push(plan.Bid { id: aid, name: "Alt", kind: "alternate", accepted: true })
+    accepted.next += 1
+    assert plan.validate(accepted) == ""
+    assert tk_reject(accepted, 0, valid).contains("accepted bid")
+    assert tk_reject(p, 77, valid).contains("Bid option")
+    assert tk_reject(p, 999999999, valid).contains("Bid option")
+    let unverified = plan.sample()
+    unverified.sheets[0].verified = false
+    assert tk_reject(unverified, 0, valid).contains("verified")
+    let bad_sheet = "{\"sheets\":[{\"sheet\":999,\"items\":[{\"kind\":\"count\",\"condition\":\"Interior doors\",\"points\":[{\"x\":50,\"y\":50}]}]}]}"
+    assert tk_reject(p, 0, bad_sheet).contains("not found")
+    let dup_sheet = "{\"sheets\":[{\"sheet\":1,\"items\":[{\"kind\":\"count\",\"condition\":\"Interior doors\",\"points\":[{\"x\":50,\"y\":50}]}]},{\"sheet\":1,\"items\":[{\"kind\":\"count\",\"condition\":\"Interior doors\",\"points\":[{\"x\":60,\"y\":50}]}]}]}"
+    assert tk_reject(p, 0, dup_sheet).contains("more than once")
+    let thirteen = "{\"sheets\":["
+    for i in 0..13 {
+        if i > 0 { thirteen.push(",") }
+        thirteen.push("{\"sheet\":1,\"items\":[]}")
+    }
+    thirteen.push("]}")
+    assert tk_reject(p, 0, thirteen).contains("1 to 12")
+    let hidden = plan.sample()
+    hidden.conditions[4].hidden = true
+    assert tk_reject(hidden, 0, valid).contains("hidden")
+    let frozen = plan.sample()
+    frozen.conditions[4].locked = true
+    assert tk_reject(frozen, 0, valid).contains("locked")
+    let mismatch = tk_sheet1(r#"{"kind":"line","condition":"White oak","points":[{"x":10,"y":10},{"x":20,"y":10}]}"#)
+    assert tk_reject(p, 0, mismatch).contains("not a line")
+    let duplicate_names = plan.sample()
+    duplicate_names.conditions.push(plan.Condition { id: duplicate_names.next, name: "white oak", kind: "area", color: "#123456" })
+    duplicate_names.next += 1
+    assert plan.validate(duplicate_names) == ""
+    let ambiguous = tk_sheet1(r#"{"kind":"area","condition":"White Oak","points":[{"x":10,"y":10},{"x":20,"y":10},{"x":20,"y":20}]}"#)
+    assert tk_reject(duplicate_names, 0, ambiguous).contains("ambiguous")
+    let blank_condition = tk_sheet1(r#"{"kind":"count","condition":"   ","points":[{"x":50,"y":50}]}"#)
+    assert tk_reject(p, 0, blank_condition).contains("required")
+    let newline_condition = tk_sheet1(r#"{"kind":"count","condition":"Door\nX","points":[{"x":50,"y":50}]}"#)
+    assert tk_reject(p, 0, newline_condition).contains("control")
+}
+
+test "geometry bounds vertices holes limits and notes caps reject atomically" {
+    let p = plan.sample()
+    assert tk_reject(p, 0, tk_sheet1(r#"{"kind":"count","condition":"Interior doors","points":[]}"#)).contains("count")
+    assert tk_reject(p, 0, tk_sheet1(r#"{"kind":"count","condition":"Interior doors","points":[{"x":-0.1,"y":50}]}"#)).contains("bounds")
+    assert tk_reject(p, 0, tk_sheet1(r#"{"kind":"count","condition":"Interior doors","points":[{"x":1200.1,"y":50}]}"#)).contains("bounds")
+    assert tk_reject(p, 0, tk_sheet1(r#"{"kind":"line","condition":"Base cabinets","points":[{"x":0,"y":0}]}"#)).contains("line needs 2")
+    assert tk_reject(p, 0, tk_sheet1(r#"{"kind":"line","condition":"Base cabinets","points":[{"x":0,"y":0},{"x":0,"y":0}]}"#)).contains("distinct")
+    assert tk_reject(p, 0, tk_sheet1(r#"{"kind":"area","condition":"White oak","points":[{"x":10,"y":10},{"x":20,"y":10}]}"#)).contains("area needs 3")
+    assert tk_reject(p, 0, tk_sheet1(r#"{"kind":"area","condition":"White oak","points":[{"x":10,"y":10},{"x":60,"y":60},{"x":60,"y":10},{"x":10,"y":60}]}"#)).contains("crossing")
+    assert tk_reject(p, 0, tk_sheet1(r#"{"kind":"area","condition":"White oak","points":[{"x":10,"y":10},{"x":60,"y":10},{"x":60,"y":60},{"x":10,"y":60}],"holes":[[{"x":10,"y":10},{"x":30,"y":10},{"x":30,"y":30}]]}"#)).contains("hole")
+    assert tk_reject(p, 0, tk_sheet1(r#"{"kind":"area","condition":"White oak","points":[{"x":10,"y":10},{"x":160,"y":10},{"x":160,"y":160},{"x":10,"y":160}],"holes":[[{"x":20,"y":20},{"x":60,"y":20},{"x":60,"y":60}],[{"x":40,"y":40},{"x":80,"y":40},{"x":80,"y":80}]]}"#)).contains("hole")
+    assert tk_reject(p, 0, tk_line_batch(129)).contains("128")
+    let area_129 = "{\"sheets\":[{\"sheet\":1,\"items\":[{\"kind\":\"area\",\"condition\":\"White oak\",\"points\":["
+    for i in 0..129 {
+        if i > 0 { area_129.push(",") }
+        let x: u64 = if i % 2 == 0 { 10 } else { 100 }
+        let y = i * 5
+        area_129.push("{\"x\":${x},\"y\":${y}}")
+    }
+    area_129.push("]}]}]}")
+    assert tk_reject(p, 0, area_129).contains("128")
+    assert tk_reject(p, 0, tk_count_batch(501)).contains("500")
+    let ok500 = full_takeoff(p, 0, tk_count_batch(500))
+    assert ok500.error.is_empty()
+    assert ok500.project.marks.len() == p.marks.len() + 500
+    let heavy = tk_many_lines(160, 128)
+    assert tk_reject(p, 0, heavy).contains("vertices")
+    assert tk_reject(p, 0, "{\"sheets\":[{\"sheet\":1,\"items\":[]}]}").contains("issue")
+    assert tk_reject(p, 0, "{\"sheets\":[{\"sheet\":1,\"items\":[],\"issues\":[]}]}").contains("issue")
+    assert tk_reject(p, 0, "{\"sheets\":[{\"sheet\":1,\"items\":[],\"issues\":[\"  \"]}]}").contains("non-empty")
+    let long_issue = ""
+    for i in 0..401 { long_issue.push("x") }
+    let long_json = "{\"sheets\":[{\"sheet\":1,\"items\":[],\"issues\":[\"${long_issue}\"]}]}"
+    assert tk_reject(p, 0, long_json).contains("400")
+    assert tk_reject(p, 0, r#"{"sheets":[{"sheet":1,"items":[],"issues":["line\nbreak"]}]}"#).contains("plain")
+    let many_issues = "{\"sheets\":[{\"sheet\":1,\"items\":[],\"issues\":["
+    for i in 0..21 {
+        if i > 0 { many_issues.push(",") }
+        many_issues.push("\"note ${i}\"")
+    }
+    many_issues.push("]}]}")
+    assert tk_reject(p, 0, many_issues).contains("too many issues")
+}
+
+test "empty sheets with explicit issues return unchanged project and clear summary" {
+    let p = plan.sample()
+    let original = std.json.encode(p)
+    let before = plan.report(p, 0, 0, "").total
+    let json = r#"{"sheets":[{"sheet":1,"items":[],"issues":["Verify drain"]},{"sheet":2,"items":[],"issues":["Missing dimensions"]}]}"#
+    let r = full_takeoff(p, 0, json)
+    assert r.error.is_empty()
+    assert r.summary.contains("0 marks across 2 sheets")
+    assert r.summary.contains("0 items")
+    assert r.summary.contains("2 issues")
+    assert r.summary.contains("No marks added")
+    assert r.summary.contains("Verify drain")
+    assert r.summary.contains("Missing dimensions")
+    assert r.summary.contains("Sheet 1")
+    assert r.summary.contains("Sheet 2")
+    assert r.summary.contains("Price before: ${plan.money(before)}")
+    assert r.summary.ends_with("Price after: ${plan.money(before)}")
+    assert std.json.encode(r.project) == original
+    let mixed = r#"{"sheets":[{"sheet":1,"items":[],"issues":["Check scale"]},{"sheet":2,"items":[{"kind":"count","condition":"Interior doors","points":[{"x":50,"y":50}]}]}]}"#
+    let m = full_takeoff(p, 0, mixed)
+    assert m.error.is_empty()
+    assert m.project.marks.len() == p.marks.len() + 1
+    assert m.summary.contains("1 mark across 2 sheets")
+    assert m.summary.contains("Check scale")
+    assert m.summary.contains("Sheet 1")
+}
+
+test "duplicates reject reversed lines cyclic polygons and new same condition" {
+    let p = plan.sample()
+    let existing_count = tk_sheet1(r#"{"kind":"count","condition":"Interior doors","points":[{"x":416,"y":257}]}"#)
+    assert tk_reject(p, 0, existing_count).contains("duplicates")
+    let existing_area = tk_sheet1(r#"{"kind":"area","condition":"Porcelain tile","points":[{"x":270,"y":306},{"x":416,"y":306},{"x":416,"y":190},{"x":270,"y":190}]}"#)
+    assert tk_reject(p, 0, existing_area).contains("duplicates")
+    let existing_area2 = tk_sheet1(r#"{"kind":"area","condition":"Porcelain tile","points":[{"x":416,"y":190},{"x":416,"y":306},{"x":270,"y":306},{"x":270,"y":190}]}"#)
+    assert tk_reject(p, 0, existing_area2).contains("duplicates")
+    let existing_line = tk_sheet1(r#"{"kind":"line","condition":"Base cabinets","points":[{"x":296,"y":306},{"x":296,"y":216},{"x":384,"y":216}]}"#)
+    assert tk_reject(p, 0, existing_line).contains("duplicates")
+    let seq_lines = r#"{"kind":"line","condition":"Fence","points":[{"x":700,"y":100},{"x":760,"y":100}]},{"kind":"line","condition":"Fence","points":[{"x":760,"y":100},{"x":700,"y":100}]}"#
+    assert tk_reject(p, 0, tk_sheet1(seq_lines)).contains("duplicates")
+    let seq_areas = r#"{"kind":"area","condition":"Paving","points":[{"x":700,"y":10},{"x":760,"y":10},{"x":760,"y":60},{"x":700,"y":60}]},{"kind":"area","condition":"Paving","points":[{"x":760,"y":60},{"x":700,"y":60},{"x":700,"y":10},{"x":760,"y":10}]}"#
+    assert tk_reject(p, 0, tk_sheet1(seq_areas)).contains("duplicates")
+    let dup_points = r#"{"kind":"count","condition":"Interior doors","points":[{"x":700,"y":200},{"x":700,"y":200}]}"#
+    assert tk_reject(p, 0, tk_sheet1(dup_points)).contains("duplicates")
+    let allowed = tk_sheet1(r#"{"kind":"line","condition":"Fence","points":[{"x":296,"y":306},{"x":296,"y":216},{"x":384,"y":216}]}"#)
+    let r = full_takeoff(p, 0, allowed)
+    assert r.error.is_empty()
+}
+
+test "bid option scope applies marks and prices within selected bid" {
+    let p = plan.sample()
+    let bid_id = p.next
+    p.bids.push(plan.Bid { id: bid_id, name: "Alternate opening", kind: "alternate" })
+    p.next += 1
+    assert plan.validate(p) == ""
+    let base_before = plan.report(p, 0, 0, "").total
+    let option_before = plan.report(p, 0, bid_id, "").total
+    let json = tk_sheet1(r#"{"kind":"count","condition":"Interior doors","points":[{"x":416,"y":257}]}"#)
+    let r = full_takeoff(p, bid_id, json)
+    assert r.error.is_empty()
+    let last = r.project.marks[r.project.marks.len() - 1]
+    assert last.bid == bid_id
+    assert last.sheet == 1
+    let option_after = plan.report(r.project, 0, bid_id, "").total
+    assert option_after > option_before
+    assert plan.report(r.project, 0, 0, "").total == base_before
+    assert r.summary.contains("bid option ${bid_id} \"Alternate opening\"")
+    assert r.summary.contains("Price before: ${plan.money(option_before)}")
+    assert r.summary.ends_with("Price after: ${plan.money(option_after)}")
+    assert !r.summary.contains(plan.money(base_before))
+}
+
+test "review rebuilds only selected marks without untrusted metadata" {
+    let p = plan.sample()
+    let original = std.json.encode(p)
+    let json = r#"{"sheets":[
+      {"sheet":1,"items":[
+        {"kind":"area","condition":"White oak","points":[{"x":10,"y":10},{"x":60,"y":10},{"x":60,"y":60},{"x":10,"y":60}],"holes":[[{"x":20,"y":20},{"x":40,"y":20},{"x":40,"y":40},{"x":20,"y":40}]],"area":"North"},
+        {"kind":"count","condition":"Interior doors","points":[{"x":100,"y":100},{"x":200,"y":100}]}
+      ]},
+      {"sheet":2,"items":[
+        {"kind":"area","condition":"Paving","points":[{"x":10,"y":10},{"x":110,"y":10},{"x":110,"y":110},{"x":10,"y":110}],"area":"Site / Patio"}
+      ]}
+    ]}"#
+    let full = full_takeoff(p, 0, json)
+    assert full.error.is_empty()
+    let added = p.marks.len()
+    let paving_mark = full.project.marks[added + 3].clone()
+    assert paving_mark.sheet == 2
+    // Tamper with the draft and selected mark metadata.
+    let draft = full.project.clone()
+    draft.conditions[0].name = "Tampered"
+    draft.conditions[0].material = 999999
+    let added_cond_idx = p.conditions.len()
+    let full_paving_color = full.project.conditions[added_cond_idx].color.clone()
+    draft.conditions[added_cond_idx].material = 888888
+    draft.conditions[added_cond_idx].labor = 777777
+    draft.conditions[added_cond_idx].sub = 666666
+    draft.conditions[added_cond_idx].color = "#000000"
+    draft.conditions[added_cond_idx].hidden = true
+    draft.conditions[added_cond_idx].locked = true
+    draft.marks[added].id = 777
+    draft.marks[added].text = "PRIVATE_NOTE"
+    draft.marks[added].repeat = 9
+    draft.marks[added].deduct = true
+    draft.marks[added].parent = 99
+    draft.marks[added].bid = 555
+    draft.marks[added].target = 77
+    draft.marks[added].source = 88
+    draft.marks[added + 3].id = 888
+    draft.marks[added + 3].text = "UNTRUSTED"
+    draft.marks[added + 3].repeat = 5
+    draft.marks[added + 3].deduct = true
+    draft.marks[added + 3].bid = 444
+    draft.marks[added + 3].area = "North"
+    let selected: Vec<plan.Mark> = [draft.marks[added].clone(), draft.marks[added + 3].clone()]
+    let r = review_takeoff(p, 0, draft, selected)
+    assert r.error.is_empty()
+    assert std.json.encode(p) == original
+    assert r.project.marks.len() == p.marks.len() + 2
+    assert r.project.conditions.len() == p.conditions.len() + 1
+    let a = r.project.marks[added]
+    let b = r.project.marks[added + 1]
+    assert a.id != 777
+    assert a.condition == 4
+    assert a.sheet == 1
+    assert a.kind == "area"
+    assert a.holes.len() == 1
+    assert a.area == "North"
+    assert a.text.is_empty()
+    assert a.repeat == 1
+    assert !a.deduct
+    assert a.parent == 0 && a.bid == 0 && a.target == 0 && a.source == 0
+    assert b.id != 888
+    assert b.sheet == 2
+    assert b.kind == "area"
+    assert b.area == "North"
+    assert b.text.is_empty()
+    assert b.repeat == 1
+    assert !b.deduct
+    assert b.parent == 0 && b.bid == 0 && b.target == 0 && b.source == 0
+    let paved = r.project.conditions[p.conditions.len()]
+    assert paved.name == "Paving"
+    assert paved.material == 0 && paved.labor == 0 && paved.sub == 0
+    assert !paved.hidden && !paved.locked
+    assert paved.color == full_paving_color
+    assert r.summary.contains("2 marks across 2 sheets")
+    assert r.summary.contains("1 new condition")
+    assert r.summary.contains("Missing rates (unpriced conditions)")
+    assert r.summary.ends_with("Price after: ${plan.money(plan.report(r.project, 0, 0, "").total)}")
+    assert !r.summary.contains("UNTRUSTED")
+    assert !r.summary.contains("PRIVATE_NOTE")
+    let empty: Vec<plan.Mark> = []
+    let none = review_takeoff(p, 0, full.project, empty)
+    assert none.error.is_empty()
+    assert none.summary.contains("0 marks across 0 sheets")
+    assert none.summary.contains("No marks added")
+    assert std.json.encode(none.project) == original
+    let locked = plan.sample()
+    locked.locked = true
+    let locked_review = review_takeoff(locked, 0, full.project, selected)
+    assert locked_review.error.contains("locked")
+    assert std.json.encode(locked_review.project) == std.json.encode(locked)
+    let dup_list: Vec<plan.Mark> = [draft.marks[added].clone(), draft.marks[added].clone()]
+    let dup_review = review_takeoff(p, 0, draft, dup_list)
+    assert dup_review.error.contains("duplicates")
+}
+
+test "review rejects missing names mismatches and bad counts" {
+    let p = plan.sample()
+    let draft = plan.sample()
+    let missing = plan.Mark { id: 999, sheet: 1, condition: 999, kind: "count", points: [plan.Point { x: 50.0, y: 50.0 }] }
+    let missing_list: Vec<plan.Mark> = [missing]
+    let r = review_takeoff(p, 0, draft, missing_list)
+    assert r.error.contains("not found")
+    let added_id = draft.next
+    draft.conditions.push(plan.Condition { id: added_id, name: "White oak", kind: "line", color: "#123456" })
+    draft.next += 1
+    let mismatch = plan.Mark { id: 999, sheet: 1, condition: added_id, kind: "line", points: [plan.Point { x: 700.0, y: 700.0 }, plan.Point { x: 760.0, y: 700.0 }] }
+    let mismatch_list: Vec<plan.Mark> = [mismatch]
+    let m = review_takeoff(p, 0, draft, mismatch_list)
+    assert m.error.contains("not a line")
+    let bad_count = plan.Mark { id: 999, sheet: 1, condition: 8, kind: "count", points: [plan.Point { x: 700.0, y: 700.0 }, plan.Point { x: 760.0, y: 700.0 }] }
+    let bad_count_list: Vec<plan.Mark> = [bad_count]
+    let bc = review_takeoff(p, 0, plan.sample(), bad_count_list)
+    assert bc.error.contains("exactly 1 point")
+    let unverified = plan.sample()
+    unverified.sheets[0].verified = false
+    let good = plan.Mark { id: 999, sheet: 1, condition: 8, kind: "count", points: [plan.Point { x: 700.0, y: 700.0 }] }
+    let good_list: Vec<plan.Mark> = [good]
+    let uv = review_takeoff(unverified, 0, plan.sample(), good_list)
+    assert uv.error.contains("verified")
+}

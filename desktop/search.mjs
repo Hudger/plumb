@@ -510,14 +510,30 @@ async function baseRaster(store, id, sheet, limit) {
   return canvas;
 }
 
-export async function drawingImage(store, id, sheet, signal) {
+export async function drawingImage(store, id, sheet, signal, readLines) {
   let canvas = await baseRaster(store, id, sheet, 1536);
   for (;;) {
     signal.throwIfAborted();
     const bytes = await canvas.encode("png");
     signal.throwIfAborted();
     // Leave room for base64 and text on the local subscription protocol.
-    if (bytes.length <= 600 * 1024) return `data:image/png;base64,${bytes.toString("base64")}`;
+    if (bytes.length <= 600 * 1024) {
+      if (readLines) {
+        const {width, height} = canvas;
+        const {data} = canvas.getContext("2d").getImageData(0, 0, width, height);
+        const rows = [];
+        for (let y = 0; y < height; y++) {
+          const row = Buffer.alloc(width);
+          for (let x = 0; x < width; x++) {
+            const i = (y * width + x) * 4;
+            row[x] = data[i] + 2 * data[i+1] + data[i+2] < 4 * 165 ? 35 : 46;
+          }
+          rows.push(row.toString('ascii'));
+        }
+        readLines(rows);
+      }
+      return `data:image/png;base64,${bytes.toString("base64")}`;
+    }
     if (Math.max(canvas.width, canvas.height) < 640) throw Error("This drawing is too dense. Use a smaller source sheet.");
     const next = createCanvas(Math.max(1, Math.floor(canvas.width * .75)), Math.max(1, Math.floor(canvas.height * .75)));
     next.getContext("2d").drawImage(canvas, 0, 0, next.width, next.height);

@@ -18,6 +18,8 @@ function recent(history,question,context){
   if(bytes>24000)throw Error('Select less context for this question.')
   for(let i=history.length-2;i>=0&&messages.length<11;i-=2){
     const user=history[i],assistant=history[i+1]
+    // A full takeoff ends the prior context. Its local summary includes pricing.
+    if(assistant.receipt?.mode==='survey')break
     bytes+=byteCount(user.text)+byteCount(assistant.text)
     if(bytes>24000)break
     messages.unshift({role:'user',text:user.text},{role:'assistant',text:assistant.text})
@@ -108,6 +110,24 @@ function createAssistant({userData,safeStorage,openExternal,confirm,store,run,co
       if(thread&&thread.messages.length>=200)throw Error('Start a new conversation to continue.')
       const record=store.read(projectId)
       if(record.rev!==params.rev)throw Error('Reload the latest project before asking.')
+      if (params.full === true) {
+        if (!params.includeContext || !params.propose || !params.vision) throw Error('Choose full takeoff and allow drawing review for this request.')
+        if (adapter && profile.protocol !== 'codex') throw Error('Full takeoff requires a direct vision endpoint or a vision-capable subscription model.')
+        recent([],params.question,'')
+        const {survey}=await import('./survey.mjs')
+        guard()
+        const result=await survey({store,run,record,params,profile,confirm,signal,guard,progress:params.progress || (()=>{}),
+          request: input=>profile.protocol==='codex'
+            ?codex.send({...input,model:profile.model,signal,...(profile.model==='gpt-6-luna'?{effort:'max'}:{})})
+            :ask({...input,profile,signal})})
+        guard()
+        if (!result) return
+        if (store.read(projectId).rev!==record.rev) throw Error('The project changed. Request a new takeoff.')
+        const receipt={mode:'survey',historyCount:0,rev:record.rev,sheet:0,model:shortModel(profile.model),pages:result.pages,calls:result.calls}
+        const updated=data.append({projectId,threadId:threadId||'',profileId,user:params.question.trim(),assistant:result.summary,receipt})
+        if (result.project.marks.length===record.project.marks.length) return {thread:updated}
+        return {thread:updated,project:result.project,summary:result.summary,surveyPages:result.pages,surveyNotes:result.notes}
+      }
       let context='',image
       const vision=params.vision===true
       if(vision && (!params.propose || !params.includeContext))throw Error('Enable takeoff drafting and sharing before attaching a drawing.')

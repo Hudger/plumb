@@ -1,0 +1,712 @@
+namespace desk
+
+// Full-sheet batch takeoff validation and native review rebuild. New marks
+// and conditions are applied through plan.apply on a draft; any error returns
+// the original saved project unchanged with an empty summary.
+
+priv const TK_MAX_SHEETS: u64 = 12
+priv const TK_MAX_MARKS: u64 = 500
+priv const TK_MAX_VERTICES: u64 = 20000
+priv const TK_MAX_POINTS: u64 = 128
+priv const TK_MAX_HOLES: u64 = 32
+priv const TK_MAX_SHEET_ISSUES: u64 = 20
+priv const TK_MAX_TOTAL_ISSUES: u64 = 60
+priv const TK_MAX_ISSUE_LEN: u64 = 400
+priv const TK_MAX_CONDITION_LEN: u64 = 512
+priv const TK_EPS: f64 = 0.000000001
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct TkWireBatch {
+    sheets: Vec<TkWireSheet>,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct TkWireSheet {
+    sheet: u64,
+    items: Vec<TkWireItem>,
+    issues: Vec<str> = [],
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct TkWireItem {
+    kind: str,
+    condition: str,
+    points: Vec<TkWirePoint>,
+    area: str = "",
+    holes: Vec<Vec<TkWirePoint>> = [],
+}
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+priv struct TkWirePoint {
+    x: f64,
+    y: f64,
+}
+
+priv struct TkItem {
+    kind: str = "",
+    condition: str = "",
+    points: Vec<plan.Point> = [],
+    holes: Vec<Vec<plan.Point>> = [],
+    area: str = "",
+    item_no: u64 = 0,
+}
+
+priv struct TkSheet {
+    sheet: u64 = 0,
+    items: Vec<TkItem> = [],
+    issues: Vec<str> = [],
+}
+
+priv struct TkChecked {
+    error: str = "",
+    kind: str = "",
+    points: Vec<plan.Point> = [],
+    holes: Vec<Vec<plan.Point>> = [],
+    area: str = "",
+    vertices: u64 = 0,
+    marks: u64 = 0,
+}
+
+priv struct TkText {
+    error: str = "",
+    text: str = "",
+}
+
+priv struct TkResolved {
+    error: str = "",
+    id: u64 = 0,
+    created: bool = false,
+    name: str = "",
+}
+
+priv struct TkLookup {
+    error: str = "",
+    name: str = "",
+}
+
+priv struct TkGroup {
+    condition: u64 = 0,
+    qty: f64 = 0.0,
+    unit: str = "",
+}
+
+priv fn tk_plural(n: u64, one: str, many: str) -> str {
+    if n == 1 { one.clone() } else { many.clone() }
+}
+
+priv fn tk_has_control(text: str) -> bool {
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < 32 || b == 127 { return true }
+    }
+    false
+}
+
+priv fn tk_check_condition_name(prefix: str, raw: str) -> TkText {
+    if tk_has_control(raw) {
+        return TkText { error: "${prefix}: condition names cannot contain control characters." }
+    }
+    let name = raw.trim()
+    if name.is_empty() {
+        return TkText { error: "${prefix}: condition name is required." }
+    }
+    if name.len() > TK_MAX_CONDITION_LEN {
+        return TkText { error: "${prefix}: keep condition names to ${TK_MAX_CONDITION_LEN} bytes or fewer." }
+    }
+    TkText { text: name.clone() }
+}
+
+priv fn tk_check_issue(raw: str) -> TkText {
+    if tk_has_control(raw) {
+        return TkText { error: "Issues must be plain single-line text." }
+    }
+    let text = raw.trim()
+    if text.is_empty() {
+        return TkText { error: "Issues must be non-empty text." }
+    }
+    if text.len() > TK_MAX_ISSUE_LEN {
+        return TkText { error: "Keep issues to ${TK_MAX_ISSUE_LEN} bytes or fewer." }
+    }
+    TkText { text: text.clone() }
+}
+
+priv fn tk_scope_error(p: plan.Project, bid: u64) -> str {
+    let problem = plan.validate(p)
+    if !problem.is_empty() { return problem }
+    if p.locked { return "This project is locked." }
+    for b in p.bids {
+        if b.accepted { return "This project has an accepted bid and is read-only." }
+    }
+    if bid != 0 {
+        if bid_index(p, bid).is_none() { return "Bid option not found." }
+    }
+    ""
+}
+
+priv fn tk_point_fits(pt: plan.Point, page: plan.Sheet) -> bool {
+    pt.x.is_finite() && pt.y.is_finite() && pt.x >= 0.0 && pt.y >= 0.0 && pt.x <= page.width && pt.y <= page.height
+}
+
+priv fn tk_check_geometry(prefix: str, kind_raw: str, raw_points: Vec<plan.Point>, holes_given: bool, raw_holes: Vec<Vec<plan.Point>>, area_opt: Option<str>, page: plan.Sheet) -> TkChecked {
+    let kind = kind_raw
+    if kind != "area" && kind != "line" && kind != "count" {
+        return TkChecked { error: "${prefix}: kind must be area, line or count." }
+    }
+    let n = raw_points.len()
+    if kind == "count" {
+        if n < 1 || n > TK_MAX_MARKS {
+            return TkChecked { error: "${prefix}: a count needs 1 to ${TK_MAX_MARKS} points." }
+        }
+    } else if kind == "line" {
+        if n < 2 || n > TK_MAX_POINTS {
+            return TkChecked { error: "${prefix}: a line needs 2 to ${TK_MAX_POINTS} points." }
+        }
+    } else {
+        if n < 3 || n > TK_MAX_POINTS {
+            return TkChecked { error: "${prefix}: an area needs 3 to ${TK_MAX_POINTS} points." }
+        }
+    }
+    for i in 0..n {
+        if !tk_point_fits(raw_points[i], page) {
+            return TkChecked { error: "${prefix}: keep points within the sheet bounds." }
+        }
+    }
+    if kind == "line" {
+        for i in 1..n {
+            if plan.distance(raw_points[i - 1], raw_points[i]) < 0.000001 {
+                return TkChecked { error: "${prefix}: line points must be distinct." }
+            }
+        }
+    }
+    if kind == "area" {
+        if !plan.valid_polygon(raw_points) {
+            return TkChecked { error: "${prefix}: area polygon is invalid or crossing." }
+        }
+        if plan.polygon_area(raw_points) <= TK_EPS {
+            return TkChecked { error: "${prefix}: area polygon has no area." }
+        }
+    }
+    if kind != "area" && holes_given {
+        return TkChecked { error: "${prefix}: holes are only allowed for area items." }
+    }
+    let holes: Vec<Vec<plan.Point>> = []
+    let hole_vertices: u64 = 0
+    if kind == "area" {
+        if raw_holes.len() > TK_MAX_HOLES {
+            return TkChecked { error: "${prefix}: an area may have at most ${TK_MAX_HOLES} holes." }
+        }
+        for hi in 0..raw_holes.len() {
+            let hole = raw_holes[hi].clone()
+            let hn = hole.len()
+            if hn < 3 || hn > TK_MAX_POINTS {
+                return TkChecked { error: "${prefix}: each hole needs 3 to ${TK_MAX_POINTS} points." }
+            }
+            for vi in 0..hn {
+                if !tk_point_fits(hole[vi], page) {
+                    return TkChecked { error: "${prefix}: keep hole points within the sheet bounds." }
+                }
+            }
+            if !plan.valid_polygon(hole) {
+                return TkChecked { error: "${prefix}: hole polygon is invalid or crossing." }
+            }
+            if plan.polygon_area(hole) <= TK_EPS {
+                return TkChecked { error: "${prefix}: hole polygon has no area." }
+            }
+            hole_vertices += hn
+            holes.push(hole)
+        }
+    }
+    let area = ""
+    if area_opt.is_some() {
+        let raw_area = area_opt ?? ""
+        if tk_has_control(raw_area) {
+            return TkChecked { error: "${prefix}: area must be a single-line location." }
+        }
+        let trimmed = raw_area.trim()
+        if !trimmed.is_empty() {
+            let err = plan.location_error(trimmed)
+            if !err.is_empty() {
+                return TkChecked { error: "${prefix}: ${err}" }
+            }
+            area = trimmed.clone()
+        }
+    }
+    let vertices = n + hole_vertices
+    let marks = if kind == "count" { n } else { 1 }
+    TkChecked {
+        kind: kind.clone(),
+        points: raw_points.clone(),
+        holes,
+        area,
+        vertices,
+        marks,
+    }
+}
+
+priv fn tk_color(index: u64) -> str {
+    let palette: Vec<str> = [
+        "#168e77", "#8150ec", "#337ee4", "#db730d",
+        "#c84462", "#0f9d8a", "#b057d6", "#3f8f29",
+        "#d28a00", "#2e72b8", "#a33b5c", "#5b6ee1",
+    ]
+    palette[index % palette.len()].clone()
+}
+
+priv fn tk_resolve_condition(mut draft: plan.Project, requested: str, kind: str) -> TkResolved {
+    let matches: Vec<u64> = []
+    for i in 0..draft.conditions.len() {
+        if std.text.eq_ignore_ascii_case(draft.conditions[i].name.trim(), requested) {
+            matches.push(i)
+        }
+    }
+    if matches.len() == 0 {
+        let before = draft.conditions.len()
+        let action = plan.Action { op: "condition" }
+        action.fields.insert("name", requested.clone())
+        action.fields.insert("kind", kind.clone())
+        action.fields.insert("color", tk_color(before))
+        action.fields.insert("material", "0")
+        action.fields.insert("labor", "0")
+        action.fields.insert("sub", "0")
+        let problem = plan.apply(mut draft, action)
+        if !problem.is_empty() { return TkResolved { error: problem } }
+        if draft.conditions.len() != before + 1 {
+            return TkResolved { error: "Could not add condition." }
+        }
+        let created = draft.conditions[before]
+        return TkResolved { id: created.id, created: true, name: created.name.clone() }
+    }
+    if matches.len() > 1 {
+        return TkResolved { error: "Condition \"${requested}\" is ambiguous; rename the duplicate conditions first." }
+    }
+    let c = draft.conditions[matches[0]]
+    if c.hidden || c.locked {
+        return TkResolved { error: "Condition \"${c.name}\" is hidden or locked; choose a visible, unlocked condition." }
+    }
+    if c.kind != kind {
+        return TkResolved { error: "Condition \"${c.name}\" is not a ${kind} condition; it is ${c.kind}." }
+    }
+    TkResolved { id: c.id, name: c.name.clone() }
+}
+
+priv fn tk_same_pt(a: plan.Point, b: plan.Point) -> bool {
+    std.f64.abs(a.x - b.x) <= TK_EPS && std.f64.abs(a.y - b.y) <= TK_EPS
+}
+
+priv fn tk_line_same(a: Vec<plan.Point>, b: Vec<plan.Point>) -> bool {
+    let n = a.len()
+    if n != b.len() { return false }
+    if n == 0 { return true }
+    let forward = true
+    let reverse = true
+    for i in 0..n {
+        if !tk_same_pt(a[i], b[i]) { forward = false }
+        if !tk_same_pt(a[i], b[n - 1 - i]) { reverse = false }
+    }
+    forward || reverse
+}
+
+priv fn tk_ring_same(a: Vec<plan.Point>, b: Vec<plan.Point>) -> bool {
+    let n = a.len()
+    if n != b.len() { return false }
+    if n == 0 { return true }
+    for start in 0..n {
+        if !tk_same_pt(a[0], b[start]) { continue }
+        let forward = true
+        let reverse = true
+        for i in 0..n {
+            let fi = (start + i) % n
+            if !tk_same_pt(a[i], b[fi]) { forward = false }
+            let ri = (start + n - (i % n)) % n
+            if !tk_same_pt(a[i], b[ri]) { reverse = false }
+        }
+        if forward || reverse { return true }
+    }
+    false
+}
+
+priv fn tk_holes_same(a: Vec<Vec<plan.Point>>, b: Vec<Vec<plan.Point>>) -> bool {
+    if a.len() != b.len() { return false }
+    let used: Vec<bool> = Vec.filled(b.len(), false)
+    for hi in 0..a.len() {
+        let matched = for j in 0..b.len() {
+            if used[j] { continue }
+            if tk_ring_same(a[hi], b[j]) {
+                used[j] = true
+                break true
+            }
+        } else { false }
+        if !matched { return false }
+    }
+    true
+}
+
+priv fn tk_has_duplicate(draft: plan.Project, sheet: u64, bid: u64, cid: u64, kind: str, points: Vec<plan.Point>, holes: Vec<Vec<plan.Point>>) -> bool {
+    for m in draft.marks {
+        if m.sheet != sheet || m.bid != bid || m.condition != cid || m.kind != kind { continue }
+        if kind == "line" {
+            if tk_line_same(points, m.points) { return true }
+        } else if kind == "area" {
+            if tk_ring_same(points, m.points) && tk_holes_same(holes, m.holes) { return true }
+        }
+    }
+    false
+}
+
+priv fn tk_push_unique(mut ids: Vec<u64>, id: u64) {
+    for i in 0..ids.len() {
+        if ids[i] == id { return }
+    }
+    ids.push(id)
+}
+
+priv fn tk_review_name(p: plan.Project, draft: plan.Project, id: u64) -> TkLookup {
+    if id == 0 { return TkLookup { error: "condition was not found." } }
+    let saved = condition_index(p, id)
+    if saved.is_some() {
+        let si = saved ?? 0u64
+        return TkLookup { name: p.conditions[si].name.clone() }
+    }
+    let added = condition_index(draft, id)
+    if added.is_some() {
+        let di = added ?? 0u64
+        return TkLookup { name: draft.conditions[di].name.clone() }
+    }
+    TkLookup { error: "condition ${id} was not found." }
+}
+
+/// Validate and apply a full-sheet model takeoff batch against the saved
+/// project. Any failure returns the original project unchanged.
+pub fn full_takeoff(p: plan.Project, bid: u64, raw: str) -> Proposal {
+    let scope = tk_scope_error(p, bid)
+    if !scope.is_empty() { return failed(p, scope) }
+    if raw.trim().is_empty() { return failed(p, "Provide takeoff JSON.") }
+    let parsed = std.json.decode<TkWireBatch>(raw) catch {
+        std.json.Bad => return failed(p, "Takeoff JSON must match the required shape.")
+    }
+    let sheet_count = parsed.sheets.len()
+    if sheet_count < 1 || sheet_count > TK_MAX_SHEETS {
+        return failed(p, "Provide 1 to ${TK_MAX_SHEETS} sheets.")
+    }
+    let batch: Vec<TkSheet> = []
+    let seen: std.Set<u64> = std.Set.new()
+    let total_vertices: u64 = 0
+    let total_marks: u64 = 0
+    let total_issues: u64 = 0
+    for i in 0..sheet_count {
+        let ws = parsed.sheets[i].clone()
+        let sid = ws.sheet
+        if !seen.insert(sid) {
+            return failed(p, "Sheet ${sid} is listed more than once.")
+        }
+        let si_opt = sheet_index(p, sid)
+        if si_opt.is_none() {
+            return failed(p, "Sheet ${sid} was not found.")
+        }
+        let page = p.sheets[si_opt ?? 0u64]
+        if !page.verified {
+            return failed(p, "Sheet ${sid} scale is not verified.")
+        }
+        let issues: Vec<str> = []
+        if ws.issues.len() > TK_MAX_SHEET_ISSUES {
+            return failed(p, "Sheet ${sid} has too many issues; limit ${TK_MAX_SHEET_ISSUES}.")
+        }
+        for j in 0..ws.issues.len() {
+            if total_issues >= TK_MAX_TOTAL_ISSUES {
+                return failed(p, "Takeoff batch has too many issues; limit ${TK_MAX_TOTAL_ISSUES}.")
+            }
+            let checked_issue = tk_check_issue(ws.issues[j])
+            if !checked_issue.error.is_empty() {
+                return failed(p, "Sheet ${sid}: ${checked_issue.error}")
+            }
+            issues.push(checked_issue.text.clone())
+            total_issues += 1
+        }
+        if ws.items.is_empty() && issues.is_empty() {
+            return failed(p, "Sheet ${sid} has no items; add an explicit issue or items.")
+        }
+        let items: Vec<TkItem> = []
+        for j in 0..ws.items.len() {
+            let wi = ws.items[j].clone()
+            let label = "Sheet ${sid}, item ${j + 1}"
+            let name_check = tk_check_condition_name(label, wi.condition)
+            if !name_check.error.is_empty() { return failed(p, name_check.error) }
+            let pts: Vec<plan.Point> = []
+            for k in 0..wi.points.len() {
+                let wp = wi.points[k]
+                pts.push(plan.Point { x: wp.x, y: wp.y })
+            }
+            let holes_given = wi.holes.len() > 0
+            let holes: Vec<Vec<plan.Point>> = []
+            for hi in 0..wi.holes.len() {
+                let hole: Vec<plan.Point> = []
+                let rh = wi.holes[hi]
+                for vi in 0..rh.len() {
+                    let wp = rh[vi]
+                    hole.push(plan.Point { x: wp.x, y: wp.y })
+                }
+                holes.push(hole)
+            }
+            let checked = tk_check_geometry(label, wi.kind, pts, holes_given, holes, .Some(wi.area), page)
+            if !checked.error.is_empty() { return failed(p, checked.error) }
+            total_vertices += checked.vertices
+            if total_vertices > TK_MAX_VERTICES {
+                return failed(p, "Takeoff batch has too many geometry vertices; limit ${TK_MAX_VERTICES}.")
+            }
+            total_marks += checked.marks
+            if total_marks > TK_MAX_MARKS {
+                return failed(p, "A takeoff batch is limited to ${TK_MAX_MARKS} marks.")
+            }
+            items.push(TkItem {
+                kind: checked.kind.clone(),
+                condition: name_check.text.clone(),
+                points: checked.points.clone(),
+                holes: checked.holes.clone(),
+                area: checked.area.clone(),
+                item_no: j + 1,
+            })
+        }
+        batch.push(TkSheet { sheet: sid, items, issues })
+    }
+    tk_run_batch(p, bid, batch)
+}
+
+/// Rebuild only the selected marks from a reviewed draft against the saved
+/// project. Draft condition IDs are used only to recover names of conditions
+/// added after the saved project; IDs, notes, prices and other mark metadata
+/// are never copied into the rebuilt result.
+pub fn review_takeoff(p: plan.Project, bid: u64, draft: plan.Project, marks: Vec<plan.Mark>) -> Proposal {
+    let scope = tk_scope_error(p, bid)
+    if !scope.is_empty() { return failed(p, scope) }
+    let count_marks = marks.len()
+    if count_marks > TK_MAX_MARKS {
+        return failed(p, "A takeoff batch is limited to ${TK_MAX_MARKS} marks.")
+    }
+    let batch: Vec<TkSheet> = []
+    let total_vertices: u64 = 0
+    for i in 0..count_marks {
+        let m = marks[i].clone()
+        let label = "Mark ${i + 1}"
+        let lookup = tk_review_name(p, draft, m.condition)
+        if !lookup.error.is_empty() { return failed(p, "${label}: ${lookup.error}") }
+        let name_check = tk_check_condition_name(label, lookup.name)
+        if !name_check.error.is_empty() { return failed(p, name_check.error) }
+        let si_opt = sheet_index(p, m.sheet)
+        if si_opt.is_none() { return failed(p, "${label}: Sheet ${m.sheet} was not found.") }
+        let page = p.sheets[si_opt ?? 0u64]
+        if !page.verified {
+            return failed(p, "${label}: Sheet ${m.sheet} scale is not verified.")
+        }
+        let kind = m.kind.clone()
+        if kind == "count" && m.points.len() != 1 {
+            return failed(p, "${label}: a count mark needs exactly 1 point.")
+        }
+        let checked = tk_check_geometry(label, kind, m.points, !m.holes.is_empty(), m.holes, .Some(m.area.clone()), page)
+        if !checked.error.is_empty() { return failed(p, checked.error) }
+        total_vertices += checked.vertices
+        if total_vertices > TK_MAX_VERTICES {
+            return failed(p, "Takeoff batch has too many geometry vertices; limit ${TK_MAX_VERTICES}.")
+        }
+        let at: Option<u64> = .None
+        for s in 0..batch.len() {
+            if batch[s].sheet == m.sheet { at = .Some(s) }
+        }
+        let idx = if at.is_some() {
+            at ?? 0u64
+        } else {
+            if batch.len() >= TK_MAX_SHEETS {
+                return failed(p, "Provide 1 to ${TK_MAX_SHEETS} sheets.")
+            }
+            batch.push(TkSheet { sheet: m.sheet, items: [], issues: [] })
+            batch.len() - 1
+        }
+        let item_no = batch[idx].items.len() + 1
+        batch[idx].items.push(TkItem {
+            kind: checked.kind.clone(),
+            condition: name_check.text.clone(),
+            points: checked.points.clone(),
+            holes: checked.holes.clone(),
+            area: checked.area.clone(),
+            item_no,
+        })
+    }
+    tk_run_batch(p, bid, batch)
+}
+
+priv fn tk_run_batch(p: plan.Project, bid: u64, batch: Vec<TkSheet>) -> Proposal {
+    let draft = p.clone()
+    let added_ids: Vec<u64> = []
+    let created_ids: Vec<u64> = []
+    let used_ids: Vec<u64> = []
+    let batch_copy = batch.clone()
+    for s in 0..batch_copy.len() {
+        let sb = batch_copy[s].clone()
+        let sid = sb.sheet
+        for j in 0..sb.items.len() {
+            let item = sb.items[j].clone()
+            let label = "Sheet ${sid}, item ${item.item_no}"
+            let resolved = tk_resolve_condition(mut draft, item.condition, item.kind)
+            if !resolved.error.is_empty() {
+                return failed(p, "${label}: ${resolved.error}")
+            }
+            if resolved.created { created_ids.push(resolved.id) }
+            tk_push_unique(mut used_ids, resolved.id)
+            if item.kind == "count" {
+                for pi in 0..item.points.len() {
+                    let pt = item.points[pi]
+                    for mi in 0..draft.marks.len() {
+                        let m = draft.marks[mi]
+                        if m.sheet != sid || m.bid != bid || m.condition != resolved.id || m.kind != "count" { continue }
+                        if m.points.len() > 0 && tk_same_pt(m.points[0], pt) {
+                            return failed(p, "${label}: duplicates an existing mark.")
+                        }
+                    }
+                    for pj in 0..pi {
+                        if tk_same_pt(item.points[pj], pt) {
+                            return failed(p, "${label}: duplicates another point in this item.")
+                        }
+                    }
+                }
+                let action = plan.Action { op: "counts", sheet: sid, condition: resolved.id, bid, points: item.points.clone() }
+                if !item.area.is_empty() { action.fields.insert("area", item.area.clone()) }
+                let before = draft.marks.len()
+                let problem = plan.apply(mut draft, action)
+                if !problem.is_empty() { return failed(p, "${label}: ${problem}") }
+                if draft.marks.len() != before + item.points.len() {
+                    return failed(p, "${label}: mark count changed unexpectedly.")
+                }
+                for k in 0..item.points.len() {
+                    added_ids.push(draft.marks[before + k].id)
+                }
+            } else {
+                if tk_has_duplicate(draft, sid, bid, resolved.id, item.kind, item.points, item.holes) {
+                    return failed(p, "${label}: duplicates an existing mark.")
+                }
+                let action = plan.Action { op: "draw", sheet: sid, condition: resolved.id, bid, points: item.points.clone() }
+                if !item.area.is_empty() { action.fields.insert("area", item.area.clone()) }
+                let before = draft.marks.len()
+                let problem = plan.apply(mut draft, action)
+                if !problem.is_empty() { return failed(p, "${label}: ${problem}") }
+                if draft.marks.len() != before + 1 {
+                    return failed(p, "${label}: mark count changed unexpectedly.")
+                }
+                let mark_id = draft.marks[before].id
+                if item.kind == "area" {
+                    for hi in 0..item.holes.len() {
+                        let backout = plan.Action { op: "backout", id: mark_id, sheet: sid, condition: resolved.id, bid, points: item.holes[hi].clone() }
+                        let hole_problem = plan.apply(mut draft, backout)
+                        if !hole_problem.is_empty() {
+                            return failed(p, "${label}: ${hole_problem}")
+                        }
+                    }
+                }
+                added_ids.push(mark_id)
+            }
+        }
+    }
+    let invalid = plan.validate(draft)
+    if !invalid.is_empty() { return failed(p, invalid) }
+    let summary = tk_summary(p, draft, bid, batch, added_ids, created_ids, used_ids)
+    Proposal { project: draft, error: "", summary }
+}
+
+priv fn tk_sheet_label(p: plan.Project, sheet: u64) -> str {
+    let si = sheet_index(p, sheet)
+    if si.is_none() { return "Sheet ${sheet}" }
+    let name = one_line(p.sheets[si ?? 0u64].name)
+    if name.is_empty() { return "Sheet ${sheet}" }
+    "Sheet ${sheet} \"${name}\""
+}
+
+priv fn tk_bid_label(p: plan.Project, bid: u64) -> str {
+    if bid == 0 { return "base bid" }
+    let bi = bid_index(p, bid)
+    if bi.is_none() { return "bid option ${bid}" }
+    let name = one_line(p.bids[bi ?? 0u64].name)
+    if name.is_empty() { return "bid option ${bid}" }
+    "bid option ${bid} \"${name}\""
+}
+
+priv fn tk_summary(p: plan.Project, draft: plan.Project, bid: u64, batch: Vec<TkSheet>, added_ids: Vec<u64>, created_ids: Vec<u64>, used_ids: Vec<u64>) -> str {
+    let item_count: u64 = 0
+    let issue_count: u64 = 0
+    for s in 0..batch.len() {
+        item_count += batch[s].items.len()
+        issue_count += batch[s].issues.len()
+    }
+    let marks = added_ids.len()
+    let sheets = batch.len()
+    let new_conditions = created_ids.len()
+    let out = "${marks} ${tk_plural(marks, "mark", "marks")} across ${sheets} ${tk_plural(sheets, "sheet", "sheets")} (${tk_bid_label(p, bid)}): ${item_count} ${tk_plural(item_count, "item", "items")}, ${new_conditions} new ${tk_plural(new_conditions, "condition", "conditions")}, ${issue_count} ${tk_plural(issue_count, "issue", "issues")}"
+    if marks == 0 {
+        out.push("\nNo marks added")
+        if issue_count > 0 {
+            out.push("; review the sheet issues.")
+        } else {
+            out.push(".")
+        }
+    }
+    for s in 0..batch.len() {
+        let sb = batch[s]
+        let groups: Vec<TkGroup> = []
+        for ai in 0..added_ids.len() {
+            let mi = mark_index(draft, added_ids[ai])
+            if mi.is_none() { continue }
+            let m = draft.marks[mi ?? 0u64]
+            if m.sheet != sb.sheet { continue }
+            let reading = plan.measure(draft, m)
+            let found: Option<u64> = .None
+            for gi in 0..groups.len() {
+                if groups[gi].condition == m.condition { found = .Some(gi) }
+            }
+            if found.is_some() {
+                let at = found ?? 0u64
+                groups[at].qty += reading.qty
+            } else {
+                groups.push(TkGroup { condition: m.condition, qty: reading.qty, unit: reading.unit.clone() })
+            }
+        }
+        if groups.is_empty() { continue }
+        let line = tk_sheet_label(p, sb.sheet)
+        line.push(": ")
+        for gi in 0..groups.len() {
+            if gi > 0 { line.push("; ") }
+            let g = groups[gi]
+            let cname = condition_name(draft, g.condition)
+            let ckind = ""
+            let ci = condition_index(draft, g.condition)
+            if ci.is_some() { ckind = draft.conditions[ci ?? 0u64].kind.clone() }
+            let unit = if g.unit.is_empty() { "" } else { " ${g.unit}" }
+            line.push("${cname} (${ckind}): ${plan.number(g.qty)}${unit}")
+        }
+        out.push("\n${line}")
+    }
+    let unpriced: Vec<str> = []
+    for ui in 0..used_ids.len() {
+        let ci = condition_index(draft, used_ids[ui])
+        if ci.is_none() { continue }
+        let c = draft.conditions[ci ?? 0u64]
+        if c.material == 0 && c.labor == 0 && c.sub == 0 {
+            let cname = one_line(c.name)
+            if !unpriced.contains(cname) { unpriced.push(cname) }
+        }
+    }
+    if unpriced.len() > 0 {
+        out.push("\nMissing rates (unpriced conditions): ${std.text.join(unpriced, ", ")}")
+    }
+    for s in 0..batch.len() {
+        let sb = batch[s]
+        if sb.issues.is_empty() { continue }
+        let line = "${tk_sheet_label(p, sb.sheet)} issues: ${std.text.join(sb.issues, "; ")}"
+        out.push("\n${line}")
+    }
+    let before = plan.report(p, 0, bid, "")
+    let after = plan.report(draft, 0, bid, "")
+    out.push("\nPrice before: ${plan.money(before.total)}")
+    out.push("\nPrice after: ${plan.money(after.total)}")
+    out
+}

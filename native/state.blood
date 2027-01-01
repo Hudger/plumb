@@ -50,6 +50,12 @@ struct State {
     candidates: Vec<plan.Mark> = []
     summary: str = ""
     preview_rev: u64 = 0
+    survey_pages: Vec<u64> = []
+    survey_seen: Vec<u64> = []
+    survey_source: plan.Project = plan.Project {}
+    survey_notes: str = ""
+    survey_total: i64 = 0
+    survey_before: i64 = 0
     mode: str = "both"
     refresh: bool = false
     window: u64 = 0
@@ -63,6 +69,7 @@ struct State {
     badges: Vec<Sprite> = []
     qa_port: str = ""
     qa_rooms: str = ""
+    qa_court: str = ""
     qa_project: str = ""
     reviews: Vec<ReviewWindow> = []
     review_redraw: bool = false

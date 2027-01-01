@@ -36,7 +36,7 @@ priv fn failed(project: plan.Project, error: str) -> Proposal {
     Proposal { project: project.clone(), error: error.clone(), summary: "" }
 }
 
-priv fn sheet_index(p: plan.Project, id: u64) -> Option<u64> {
+fn sheet_index(p: plan.Project, id: u64) -> Option<u64> {
     for i in 0..p.sheets.len() {
         if p.sheets[i].id == id { return .Some(i) }
     }
@@ -64,7 +64,7 @@ priv fn condition_index(p: plan.Project, id: u64) -> Option<u64> {
     .None
 }
 
-priv fn scope_error(p: plan.Project, a: plan.Action) -> str {
+fn scope_error(p: plan.Project, a: plan.Action) -> str {
     let problem = plan.validate(p)
     if !problem.is_empty() { return problem }
     if p.locked { return "This project is locked." }
@@ -87,7 +87,7 @@ priv fn condition_number(value: f64) -> Option<u64> {
     .Some(value.to_u64())
 }
 
-priv fn eligible_condition(p: plan.Project, id: u64) -> bool {
+fn eligible_condition(p: plan.Project, id: u64) -> bool {
     let ci = condition_index(p, id) ?? 0u64
     let found = condition_index(p, id)
     if found.is_none() { return false }
@@ -139,7 +139,7 @@ priv fn scope_label(p: plan.Project, a: plan.Action) -> str {
     "${sheet_part}, ${bid_part}"
 }
 
-priv fn condition_name(p: plan.Project, id: u64) -> str {
+fn condition_name(p: plan.Project, id: u64) -> str {
     let ci = condition_index(p, id)
     if ci.is_some() {
         let ci_value = ci ?? 0u64
@@ -276,7 +276,7 @@ pub fn propose(p: plan.Project, a: plan.Action) -> Proposal {
     Proposal { project: draft, error: "", summary }
 }
 
-priv fn ctx_number(value: f64) -> str {
+fn ctx_number(value: f64) -> str {
     let shown = std.text.show(value)
     if shown.ends_with(".0") { return shown[0..shown.len() - 2].clone() }
     shown
