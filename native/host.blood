@@ -233,8 +233,19 @@ fn preview_items(mut s: State) {
 }
 
 fn begin_preview(mut s: State, draft: plan.Project) {
+    let problem=plan.validate(draft)
+    if !problem.is_empty() { s.error=problem.clone(); return }
     let count=s.project.marks.len()
     if draft.marks.len()<=count || draft.marks.len()>count+30 { s.error="No usable draft items."; return }
+    for i in 0..count {
+        if draft.marks[i].id!=s.project.marks[i].id {s.error="The draft no longer matches this project.";return}
+    }
+    for i in count..draft.marks.len() {
+        if draft.marks[i].sheet!=s.sheet || draft.marks[i].bid!=s.bid || draft.marks[i].points.is_empty() {
+            s.error="The draft does not match this sheet and bid."
+            return
+        }
+    }
     s.candidates.clear()
     for i in count..draft.marks.len() { s.candidates.push(draft.marks[i].clone()) }
     panel(mut s,"proposal")
@@ -358,8 +369,6 @@ fn dispatch(mut s: State, mut child: std.sys.IoChild) {
         if req.argument=="send" { edit(mut s,"vision","no") }
         if req.argument == "custom-endpoint" { edit(mut s,"api_key","") }
         if !reply.summary.is_empty() {
-            let problem = plan.validate(reply.project)
-            if !problem.is_empty() { s.error = problem.clone(); return }
             begin_preview(mut s,reply.project)
         }
         if !s.chat.busy { edit(mut s,"draft",s.chat.draft.clone()) }

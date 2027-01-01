@@ -301,7 +301,8 @@ priv fn enc_finalize(verts: Vec<(u64,u64)>, raw_area2: i64) -> Option<Vec<(u64,u
     if cleaned.len() < 3 || cleaned.len() > ENC_MAX_VERTICES { return .None }
     let area2 = enc_ring_area2(cleaned)
     if area2 <= 0 { return .None }
-    if area2 * 2 < raw_area2 || area2 * 2 > raw_area2 * 3 { return .None }
+    // Bound error introduced by simplification, not raster/scale uncertainty.
+    if area2 * 100 < raw_area2 * 99 || area2 * 100 > raw_area2 * 101 { return .None }
     if !enc_simple(cleaned) { return .None }
     .Some(cleaned)
 }

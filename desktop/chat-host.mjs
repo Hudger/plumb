@@ -78,10 +78,14 @@ export function createChatHost({ userData, store, run, confirm, openExternal }) 
         const task = job; job = null; chat.busy = false; chat.status = ''
         if (task.error) { chat.error = task.error; reply.error = task.error; return reply }
         if (task.result?.project && (req.sheet!==task.sheet || req.bid!==task.bid)) throw Error('The sheet or bid changed. Request a new draft.')
-        if (task.result?.apply) await task.result.apply(chat)
+        const current = () => store.read(req.id).rev === task.rev && req.rev === task.rev
+        if (task.result?.project && !current()) throw Error('The project changed. Ask again to create a current draft.')
+        const next = task.result?.project ? structuredClone(chat) : chat
+        if (task.result?.apply) await task.result.apply(next)
         if (task.result?.badges) reply.badges=task.result.badges
         if (task.result?.project) {
-          if (store.read(req.id).rev !== task.rev || req.rev !== task.rev) throw Error('The project changed. Ask again to create a current draft.')
+          if (!current()) throw Error('The project changed. Ask again to create a current draft.')
+          reply.chat = next
           reply.project = task.result.project; reply.summary = task.result.summary
         }
         return reply

@@ -164,6 +164,29 @@ pub fn contains_point(points: Vec<Point>, pt: Point) -> bool {
     inside
 }
 
+/// Conservative guard for automatic tracing. Shared edges, intersections and
+/// containment all require manual review rather than a second priced area.
+pub fn regions_touch(a: Vec<Point>, b: Vec<Point>) -> bool {
+    if a.is_empty() || b.is_empty() {return false}
+    let left=a[0].x
+    let right=left
+    let top=a[0].y
+    let bottom=top
+    for pt in a {
+        left=left.min(pt.x); right=right.max(pt.x)
+        top=top.min(pt.y); bottom=bottom.max(pt.y)
+    }
+    for i in 0..b.len() {
+        let c=b[i]
+        let d=b[(i+1)%b.len()]
+        if c.x.max(d.x)<left || c.x.min(d.x)>right || c.y.max(d.y)<top || c.y.min(d.y)>bottom {continue}
+        for j in 0..a.len() {
+            if m_segments_intersect(a[j],a[(j+1)%a.len()],c,d) {return true}
+        }
+    }
+    contains_point(a,b[0]) || contains_point(b,a[0])
+}
+
 /// Simple polygon check: finite, non-degenerate, no repeats, no edge crossings
 /// or overlapping adjacent edges. Vertices are unclosed.
 pub fn valid_polygon(points: Vec<Point>) -> bool {
