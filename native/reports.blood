@@ -383,7 +383,31 @@ priv fn rpt_est_head(mut v: ui.View<Msg>, s: State) {
     }
 }
 
-priv fn rpt_estimate(mut v: ui.View<Msg>, s: State) {
+priv fn rpt_costs(material: i64, labor: i64, sub: i64) -> str {
+    "Material ${plan.money(material)}    /    Labor ${plan.money(labor)}    /    Sub ${plan.money(sub)}"
+}
+
+priv fn rpt_compact_line(mut v: ui.View<Msg>, s: State, i: u64, line: plan.Line, meta: str, waste: str, unit: str) {
+    v.col("est-row-${i}", ui.Box { gap: 4.0 }) { mut v =>
+        v.row("item", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            rpt_swatch(mut v,s,"swatch",line.condition)
+            rpt_heading(mut v,s,"name",rpt_cond_label(s,line.condition))
+            text(mut v,s,"total",plan.money(line.total),15.0)
+            button(mut v,s,"rates","Rates","condition",line.condition, "active")
+        }
+        if !meta.is_empty() { rpt_small(mut v,s,"meta",meta) }
+        let units=match unit {
+            "ft²"=>"sq ft", "ft³"=>"cu ft", "m²"=>"sq m", "m³"=>"cu m", _=>unit.clone(),
+        }
+        let measured="Measured ${plan.number(line.qty)} $units    /    Waste $waste    /    Order ${plan.number(line.order)} $units"
+        paragraph(mut v,s,"qty",measured,"ink")
+        rpt_small(mut v,s,"costs",rpt_costs(line.material,line.labor,line.sub))
+        if rpt_no_rate(s,line) { rpt_small(mut v,s,"no-rate","No rate","red") }
+    }
+    divider(mut v,s,"after-$i")
+}
+
+priv fn rpt_estimate(mut v: ui.View<Msg>, s: State, compact: bool) {
     let r = s.report.clone()
     v.col("estimate", ui.Box { gap: 12.0 }) { mut v =>
         if r.lines.is_empty() {
@@ -393,18 +417,18 @@ priv fn rpt_estimate(mut v: ui.View<Msg>, s: State) {
             let mat_sum: i64 = 0
             let lab_sum: i64 = 0
             let sub_sum: i64 = 0
-            let tot_sum: i64 = 0
             for i in 0..r.lines.len() {
                 let line = r.lines.get_cloned(i) ?? plan.Line { condition: 0 }
-                mat_sum += line.material
-                lab_sum += line.labor
-                sub_sum += line.sub
-                tot_sum += line.total
+                mat_sum = std.i64.saturating_add(mat_sum,line.material)
+                lab_sum = std.i64.saturating_add(lab_sum,line.labor)
+                sub_sum = std.i64.saturating_add(sub_sum,line.sub)
             }
             v.scroll("estimate-scroll", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                 v.col("estimate-table", ui.Box { gap: 8.0 }) { mut v =>
-                    rpt_est_head(mut v, s)
-                    divider(mut v, s, "est-head-rule")
+                    if !compact {
+                        rpt_est_head(mut v, s)
+                        divider(mut v, s, "est-head-rule")
+                    }
                     for i in 0..r.lines.len() {
                         let line = r.lines.get_cloned(i) ?? plan.Line { condition: 0 }
                         let c = rpt_condition(s, line.condition)
@@ -417,6 +441,10 @@ priv fn rpt_estimate(mut v: ui.View<Msg>, s: State) {
                         if found && !c.basis.is_empty() && c.basis != "primary" { meta_parts.push("Basis ${c.basis}") }
                         let waste = if found { "${plan.number(c.waste)}%" } else { "—" }
                         let unit = if !line.unit.is_empty() { line.unit.clone() } else { rpt_first_unit(r, line.condition) }
+                        if compact {
+                            rpt_compact_line(mut v,s,i,line,rpt_join(meta_parts),waste,unit)
+                            continue
+                        }
                         let qty = if unit.is_empty() { plan.number(line.qty) } else { "${plan.number(line.qty)} ${unit}" }
                         v.grid("est-row-${i}", ui.Box { gap: 8.0, align: .Center }, rpt_est_tracks()) { mut v =>
                             v.col("cell-condition", ui.Box { gap: 1.0 }) { mut v =>
@@ -444,22 +472,27 @@ priv fn rpt_estimate(mut v: ui.View<Msg>, s: State) {
                             button(mut v, s, "condition-${line.condition}", "Rates", "condition", line.condition)
                         }
                     }
-                    divider(mut v, s, "est-foot-rule")
-                    v.grid("est-foot", ui.Box { gap: 8.0, align: .Center }, rpt_est_tracks()) { mut v =>
-                        let st = v.style(ui.Style { color: .Some(color(s, "muted")), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
-                        v.text_box("foot-label", "Lines subtotal", .Fill, .Hug, st)
-                        rpt_amount(mut v, s, "foot-qty", "")
-                        rpt_amount(mut v, s, "foot-waste", "")
-                        rpt_amount(mut v, s, "foot-material", plan.money(mat_sum), true)
-                        rpt_amount(mut v, s, "foot-labor", plan.money(lab_sum), true)
-                        rpt_amount(mut v, s, "foot-sub", plan.money(sub_sum), true)
-                        rpt_amount(mut v, s, "foot-total", plan.money(tot_sum), true)
-                        v.spacer("foot-sp", .Fill, .Hug)
+                    if compact {
+                        rpt_small(mut v,s,"cost-totals",rpt_costs(mat_sum,lab_sum,sub_sum),"ink")
+                    } else {
+                        divider(mut v, s, "est-foot-rule")
+                        v.grid("est-foot", ui.Box { gap: 8.0, align: .Center }, rpt_est_tracks()) { mut v =>
+                            let st = v.style(ui.Style { color: .Some(color(s, "muted")), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
+                            v.text_box("foot-label", "Lines subtotal", .Fill, .Hug, st)
+                            rpt_amount(mut v, s, "foot-qty", "")
+                            rpt_amount(mut v, s, "foot-waste", "")
+                            rpt_amount(mut v, s, "foot-material", plan.money(mat_sum), true)
+                            rpt_amount(mut v, s, "foot-labor", plan.money(lab_sum), true)
+                            rpt_amount(mut v, s, "foot-sub", plan.money(sub_sum), true)
+                            rpt_amount(mut v, s, "foot-total", plan.money(r.subtotal), true)
+                            v.spacer("foot-sp", .Fill, .Hug)
+                        }
                     }
                 }
             }
-            if mat_sum + lab_sum + sub_sum != r.subtotal {
-                rpt_small(mut v, s, "estimate-mismatch", "Line columns total ${plan.money(mat_sum + lab_sum + sub_sum)}; the report subtotal is ${plan.money(r.subtotal)}. Re-run the report for this scope.", "red")
+            let combined=std.i64.saturating_add(std.i64.saturating_add(mat_sum,lab_sum),sub_sum)
+            if combined != r.subtotal {
+                rpt_small(mut v, s, "estimate-mismatch", "The estimate reached the calculation limit. Check quantities and rates before sending.", "red")
             }
             rpt_totals(mut v, s)
         }
@@ -719,7 +752,7 @@ priv fn rpt_review(mut v: ui.View<Msg>, s: State) {
 
 /// Draw the report pane for s.tab (summary, estimate, review) filling the
 /// center. s.report must be precomputed for the selected bid scope.
-pub fn draw_report(mut v: ui.View<Msg>, s: State) {
+pub fn draw_report(mut v: ui.View<Msg>, s: State, width: f32) {
     let root = v.style(ui.Style { bg: .Some(color(s, "surface")) })
     v.col("report", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
         v.scroll("report-scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -728,7 +761,7 @@ pub fn draw_report(mut v: ui.View<Msg>, s: State) {
                     rpt_header(mut v, s)
                     divider(mut v, s, "report-rule")
                     if s.tab == "estimate" {
-                        rpt_estimate(mut v, s)
+                        rpt_estimate(mut v, s, width < 940.0)
                     } else if s.tab == "review" {
                         rpt_review(mut v, s)
                     } else {

@@ -298,7 +298,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                     } else {
                         draw_paper(mut v,s,w,h)
                     }
-                } else { draw_report(mut v,s) }
+                } else { draw_report(mut v,s,w) }
             }
             if !s.panel.is_empty() { inspector(mut v,s) } else if s.chat_open { draw_chat(mut v,s) }
         }

@@ -5,7 +5,8 @@ namespace studio
 // spoken, and activate buttons to check the Act contract.
 
 priv fn rpt_t_draw(s: State, mut v: ui.View<Msg>) {
-    draw_report(mut v, s)
+    let width=v.width()
+    draw_report(mut v, s, width)
 }
 
 priv fn rpt_t_on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
@@ -122,6 +123,30 @@ test "estimate shows money columns and Rates emits condition id" {
     rpt_t_press(mut scene, mut st, row1.child("condition-11"))
     assert value(st, "__act") == "condition"
     assert value(st, "__act-id") == "11"
+}
+
+test "compact estimates keep names and costs visible beside the Rates action" {
+    for width in [504.0f32,752.0f32,768.0f32,939.0f32] {
+        let s = rpt_t_state("estimate",0)
+        let scene = ui.Scene.open<Msg>(512,width,681.0)
+        let window = ui.Window.headless(.Light)
+        let _ = scene.step_with(s,mut window,ui.OutlineText {},rpt_t_draw)
+        let row = rpt_t_sheet().child("estimate").child("estimate-scroll").child("estimate-table").child("est-row-0")
+        let item = row.child("item")
+        let empty=ui.Rect {x:0.0,y:0.0,w:0.0,h:0.0}
+        let name = scene.rect_of(item.child("name")) ?? empty
+        let total = scene.rect_of(item.child("total")) ?? empty
+        let rates = scene.rect_of(item.child("rates")) ?? empty
+        assert name.w>=140.0 && name.x+name.w<=total.x && total.w>0.0
+        assert total.x+total.w<=rates.x && rates.x+rates.w<=width
+        assert scene.a11y.speak(item.child("name")).contains("White oak")
+        assert scene.a11y.speak(item.child("total")).contains(plan.money(s.report.lines[0].total))
+        assert scene.a11y.speak(row.child("costs")).contains(plan.money(s.report.lines[0].material))
+        let spoken=scene.a11y.speak(row.child("qty"))
+        assert spoken.contains("Measured 150 sq ft") && spoken.contains("Waste 10%") && spoken.contains("Order 165 sq ft")
+        rpt_t_press(mut scene,mut s,item.child("rates"))
+        assert value(s,"__act")=="condition" && value(s,"__act-id")=="10"
+    }
 }
 
 test "selected bid scope offers Edit bid with the bid id" {
