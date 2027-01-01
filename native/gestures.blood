@@ -116,14 +116,14 @@ fn choose_tool(mut s: State, tool: str) {
     }
     s.tool = tool.clone()
     if tool != "attachment" && tool != "split" && tool != "backout" &&
-       tool != "place-assembly" && tool != "select" && tool != "pan" {
+       tool != "place-assembly" && tool != "link-assembly" && tool != "select" && tool != "pan" {
         s.selected.clear()
     }
 }
 
 priv fn point_limit(s: State) -> u64 {
     match s.tool {
-        "note" | "link" | "count" | "attachment" | "place-assembly" => 1
+        "note" | "link" | "count" | "attachment" | "place-assembly" | "link-assembly" => 1
         "arc" => 3
         "split" => {
             for m in s.project.marks {
@@ -198,9 +198,11 @@ fn finish_shape(mut s: State) {
             action.fields.insert("deskew","$correction")
         }
         "arc" | "circle" => action.op = tool.clone()
-        "place-assembly" => {
+        "place-assembly" | "link-assembly" => {
             action.op = tool.clone()
             action.ids = s.selected.clone()
+            let area=value(s,"destination-area")
+            if !area.is_empty() {action.fields.insert("area",area)}
         }
         "split" | "backout" => {
             if s.selected.len() != 1 {

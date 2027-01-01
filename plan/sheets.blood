@@ -134,6 +134,7 @@ pub fn exchange_sheets(p: Project, ids: Vec<u64>) -> Project {
     }
     draft.sheets = sheets
     draft.marks = marks
+    linked_prune_exchange(mut draft)
     draft
 }
 
@@ -197,6 +198,10 @@ priv fn sh_replace_sheet(mut p: Project, a: Action) -> str {
                 draft.marks[mi].holes = holes
             }
             mi += 1
+        }
+        let linked_err = linked_sheet_replaced(mut draft, page.id, rw, rh)
+        if !linked_err.is_empty() {
+            return linked_err
         }
     }
     // Overlay alignment is expressed against the replaced raster. Clear any
@@ -265,6 +270,10 @@ priv fn sh_share_scale(mut p: Project, a: Action) -> str {
         }
         draft.sheets[ti].scale = converted
         draft.sheets[ti].verified = false
+    }
+    let linked_err = linked_sheets_recalibrated(mut draft, targets)
+    if !linked_err.is_empty() {
+        return linked_err
     }
     let invalid = validate(draft)
     if !invalid.is_empty() {

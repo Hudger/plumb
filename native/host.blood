@@ -89,13 +89,18 @@ fn fit(mut s: State) {
 
 fn scope_report(mut s: State) {
     let sheet = if s.tab == "takeoff" { s.sheet } else { 0u64 }
-    s.report = plan.report(s.project,sheet,s.bid,"")
+    if (s.tab=="summary" || s.tab=="estimate") && !s.report_area.is_empty() {
+        s.report=plan.delivery_report(s.project,sheet,s.bid,s.report_area)
+    } else {
+        s.report=plan.report(s.project,sheet,s.bid,"")
+    }
 }
 
 fn accept_record(mut s: State, reply: Reply) {
     let error = plan.validate(reply.project)
     if !error.is_empty() { s.error = error.clone(); return }
     if reply.id != s.id {
+        s.report_area=""
         s.chat = desk.ChatView {}
         s.chat_open = false
         s.sheet = 0
@@ -108,6 +113,7 @@ fn accept_record(mut s: State, reply: Reply) {
     s.id = reply.id.clone()
     s.rev = reply.rev
     s.project = reply.project.clone()
+    if !s.report_area.is_empty() && !plan.locations(s.project).contains(s.report_area) { s.report_area="" }
     s.selected.clear()
     s.tile_cells.clear()
     s.hits.clear()
@@ -274,6 +280,16 @@ fn dispatch(mut s: State, mut child: std.sys.IoChild) {
         req.op="new"
         req.project=plan.rate_template(s.project)
     } else if op == "apply" || op == "new" {
+        if s.action.op=="detach-assembly" {
+            let confirm=call_host(mut child,Request {op:"confirm",argument:"Detach this entire repeat? Its measurements will remain, but future changes to the source will no longer update them."})
+            if confirm.status!="ok" {s.error=confirm.error.clone(); return}
+        }
+        if s.action.op=="move-location" {
+            let from=s.action.fields.get("from") ?? ""
+            let target=s.action.fields.get("path") ?? ""
+            let confirm=call_host(mut child,Request {op:"confirm",argument:"Move $from and all its measurements and subareas to $target across every bid option?"})
+            if confirm.status!="ok" { s.error=confirm.error.clone(); return }
+        }
         if s.action.op == "delete" || s.action.op == "join-paths" {
             let confirm = call_host(mut child,Request {op:"confirm",argument:"Replace or remove the selected measurements? The current version stays in history."})
             if confirm.status != "ok" { s.error = confirm.error.clone(); return }
@@ -411,6 +427,14 @@ fn dispatch(mut s: State, mut child: std.sys.IoChild) {
         if op=="approve" {s.tool="select"}
         if op == "apply" && s.action.op == "condition" && s.action.id == 0 { s.condition = next }
         if op=="apply" && s.action.op=="bid" && s.action.id==0 { s.bid=next; scope_report(mut s) }
+        if op=="apply" && (s.action.op=="link-assembly" || s.action.op=="place-assembly") {
+            s.tool="select"
+            s.selected=[next]
+            s.status=if s.action.op=="link-assembly" {"Linked to source"} else {"Independent copy"}
+        }
+        if op=="apply" && (s.action.op=="location" || s.action.op=="move-location") {
+            open_locations(mut s,(s.action.fields.get("path") ?? "").trim())
+        }
         if op == "import" && !s.project.sheets.is_empty() { s.sheet = s.project.sheets[s.project.sheets.len()-1].id; fit(mut s); scope_report(mut s) }
     }
 }

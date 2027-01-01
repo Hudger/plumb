@@ -1,0 +1,25 @@
+namespace studio
+
+test "bid area selector drills down, filters priced work, exports branch and assigns selection" {
+    let p=plan.sample()
+    p.marks[0].area="House / First / Kitchen"
+    p.marks[1].area="House / First / Dining"
+    let s=State {project:p.clone(),sheet:1,tab:"estimate"}
+    update(mut s,.Act("locations",0))
+    assert s.items[0].name=="House"
+    update(mut s,.Act("area-branch",0))
+    update(mut s,.Act("area-branch",0))
+    assert s.items.len()==2
+    update(mut s,.Act("area-choose",0))
+    assert s.report_area=="House / First" && s.report.readings.len()==2
+    update(mut s,.Act("export",0))
+    assert value(s,"area")=="House / First"
+    s.selected=[9,10]
+    update(mut s,.Act("area-assign",0))
+    update(mut s,.Act("area-branch",0))
+    update(mut s,.Act("area-branch",0))
+    update(mut s,.Act("area-branch",1))
+    update(mut s,.Act("area-choose",0))
+    assert s.command=="apply" && s.action.op=="assign" && s.action.ids.len()==2
+    assert (s.action.fields.get("area") ?? "")=="House / First / Dining"
+}

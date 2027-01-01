@@ -1,0 +1,44 @@
+namespace plan
+
+priv fn loc_op(op: str,path: str,from: str = "") -> Action {
+    let a=Action {op:op.clone()}
+    a.fields.insert("path",path.clone())
+    if !from.is_empty() {a.fields.insert("from",from.clone())}
+    a
+}
+
+test "location tree keeps empty branches and rolls measurements up by segment" {
+    let p=sample()
+    assert apply(mut p,loc_op("location","East / 1 / Storage")).is_empty()
+    assert locations(p).contains("East") && locations(p).contains("East / 1")
+    p.marks[0].area="East / 1 / Bath/WC"
+    p.marks[1].area="East / 1 / Dining"
+    p.marks[2].area="East / 10 / Study"
+    p.marks[3].area="East annex"
+    let level=delivery_report(p,0,0,"East / 1")
+    assert level.readings.len()==2 && level.lines.len()==2
+    assert delivery_report(p,1,0,"East").readings.len()==3
+    assert delivery_report(p,1,0,"East / 1 / Dining").total==158744
+    assert !export_csv(p,level).contains("Wool carpet")
+    let total=report(p,0,0,"").total
+    assert apply(mut p,loc_op("move-location","North / 2","East / 1")).is_empty()
+    assert delivery_report(p,0,0,"North / 2").total==level.total
+    assert locations(p).contains("North / 2 / Storage")
+    assert p.marks[2].area=="East / 10 / Study"
+    assert report(p,0,0,"").total==total
+    let restored=std.json.decode<Project>(std.json.encode(p)) catch {std.json.Bad=>Project {}}
+    assert locations(restored)==locations(p)
+}
+
+test "location moves fail atomically on collisions, deep descendants and locks" {
+    let p=sample()
+    p.marks[0].area="West / Level 2 / Kitchen"
+    let before=std.json.encode(p)
+    for dest in ["Dining","West / New","North / Upper","N / S / E / W","North / /"] {
+        assert !apply(mut p,loc_op("move-location",dest,"West")).is_empty()
+        assert std.json.encode(p)==before
+    }
+    p.conditions[1].locked=true
+    assert !apply(mut p,loc_op("move-location","North","West")).is_empty()
+    assert p.marks[0].area=="West / Level 2 / Kitchen"
+}

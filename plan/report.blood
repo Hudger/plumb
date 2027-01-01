@@ -88,7 +88,7 @@ priv fn rp_report(p: Project, sheet: u64, bid: u64, area: str, measured_only: bo
     for m in p.marks {
         if !rp_measured_kind(m.kind) { continue }
         if sheet != 0 && m.sheet != sheet { continue }
-        if !area.is_empty() && m.area != area { continue }
+        if !area.is_empty() && !in_location(m.area,area) { continue }
         if !rp_bid_ok(p, bid, m.bid) { continue }
 
         let raw = measure(p, m)

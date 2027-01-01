@@ -48,12 +48,17 @@ All tools are scoped to the single project bound to `PLUMB_TOKEN`. Every tool ac
 Inspects project metadata, counts, sheet summaries (without image data URLs), conditions, bids, and grant scope.
 
 - Inputs: `{ project_id?: string }`
-- Returns: `{ project_id, rev, name, client, number, due, estimator, notes, status, unit, locked, markup, tax, counts, sheets, conditions, bids, access }`
+- Returns: `{ project_id, rev, name, client, number, due, estimator, notes, status, unit, locked, markup, tax, counts, sheets, conditions, bids, locations, placements, access }`. Locations include empty and inferred parent paths. Each linked placement has `id`, source `roots`, `sourceSheet`, `destSheet`, `originX`, `originY`, `anchorX`, `anchorY` and an optional destination `area` override.
 - Side effects: none.
 
 ### `inspect_marks` (read-only)
 
 Returns paginated marks for the granted project.
+
+`link` and `source` are zero on ordinary marks. On a linked copy, `link`
+is its placement ID and `source` is the corresponding original mark ID.
+Inspect all placements before changing an original. Physical copies already
+contribute to the estimate. Do not multiply the total by the placement count.
 
 - Inputs: `{ project_id?: string, sheet?: u64, condition?: u64, bid?: u64, area?: string, kind?: string, offset?: u64, limit?: 1..500 }`
   - `sheet`: `0` (default) includes all sheets.
@@ -77,7 +82,10 @@ Computes takeoff quantities and pricing with `plan.report(project, sheet, bid, a
 
 Exports the filtered takeoff estimate via `plan.delivery_report` and `plan.export_csv`.
 Both CSV and workbook exports omit unused conditions and their warnings.
-For one location, supply its exact `area` name (up to 240 UTF-8 bytes).
+In all four tools that filter by `area`, a named path includes all its
+descendants. `East / 1` includes `East / 1 / Bath` but not `East / 10`.
+Only space-slash-space separates levels. Use up to three levels and
+240 UTF-8 bytes total. Omit the filter to include unassigned work.
 An unknown sheet or bid, or a named location with no measured items in
 that scope, returns a tool error rather than a blank quote.
 
@@ -162,7 +170,9 @@ Permitted agent action `op` values before acceptance (subject to `plan.apply` va
 - `counts`: `sheet`, `condition`, optional `bid`, and 1–500 `points`. Adds one count per point in one revision. Preview before applying.
 - `arc`: `sheet`, line `condition`, optional `bid` and three points along the arc in order. `circle`: same, with an area condition, center and radius endpoint. Both create editable vertices.
 - `layer`: `fields.layer` names a group of conditions. `fields.hidden` is `"yes"` to hide them or `"no"` to show them. Visibility does not remove costs.
-- `place-assembly`: `ids` of up to 100 measurements on one calibrated source sheet, destination `sheet`, and one point in `points` for the new top-left corner. Copies include attached openings and preserve physical dimensions.
+- `location`: `fields.path` creates a named bid area even without marks. Use `fields.area` on `draw`, `counts` or `assign` to put marks in a branch.
+- `place-assembly`: `ids` of up to 100 measurements on one calibrated source sheet, destination `sheet`, and one point in `points` for the new top-left corner. Copies include attached openings and preserve physical dimensions. Supply `fields.area` to override source locations.
+- `link-assembly`: same arguments, but changes to the source measurements or sheet scales propagate to all linked repeats. A destination area override stays local to the repeat. Recursive links, direct edits to derived marks and changes that would put any copy outside its drawing are rejected atomically. The first link upgrades the project document to version 2. A single-sheet exchange without its source keeps detached geometry.
 - `transform`: `ids` of up to 100 marks on one sheet and bid scope, with `fields.angle` (degrees), `fields.scale` (a positive factor), and/or `fields.flip` (`"horizontal"` or `"vertical"`); at least one non-empty field is required. The mark or marks rotate, then scale, then flip about the centre of their common bounding box, including holes and attached openings. Locked, hidden, out-of-sheet, and unsupported results are rejected without changes.
 
 Rejected via agents (operator-only in Plumb desktop):
@@ -170,6 +180,7 @@ Rejected via agents (operator-only in Plumb desktop):
 | Category | Rejected operation / field | Operator-only alternative |
 |---|---|---|
 | Destructive | `join-paths`, `delete`, `delete-project`, `archive`, `unarchive`, `restore`, `purge` | Open the project in Plumb desktop to join paths, delete marks or archive/restore projects. |
+| Group changes | `detach-assembly`, `move-location` | Select a linked copy and detach the group, or move an area and its descendants from Bid areas. Both require confirmation. |
 | Imports / asset writes | `add-sheet`, `sheet.fields.asset`, `import`, `upload`, `asset` | Import PDF, TIFF, PNG, or JPEG plans in Plumb desktop. |
 | Sheet preparation | `replace-sheet`, `share-scale` | Replace a sheet's artwork (keeping or remapping its marks and requiring fresh scale verification) and copy a calibrated scale to other sheets in Plumb desktop. `tile_layout` and `inspect_project` never return sheet artwork. |
 | Sharing / joins | `share`, `join`, `fork`, `sync`, `exchange` | Share a project, join or fork a shared copy, sync a shared project, and prepare sheet packages in Plumb desktop. |

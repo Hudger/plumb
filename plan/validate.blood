@@ -36,7 +36,7 @@ priv fn fits(pts: Vec<Point>, page: Sheet) -> bool {
 }
 
 pub fn validate(p: Project) -> str {
-    if p.version != 1 || p.next == 0 || p.next >= 999999999 { return "Unsupported project format." }
+    if (p.version != 1 && p.version != 2) || p.next == 0 || p.next >= 999999999 { return "Unsupported project format." }
     if !label(p.name) || (p.unit != "ft" && p.unit != "m") || p.notes.len() > 32000 { return "Check project name, units and notes." }
     if !size(p.markup) || !size(p.tax) || p.tax > 100.0 { return "Check tax and markup percentages." }
     if p.marks.len() > 50000 || p.conditions.len() > 3000 || p.sheets.len() > 2000 { return "Project exceeds the document limit." }
@@ -110,5 +110,9 @@ pub fn validate(p: Project) -> str {
             if !problem.is_empty() { return problem }
         }
     }
+    let linked = linked_validate(p)
+    if !linked.is_empty() { return linked }
+    let issue=check_locations(p)
+    if !issue.is_empty() {return issue}
     validate_zones(p)
 }

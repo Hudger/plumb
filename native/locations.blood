@@ -1,0 +1,105 @@
+namespace studio
+
+fn open_locations(mut s: State, path: str, assigning: bool = false) {
+    s.chat_open=false
+    panel(mut s,"locations")
+    edit(mut s,"branch",path)
+    if assigning {edit(mut s,"assigning","yes")}
+    s.items.clear()
+    let prefix=if path.is_empty() {""} else {"$path / "}
+    for entry in plan.locations(s.project) {
+        if !entry.starts_with(prefix) {continue}
+        let title=entry[prefix.len()..]
+        if title.is_empty() || title.contains(" / ") {continue}
+        s.items.push(Item {id:entry.clone(),name:title.clone()})
+    }
+}
+
+priv fn area_path(parent: str, name: str) -> str {
+    if parent.is_empty() {return name.clone()}
+    "$parent / $name"
+}
+
+fn location_control(mut s: State, op: str,id: u64) -> bool {
+    if op=="locations" || op=="area-assign" {
+        open_locations(mut s,"",op=="area-assign")
+        return true
+    }
+    if s.panel!="locations" {return false}
+    let branch=value(s,"branch")
+    let assigning=value(s,"assigning")=="yes"
+    match op {
+        "area-list"=>{if id<s.items.len() {edit(mut s,"offset","$id")}},
+        "area-branch"=>{
+            if id<s.items.len() {
+                let child=s.items[id].id.clone()
+                open_locations(mut s,child,assigning)
+            }
+        },
+        "area-up"=>{
+            let parts=branch.split(" / ")
+            let parent=if parts.len()==3 {"${parts[0]} / ${parts[1]}"} else if parts.len()==2 {parts[0].clone()} else {""}
+            open_locations(mut s,parent,assigning)
+        },
+        "area-choose"=>{
+            if assigning {
+                if s.selected.is_empty() || branch.is_empty() {s.error="Choose a bid area and select at least one measurement."; return true}
+                let a=plan.Action {op:"assign",ids:s.selected.clone()}
+                a.fields.insert("area",branch)
+                queue(mut s,a)
+            } else {
+                s.report_area=branch
+                if s.tab!="summary" {s.tab="estimate"}
+                panel(mut s,"")
+                scope_report(mut s)
+            }
+        },
+        "area-add" | "area-move"=>{
+            let creating=op=="area-add"
+            let input=value(s,if creating {"child"} else {"path"}).trim().clone()
+            if input.is_empty() {s.error="Enter a name first.";return true}
+            let a=plan.Action {op:if creating {"location"} else {"move-location"}}
+            if !creating {a.fields.insert("from",branch.clone())}
+            a.fields.insert("path",if creating {area_path(branch,input)} else {input})
+            queue(mut s,a)
+        },
+        _=>return false,
+    }
+    true
+}
+
+fn draw_locations(mut v: ui.View<Msg>,s: State) {
+    let branch=value(s,"branch")
+    let assigning=value(s,"assigning")=="yes"
+    let root=branch.is_empty()
+    if !root {button(mut v,s,"parent","Back one level","area-up")}
+    paragraph(mut v,s,"current",if root {"All bid areas"} else {branch.clone()},"ink")
+    if !assigning {
+        let r=plan.delivery_report(s.project,0,s.bid,branch)
+        paragraph(mut v,s,"subtotal","${rpt_scope_label(s)} · ${r.readings.len()} measurements · ${plan.money(r.total)}")
+        button(mut v,s,"choose",if root {"Show all areas"} else {"Show this area and subareas"},"area-choose",0,"primary",true)
+    } else if !root {
+        button(mut v,s,"choose","Assign selection here","area-choose",0,"primary",true)
+    }
+    if !s.items.is_empty() {
+        divider(mut v,s,"branches")
+        let offset=std.num.parse_u64(value(s,"offset")) ?? 0u64
+        let stop=std.num.min(offset+32,s.items.len())
+        if offset>=32 {button(mut v,s,"previous","Previous areas","area-list",offset-32)}
+        for i in offset..stop {
+            button(mut v,s,"entry-$i","${s.items[i].name}   ›","area-branch",i,"",true)
+        }
+        if stop<s.items.len() {button(mut v,s,"next","More areas","area-list",stop)}
+    }
+    if assigning {return}
+    if root || branch.split(" / ").len()<3 {
+        divider(mut v,s,"add-line")
+        field(mut v,s,"child",if root {"New area"} else {"New subarea"},if root {"Building / Level / Room"} else {"Name"})
+        button(mut v,s,"add","Add area","area-add",0,"active")
+    }
+    if !root {
+        divider(mut v,s,"move-line")
+        field(mut v,s,"path","Move or rename this branch","New full path")
+        button(mut v,s,"move","Review move","area-move")
+    }
+}

@@ -81,6 +81,7 @@ priv fn activate(mut s: State, op: str, id: u64) {
         return
     }
     if s.chat.busy && op!="fit" { s.error = "Stop the active request before changing the project."; return }
+    if location_control(mut s,op,id) { return }
     if form_action(mut s,op,id) { return }
     if op.starts_with("tab:") {
         s.tab = op[4..].clone()
@@ -141,6 +142,7 @@ priv fn activate(mut s: State, op: str, id: u64) {
         "menu" | "export" | "tools" | "selection" | "search" | "share-scale" | "import-range" | "rooms" => {
             s.chat_open = false
             panel(mut s,op)
+            if op=="export" && (s.tab=="summary" || s.tab=="estimate") {edit(mut s,"area",s.report_area)}
         },
         "new" | "project" | "condition" | "bid" | "sheet" | "image" | "scale" | "annotation" | "alignment" | "transform" | "assign" | "tiles" => {
             s.chat_open = false
@@ -154,13 +156,21 @@ priv fn activate(mut s: State, op: str, id: u64) {
             if id < s.items.len() { s.argument = s.items[id].id.clone(); s.command = "open" }
         },
         "replace-sheet" => s.command = "replace",
+        "repeat-group"=>panel(mut s,"destination"),
+        "copy-mode" | "link-mode"=>edit(mut s,"linked",if op=="link-mode" {"yes"} else {"no"}),
+        "detach-assembly"=>queue(mut s,plan.Action {op:"detach-assembly",id}),
         "destination" => {
+            let tool=if value(s,"linked")=="yes" {"link-assembly"} else {"place-assembly"}
+            let area=value(s,"area").trim().clone()
+            let problem=plan.location_error(area)
+            if !problem.is_empty() {s.error=problem.clone();return}
             if id!=s.sheet { fit(mut s) }
             s.sheet=id
             s.refresh=true
             scope_report(mut s)
             panel(mut s,"")
-            choose_tool(mut s,"place-assembly")
+            choose_tool(mut s,tool)
+            edit(mut s,"destination-area",area)
             s.status="Click the top-left corner of the new group."
         },
         "agents" => s.command = "grants",

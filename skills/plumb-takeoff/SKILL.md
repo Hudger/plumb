@@ -165,15 +165,17 @@ Useful edits (all take id for one mark or ids for up to 100):
 | simplify | ids only | Removes collinear/consecutive-duplicate points only |
 | assign | fields subset of area, text, repeat, deduct ("yes"/"no") | repeat is a positive integer string |
 | transform | fields with angle (degrees), scale (positive), and/or flip ("horizontal"/"vertical") | Rotate, then scale, then flip about the common bounding-box centre, holes and attachments included; one sheet and bid scope only |
-| place-assembly | ids from one scaled source sheet, sheet = destination, points[0] = new top-left of the selection bounding box | Preserves physical size across scales (sourceScale / destScale) and copies attached openings; the correct way to repeat a group |
+| place-assembly | ids from one scaled source sheet, sheet = destination, points[0] = new top-left of the selection bounding box | Preserves physical size across scales (sourceScale / destScale) and copies attached openings independently |
+| link-assembly | same inputs, optionally fields.area for the destination | Source edits propagate. Before editing originals, inspect placements and show the user all affected sheets and bid areas. Never edit a linked copy directly. |
+| location | fields.path, e.g. "East / Level 2 / Kitchen" | Creates an empty bid area. Moving whole branches and detaching linked groups require a desktop operator. |
 | layer / visibility | fields {"layer": ..., "hidden": "yes"/"no"} / op visibility with id | Hiding never removes cost; hidden conditions reject new draws/counts |
 | sheet | metadata fields (name, repeat, rotation, alignment, image adjustment) | asset is operator-only; repeat multiplies every quantity on the sheet |
 | bid | create with id omitted; fields {"name": ..., "kind": "alternate"/"change"} | accepted is operator-only; creating a bid never accepts it |
 | project | fields subset of name, client, number, estimator, due, notes, markup, tax | status, locked, and unit (once content exists) are rejected for agents |
 
-Common mark fields on draw: fields.area (location label, later used as
-an exact-match filter — counts marks always carry an empty area until an
-assign sets one), fields.text, fields.repeat, fields.deduct,
+Common mark fields on draw: fields.area (also supported by counts; filter
+by a parent to include its subareas, or by a complete leaf path for just
+that room), fields.text, fields.repeat, fields.deduct,
 fields.target, plus top-level bid and parent.
 
 ### 5. Get explicit user review

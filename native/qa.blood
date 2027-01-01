@@ -1,6 +1,6 @@
 namespace studio
 
-const QA_LAST: u64 = 40
+const QA_LAST: u64 = 53
 
 priv fn input(mut scene: ui.Scene<Msg>,mut s: State,ev: ui.Input) {
     scene.input_with(mut s,ev,draw,{mut app,move msg,move cmds =>
@@ -263,7 +263,7 @@ fn qa_turn(mut s: State,mut r: ui.app.Runner<ui.app.Main,Msg>,step: u64) -> bool
             true
         },
         _ => {
-            if s.qa_rooms.is_empty() {return true}
+            if s.qa_rooms.is_empty() && step<=40 {return true}
             match step {
                 33=>{
                     if s.rev!=1 || !s.project.marks.is_empty() {return false}
@@ -296,7 +296,73 @@ fn qa_turn(mut s: State,mut r: ui.app.Runner<ui.app.Main,Msg>,step: u64) -> bool
                     s.command="open"
                     s.argument=s.qa_project.clone()
                 },
-                _=>return s.id==s.qa_project,
+                40=>return s.id==s.qa_project,
+                41=>{
+                    s.selected=[9,16]
+                    update(mut s,.Act("selection",0))
+                },
+                42=>return click(mut slot.session.scene,mut s,root.child("work").child("inspector").child("fields-selection").child("controls").child("row-repeat-group-0")),
+                43=>{
+                    update(mut s,.Act("link-mode",0))
+                    update(mut s,.Edit("area","East / Level 2 / Kitchen"))
+                },
+                44=>{
+                    if !slot.sh.screenshot("target/qa/repeat-group.png") {return false}
+                    update(mut s,.Act("destination",2))
+                },
+                45=>{
+                    if s.sheet!=2 || s.tool!="link-assembly" || s.selected.len()!=2 {return false}
+                    update(mut s,.Pointer("down",270.0,190.0,1.0,false))
+                    if s.command!="apply" {return false}
+                },
+                46=>{
+                    if s.project.placements.len()!=1 || s.selected.is_empty() {return false}
+                    update(mut s,.Act("selection",0))
+                },
+                47=>{
+                    if !slot.sh.screenshot("target/qa/linked.png") {return false}
+                    update(mut s,.Act("trace",9))
+                    let a=plan.Action {op:"assign",ids:[9,16]}
+                    a.fields.insert("repeat","2")
+                    queue(mut s,a)
+                },
+                48=>{
+                    s.command="open"
+                    s.argument=s.id.clone()
+                },
+                49=>{
+                    if s.project.placements.len()!=1 || s.project.version!=2 {return false}
+                    let derived=plan.delivery_report(s.project,2,0,"East")
+                    if derived.readings.len()!=2 || derived.total!=plan.report(s.project,1,0,"Kitchen").total {return false}
+                    for m in s.project.marks {if m.link!=0 && m.repeat!=2 {return false}}
+                    update(mut s,.Act("locations",0))
+                    for i in 0..s.items.len() {
+                        if s.items[i].id=="East" {update(mut s,.Act("area-branch",i)); break}
+                    }
+                    if value(s,"branch")!="East" {return false}
+                    update(mut s,.Act("area-branch",0))
+                },
+                50=>{
+                    if value(s,"branch")!="East / Level 2" || !slot.sh.screenshot("target/qa/areas.png") {return false}
+                    update(mut s,.Act("area-choose",0))
+                    if s.tab!="estimate" || s.report.readings.len()!=2 || s.report.total<=0 {return false}
+                },
+                51=>{
+                    if !slot.sh.screenshot("target/qa/rollup.png") {return false}
+                    std.sys.Stdio.eprintln("PASS linked repeat, source update, reopen and bid area subtotal ${plan.money(s.report.total)}")
+                    update(mut s,.Act("tab:takeoff",0))
+                    update(mut s,.Act("detach-assembly",s.project.placements[0].id))
+                },
+                52=>{
+                    if !s.project.placements.is_empty() || plan.report(s.project,2,0,"East").total<=0 {return false}
+                    std.sys.Stdio.eprintln("PASS detach preserves the priced repeat")
+                    update(mut s,.Act("assistant",0))
+                },
+                _=>{
+                    if !s.project.placements.is_empty() || s.sheet!=1 {return false}
+                    s.chat_open=false
+                    fit(mut s)
+                },
             }
             true
         }

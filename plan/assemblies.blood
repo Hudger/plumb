@@ -187,10 +187,21 @@ priv fn as_scale_holes(holes: Vec<Vec<Point>>, min_x: f64, min_y: f64, anchor: P
     out
 }
 
-/// Place selected marks and their attached children on another sheet as a
-/// reusable typical group. Returns an empty string on success. On rejection
-/// the project is left unchanged.
+/// Place selected marks and their attached children on another sheet as an
+/// independent copy. Returns an empty string on success. On rejection the
+/// project is left unchanged.
 pub fn place_assembly(mut p: Project, a: Action) -> str {
+    as_place(mut p, a, false)
+}
+
+/// Place selected marks as a persistent linked placement. Each destination
+/// mark keeps its source identity and follows later source edits. The source
+/// marks stay canonical and are not modified.
+pub fn link_assembly(mut p: Project, a: Action) -> str {
+    as_place(mut p, a, true)
+}
+
+priv fn as_place(mut p: Project, a: Action, linked: bool) -> str {
     if p.locked {
         return "This project is locked."
     }
@@ -269,6 +280,16 @@ pub fn place_assembly(mut p: Project, a: Action) -> str {
         cursor += 1
     }
     let count = nodes.len()
+    if linked {
+        let ri: u64 = 0
+        while ri < count {
+            let src_m = p.marks[node_pos[ri]]
+            if src_m.link != 0 || src_m.source != 0 {
+                return "Recursive placement links are not supported; linked sources cannot be recursive."
+            }
+            ri += 1
+        }
+    }
     if p.next == 0 || p.next >= 999999999 {
         return "Unsupported project format."
     }
@@ -371,6 +392,8 @@ pub fn place_assembly(mut p: Project, a: Action) -> str {
         t += 1
     }
 
+    let placement_id = p.next
+    let branch=a.fields.get("area") ?? ""
     let w: u64 = 0
     while w < count {
         let mi = node_pos[w]
@@ -382,6 +405,8 @@ pub fn place_assembly(mut p: Project, a: Action) -> str {
         }
         let new_points = as_scale_points(p.marks[mi].points, min_x, min_y, anchor, ratio)
         let new_holes = as_scale_holes(p.marks[mi].holes, min_x, min_y, anchor, ratio)
+        let link_id = if linked { placement_id } else { 0 }
+        let origin_id = if linked { nodes[w] } else { 0 }
         let copy = Mark {
             id: p.next + w,
             sheet: dest_id,
@@ -390,16 +415,32 @@ pub fn place_assembly(mut p: Project, a: Action) -> str {
             points: new_points,
             holes: new_holes,
             parent: new_parent,
-            area: p.marks[mi].area.clone(),
+            area: if branch.is_empty() {p.marks[mi].area.clone()} else {branch.clone()},
             text: p.marks[mi].text.clone(),
             repeat: p.marks[mi].repeat,
             deduct: p.marks[mi].deduct,
             bid: p.marks[mi].bid,
             target: p.marks[mi].target,
+            link: link_id,
+            source: origin_id,
         }
         p.marks.push(move copy)
         w += 1
     }
     p.next = p.next + count
+    if linked {
+        p.placements.push(Placement {
+            id: placement_id,
+            roots: a.ids.clone(),
+            sourceSheet: source_id,
+            destSheet: dest_id,
+            originX: min_x,
+            originY: min_y,
+            anchorX: anchor.x,
+            anchorY: anchor.y,
+            area: branch.clone(),
+        })
+        p.version = 2
+    }
     ""
 }
