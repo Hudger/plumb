@@ -25,6 +25,9 @@ A standalone checkout must build using only public dependencies.
 - `bun site/build.mjs` renders the Blood Web showcase into `target/site/`.
   Check its tour and install links at desktop and phone widths. Only those
   public assets belong on the `plumb-site` Worker at `plumb.hudger.com`.
+  Keep the downloadable trade projects, PDFs and workbooks generated from
+  `site/detail.blood`. Restore each fictional project in a disposable profile
+  and reconcile its report with the page before publishing new examples.
   Use `bunx wrangler@4.177.0 deploy --dry-run` to check the deployment.
 
 ## Code boundaries
@@ -33,6 +36,8 @@ A standalone checkout must build using only public dependencies.
   reports. Apply mutations through `plan.apply`. Preserve real scale when
   moving between sheets. Money uses integer cents. Test geometry against
   independently computed results and verify failed edits leave state intact.
+  Keep workbook formula caches and printable estimates tied to the same
+  report. Check rate changes in a real spreadsheet reader after formula edits.
 - `native/` owns the Blood UI window, forms, gestures and native Loom bindings.
   Keep the `loom_draft/` profile and native tokens in sync. Treat the helper's
   validated SQLite revision as authoritative. Never apply a model draft without

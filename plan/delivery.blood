@@ -1,0 +1,101 @@
+namespace plan
+
+@derive(std.Json)
+struct EstimateRow {
+    name: str
+    code: str
+    qty: str
+    order: str
+    material: str
+    labor: str
+    sub: str
+    total: str
+}
+
+@derive(std.Json)
+struct EstimateDocument {
+    project: str
+    number: str
+    client: str
+    scope: str
+    revision: str
+    subtotal: str
+    markup: str
+    tax: str
+    total: str
+    markupLabel: str
+    taxLabel: str
+    issues: Vec<str>
+    rows: Vec<EstimateRow>
+}
+
+pub fn report_scope(p: Project, sheet: u64, bid: u64, area: str) -> str {
+    if area.len()>240 { return "" }
+    let title=if bid==0 { "Base bid" } else if bid==ACCEPTED_BID { "Base + accepted" } else {
+        for b in p.bids { if b.id==bid { break b.name.clone() } } else { return "" }
+    }
+    if sheet==0 {
+        title.push(" · All sheets")
+    } else {
+        let page=for page in p.sheets { if page.id==sheet { break page.name.clone() } } else { return "" }
+        title.push(" · $page")
+    }
+    if !area.is_empty() { title.push(" · $area") }
+    title
+}
+
+test "room estimates omit other rooms' rates, labels and audit warnings" {
+    let p=sample()
+    let r=delivery_report(p,1,0,"Dining")
+    let scope=report_scope(p,1,0,"Dining")
+    let doc=estimate_document(p,r,scope,1)
+    assert doc.rows.len()==1 && doc.rows[0].name=="White oak"
+    assert doc.issues.is_empty() && doc.total=="$1,587.44"
+    assert !workbook(p,r,scope,1).contains("Porcelain tile")
+    assert !export_csv(p,r).contains("Interior doors")
+    assert report(p,1,0,"Dining").lines.len()==5
+}
+
+pub fn print_estimate(p: Project, r: Report, scope: str, rev: u64) -> str {
+    std.json.encode(estimate_document(p,r,scope,rev))
+}
+
+priv fn estimate_document(p: Project, r: Report, scope: str, rev: u64) -> EstimateDocument {
+    let rows: Vec<EstimateRow>=[]
+    for line in r.lines {
+        if line.marks.is_empty() { continue }
+        let name="Item ${line.condition}"
+        let code=""
+        for c in p.conditions {
+            if c.id!=line.condition { continue }
+            name=c.name.clone()
+            code=c.code.clone()
+            break
+        }
+        rows.push(EstimateRow {
+            name,code,qty:"${number(line.qty)} ${line.unit}",order:"${number(line.order)} ${line.unit}",
+            material:money(line.material),labor:money(line.labor),sub:money(line.sub),total:money(line.total)
+        })
+    }
+    EstimateDocument {
+        project:p.name.clone(),number:p.number.clone(),client:p.client.clone(),scope:scope.clone(),revision:"$rev",
+        subtotal:money(r.subtotal),markup:money(r.markup),tax:money(r.tax),total:money(r.total),
+        markupLabel:"Markup (${number(p.markup)}%)",taxLabel:"Tax (${number(p.tax)}%)",
+        issues:r.issues.clone(),rows
+    }
+}
+
+test "estimate document separates measured quantities, order and actual price" {
+    let p=sample()
+    let r=report(p,0,0,"")
+    let doc=estimate_document(p,r,report_scope(p,0,0,""),43)
+    assert doc.revision=="43" && doc.scope=="Base bid · All sheets"
+    assert doc.rows.len()==5
+    assert doc.rows[0].qty=="480.8 ft²"
+    assert doc.rows[0].order=="519.26 ft²"
+    assert doc.total=="$18,670.59"
+    assert report_scope(p,94,0,"").is_empty()
+    assert report_scope(p,1,402,"").is_empty()
+    let area=report_scope(p,1,ACCEPTED_BID,"Dining")
+    assert area.contains("A101") && area.contains("Dining") && area.contains("accepted")
+}

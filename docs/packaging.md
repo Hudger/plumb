@@ -51,6 +51,7 @@ global tools or pre-existing directories.
 First-party runtime modules:
 
 - `desktop/host.mjs`
+- `desktop/estimate.mjs`
 - `desktop/dialogs.mjs`
 - `desktop/raster.mjs`
 - `desktop/search.mjs`

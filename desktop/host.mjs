@@ -50,7 +50,7 @@ const GUIDE_ENV_ALLOWLIST = [
 const READ_ONLY_ACTIONS = new Set([
   'read', 'form', 'csv', 'tiles', 'search', 'find-symbols', 'suggest',
   'validate', 'sample', 'rate-template', 'exchange', 'sync-choice',
-  'chat-context', 'chat',
+  'chat-context', 'chat', 'workbook', 'estimate-pdf', 'page-range',
 ]);
 
 const RENDER_MODES = new Set(['base', 'both', 'revision']);
@@ -954,11 +954,16 @@ async function handleImport(req) {
   if (pages === null) return { status: 'cancelled' };
   if (pages.length === 0) fail('No plan pages were found');
   const runFn = await getRun();
+  const selection = runFn({action:{op:'page-range',id:pages.length,fields:{range:fieldString(req,'range')}}});
+  if (selection.error) fail(selection.error);
+  const selected = JSON.parse(selection.body);
+  if (!Array.isArray(selected) || !selected.length) fail('Choose at least one drawing.');
   const record = store.read(id);
+  if (record.rev !== rev) fail('The project changed. Reopen it before importing.');
   let project = record.project;
   const assets = {};
-  for (const rawPage of pages) {
-    const page = normalizeDecodedPage(rawPage);
+  for (const number of selected) {
+    const page = normalizeDecodedPage(pages[number-1]);
     const key = crypto.randomUUID();
     assets[key] = { src: page.src, text: page.text, words: page.words };
     const output = stepAction(runFn, project, {
@@ -1021,17 +1026,12 @@ async function handleReplace(req) {
 async function handleExportCsv(req) {
   ensureStore();
   const runFn = await getRun();
-  let project = null;
-  let id = '';
-  if (isPlainObject(req.project)) {
-    project = req.project;
-    id = typeof req.id === 'string' ? req.id : '';
-  } else {
-    id = requireCurrentOrReqId(req);
-    project = store.read(id).project;
-  }
+  const id = requireCurrentOrReqId(req);
+  const {project,rev} = store.read(id);
+  const expected = parseOptionalRevision(req);
+  if (expected !== null && rev !== expected) fail('Reopen the latest revision before exporting.');
   let contents;
-  if (typeof req.argument === 'string' && req.argument.length > 0) {
+  if (qa && typeof req.argument === 'string' && req.argument.length > 0) {
     contents = req.argument;
   } else {
     if (!project) fail('Project is required');
@@ -1051,8 +1051,31 @@ async function handleExportCsv(req) {
   const defaultName = `${sanitizeFileName(project && project.name, 'Plumb', 100)}.csv`;
   const destination = await saveDestination(req, 'csv', defaultName, 'Export CSV');
   if (!destination) return { status: 'cancelled' };
+  if (store.read(id).rev !== rev) fail('The estimate changed. Reopen it and export again.');
   writeOutputFile(destination, Buffer.from(contents, 'utf8'));
   return { path: path.resolve(destination) };
+}
+
+async function handleEstimate(req) {
+  ensureStore();
+  const id = requireId(req);
+  const rev = parseRevision(req);
+  const sheet = parseSheet(req, {positive:false});
+  const bid = parseInteger(req.bid ?? 0, 'bid');
+  const runFn = await getRun();
+  const record = store.read(id);
+  if (record.rev !== rev) fail('Reopen the latest revision before exporting.');
+  const result = runFn({project:record.project, action:{op:req.op,id:rev}, view:{sheet,bid,area:fieldString(req,'area')}});
+  if (result.error || !result.body) fail(result.error || 'The estimate is empty.');
+  const workbook = req.op === 'workbook';
+  const extension = workbook ? 'xml' : 'pdf';
+  const file = `${sanitizeFileName(record.project.name,'Plumb',90)} - Estimate r${rev}.${extension}`;
+  const destination = await saveDestination(req,extension,file,workbook ? 'Save estimate workbook' : 'Save estimate PDF');
+  if (!destination) return {status:'cancelled'};
+  const bytes = workbook ? Buffer.from(result.body,'utf8') : (await import('./estimate.mjs')).estimatePdf(JSON.parse(result.body));
+  if (store.read(id).rev !== rev) fail('The estimate changed. Reopen it and export again.');
+  writeOutputFile(destination,bytes);
+  return {path:path.resolve(destination)};
 }
 
 async function resolveBackupProject(req) {
@@ -1517,6 +1540,8 @@ async function dispatch(req) {
     case 'export-pdf': return handleExportImage(req, 'pdf');
     case 'export-csv':
     case 'csv': return handleExportCsv(req);
+    case 'workbook':
+    case 'estimate-pdf': return handleEstimate(req);
     case 'backup':
     case 'export-bundle':
     case 'save-package': return handleBackup(req);

@@ -40,18 +40,20 @@ The sample opens with three drawings, six interior doors and an **$18,670.59** b
 
 | Task | Tools |
 | --- | --- |
-| Prepare sheets | Import PDFs, PNGs, JPEGs and TIFFs. Replace a plan, straighten a scan, adjust contrast, find text and calibrate against a known distance. |
+| Prepare sheets | Import PDFs, PNGs, JPEGs and TIFFs. Choose **File → Import selected pages** for a range like `1, 3-5, 8`. Replace a plan, straighten a scan, adjust contrast, find text and calibrate against a known distance. |
 | Measure | Trace lengths and three-point arcs, outline areas, cut holes, draw circles and count fixtures. Review repeated symbols before adding them. |
 | Organize | Assign locations, split quantities across phase zones and repeat a group on a differently scaled sheet. Shift-click or box-select marks to move, mirror, resize or rotate together. |
 | Review | Check missing rates and unverified scales. Compare drawing revisions and restore a saved project revision without erasing later work. |
 | Price | Separate base work, alternates and change orders. Track measured and order quantities, labor, materials and subcontracts. Review the accepted scope before handoff. |
-| Deliver | Export a marked drawing as PDF or PNG, send quantities and prices as CSV, or save the whole project or current sheet as a `.plumb` package. |
+| Deliver | Export a marked drawing as PDF or PNG. Send an itemized estimate as a PDF, editable workbook or CSV. Save the whole project or current sheet as a `.plumb` package. |
 
 **Try a tile layout.** Select the kitchen area, open the selection’s **Edit** menu and choose **tiles**. A one-foot grid on this 169.36 ft² floor gives **154 whole tiles and 26 cuts** before reuse. Shift the grid to compare cuts at the edges.
 
 ![One-foot tile grid over the kitchen. Green cells are whole tiles; orange edge pieces need cuts.](docs/readme/tiles.png)
 
 **More worked drawings:** [Landscaping](https://plumb.hudger.com/landscaping) · [Electrical](https://plumb.hudger.com/electrical) · [Fencing](https://plumb.hudger.com/fencing) · [Flooring](https://plumb.hudger.com/flooring)
+
+Open **View measured geometry** on a trade page for the revised drawing, editable project, PDF and spreadsheet. In Plumb, choose **File → Open project → Restore a project package** to open the `.plumb` file as a separate job.
 
 ## Get started
 
@@ -90,6 +92,14 @@ Open **Assistant → Providers** to use a ChatGPT sign-in through Codex, a local
 </details>
 
 [Assistant setup](docs/guide.md) covers credential handling, the Tinker adapter and optional System One classification. For external agents, use the [local MCP server](docs/agents.md) and the [takeoff](skills/plumb-takeoff/SKILL.md) and [audit](skills/plumb-audit/SKILL.md) skills. Give each agent a one-hour, revocable grant for one project. Start read-only. Editing grants support previews and revision-checked writes, not bid approval.
+
+## Hand off an estimate
+
+Select the bid option you want to send. Open **Export** and choose **All sheets** or **Current sheet**. Enter an exact location name to send only that room. For example, `Dining` on Juniper House gives a **$1,587.44** estimate for white oak without listing rates for other rooms. The location filter applies to the estimate PDF, workbook and CSV, not to drawing or project packages.
+
+Use the itemized PDF for a printable estimate. To try different rates and allowances, open the `.xml` workbook in a spreadsheet editor that supports Excel 2003 XML. Formulas recalculate without changing the bid saved in Plumb. Spreadsheet readers have limited numeric precision, so check unusually large estimates against the PDF. Export again after revising the drawing.
+
+**Try it:** export the original Juniper House bid. Change the shaded white oak material rate from $6.75 to $7.75. The new total should be **$19,281.24**, including 12% markup and 5% tax. Labor stays the same.
 
 ## Work with another estimator
 

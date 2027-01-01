@@ -65,6 +65,15 @@ pub fn money(cents: i64) -> str {
 
 /// Group measured quantities by condition and apply waste, rates, markup and tax.
 pub fn report(p: Project, sheet: u64, bid: u64, area: str) -> Report {
+    rp_report(p,sheet,bid,area,false)
+}
+
+/// Handoffs omit unused rates and their audit warnings, including on base bids.
+pub fn delivery_report(p: Project, sheet: u64, bid: u64, area: str) -> Report {
+    rp_report(p,sheet,bid,area,true)
+}
+
+priv fn rp_report(p: Project, sheet: u64, bid: u64, area: str, measured_only: bool) -> Report {
     let readings: Vec<Reading> = []
     let lines: Vec<Line> = []
     let issues: Vec<str> = []
@@ -124,6 +133,13 @@ pub fn report(p: Project, sheet: u64, bid: u64, area: str) -> Report {
         readings.push(reading)
     }
 
+    if measured_only {
+        let active: Vec<Line> = []
+        for line in lines {
+            if !line.marks.is_empty() { active.push(line.clone()) }
+        }
+        lines = move active
+    }
     if readings.is_empty() {
         rp_push_issue(mut issues, "Report is empty: no measured quantities.")
     }
@@ -291,7 +307,7 @@ priv fn rp_cents_from(value: f64) -> i64 {
     rounded.to_i64()
 }
 
-priv fn rp_add_cents(a: i64, b: i64) -> i64 {
+fn rp_add_cents(a: i64, b: i64) -> i64 {
     let sum = std.i64.saturating_add(a, b)
     if sum > RP_MAX_CENTS { return RP_MAX_CENTS }
     if sum < -RP_MAX_CENTS { return -RP_MAX_CENTS }

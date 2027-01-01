@@ -130,6 +130,7 @@ priv fn options(mut v: ui.View<Msg>, s: State) {
         menu_item(mut v,s,"template","New project with these rates")
         menu_item(mut v,s,"project","Project settings")
         menu_item(mut v,s,"import","Import drawings")
+        menu_item(mut v,s,"import-range","Import selected pages")
         menu_item(mut v,s,"search","Find on plans")
         menu_item(mut v,s,"duplicate-project","Duplicate project")
         menu_item(mut v,s,"export","Export files")
@@ -153,8 +154,27 @@ priv fn options(mut v: ui.View<Msg>, s: State) {
         menu_item(mut v,s,"alignment","Align revision")
         menu_item(mut v,s,"legend","Toggle legend")
         menu_item(mut v,s,"mode","Cycle revision view")
+    } else if s.panel=="import-range" {
+        paragraph(mut v,s,"intro","Enter page numbers in the order they appear across the files you choose. Each page is added once, in document order.")
+        field(mut v,s,"range","Pages","1, 3-5, 8")
+        paragraph(mut v,s,"help","Use a hyphen for a range, or leave blank to import all pages.")
+        button(mut v,s,"choose","Choose drawings","import",0,"primary",true)
     } else if s.panel == "export" {
+        text(mut v,s,"estimate-title","Estimate",15.0)
+        let single=value(s,"scope")=="sheet"
+        if s.sheet!=0 {
+            v.row("scope",ui.Box {gap:4.0}) { mut v =>
+                button(mut v,s,"all","All sheets","all-sheets",0,active(!single))
+                button(mut v,s,"page","Current sheet","one-sheet",0,active(single))
+            }
+        }
+        paragraph(mut v,s,"scope-note","${rpt_scope_label(s)} · Revision ${s.rev}")
+        field(mut v,s,"area","Location (optional)","All locations")
+        menu_item(mut v,s,"estimate-pdf","Itemized estimate · PDF")
+        menu_item(mut v,s,"workbook","Editable spreadsheet · XML")
         menu_item(mut v,s,"csv","Quantities and prices · CSV")
+        divider(mut v,s,"delivery-line")
+        text(mut v,s,"plans-title","Drawing and project",15.0)
         menu_item(mut v,s,"export-pdf","Marked drawing · PDF")
         menu_item(mut v,s,"export-png","Marked drawing · PNG")
         menu_item(mut v,s,"backup","Full project package")
@@ -235,7 +255,7 @@ priv fn inspector(mut v: ui.View<Msg>, s: State) {
     v.col("inspector",ui.Box {w:.Fixed {pt:360.0},h:.Fill,pad:ui.Insets.xy(18.0,14.0),gap:12.0}) { mut v =>
         v.row("title",ui.Box {align:.Center}) { mut v =>
             let title=match s.panel {
-                "new"=>"New project", "projects"=>"Projects", "menu"=>"File", "tools"=>"Tools",
+                "new"=>"New project", "projects"=>"Projects", "menu"=>"File", "tools"=>"Tools", "import-range"=>"Import selected pages",
                 "grants"=>"Agent access", "history"=>"Revision history", "review-scope"=>"Scope review",
                 "candidates"=>"Symbol matches", "destination"=>"Repeat group", "share-scale"=>"Apply scale",
                 "proposal"=>"Review draft", "sharing"=>"Shared drive", "selection"=>"Selection",

@@ -3,3 +3,14 @@
   Referrer-Policy: no-referrer
   X-Content-Type-Options: nosniff
   Permissions-Policy: camera=(), microphone=(), geolocation=()
+/*.plumb
+  Content-Type: application/octet-stream
+  Content-Disposition: attachment
+/landscaping.xml
+  Content-Disposition: attachment
+/electrical.xml
+  Content-Disposition: attachment
+/fencing.xml
+  Content-Disposition: attachment
+/flooring.xml
+  Content-Disposition: attachment

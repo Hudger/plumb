@@ -1,6 +1,8 @@
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { Resvg } from '@resvg/resvg-js'
+import { estimatePdf } from '../desktop/estimate.mjs'
 
 const icons = createRequire(import.meta.url)('lucide')
 const out = 'target/site/'
@@ -8,7 +10,7 @@ const read = path => readFileSync(path, 'utf8')
 const copy = (from, name) => copyFileSync(from, out + name)
 mkdirSync(out, { recursive: true })
 const trades = ['landscaping','electrical','fencing','flooring']
-const allowed = new Set(['meadow.webp', ...trades.flatMap(name=>[name+'.html',name+'.webp']), 'index.html', 'site.css', '_headers', 'manrope.woff2', 'manrope-license.txt', 'lucide-license.txt',
+const allowed = new Set(['meadow.webp', ...trades.flatMap(name=>['html','webp','plumb','pdf','xml'].map(ext=>name+'.'+ext)), 'index.html', 'site.css', '_headers', 'manrope.woff2', 'manrope-license.txt', 'lucide-license.txt',
   '404.html','agents.html','takeoff.html','estimating.html','get-started.html','robots.txt','sitemap.xml','juniper.webp','social.jpg','arrow-right.svg',
   'takeoff.png', 'summary.png', 'overlay.png', 'estimate.png', 'conversation.png', 'proposal.png', 'drafting-compass.svg', 'arrow-down.svg', 'arrow-up-right.svg', 'expand.svg'])
 for (const file of readdirSync(out, { withFileTypes: true })) {
@@ -20,6 +22,28 @@ for(const name of ['meadow',...trades]) copy(`site/${name}.webp`,`${name}.webp`)
 copy('site/social.jpg','social.jpg')
 execFileSync('blood', ['build', 'site.main', '-o', 'target/site-build'], { stdio: 'inherit' })
 execFileSync('target/site-build', { stdio: 'inherit' })
+
+// Keep only drafting lines on the paper. The native editor redraws the
+// colored marks from the same coordinates when a project opens.
+for (const name of trades) {
+  const project = JSON.parse(read(`target/${name}-project.json`))
+  const print = JSON.parse(read(`target/${name}-estimate.json`))
+  if (project.sheets.length !== 1 || project.sheets[0].asset !== `${name}-detail` || print.issues.length) throw Error(`Invalid example: ${name}`)
+  const svg = read(`target/${name}-drawing.svg`).replace(/(<svg [^>]+>)/, `$1
+    <style>
+    path,circle{fill:none;stroke:#696770;stroke-width:1.2}
+    .vertex{display:none}.prior{stroke-dasharray:4 4}
+    .dim{stroke:#918c99;stroke-width:0.8}
+    text{fill:#342f37;font-size:15px;font-family:sans-serif;text-anchor:middle}
+    .scale{fill:#342f37}.scale-label{text-anchor:start}
+    </style>`)
+  const spec = new Resvg(svg,{fitTo:{mode:'width',value:1800},background:'white'})
+  if (spec.imagesToResolve().length) throw Error(`Unexpected external image: ${name}`)
+  const src = 'data:image/png;base64,'+spec.render().asPng().toString('base64')
+  const assets = {[project.sheets[0].asset]:{src}}
+  writeFileSync(`${out}${name}.plumb`,JSON.stringify({format:'plumb/1',project,assets}))
+  writeFileSync(`${out}${name}.pdf`,estimatePdf(print))
+}
 
 for (const name of ['takeoff', 'summary', 'overlay', 'estimate', 'conversation', 'proposal']) {
   copy(`docs/readme/${name}.png`, `${name}.png`)

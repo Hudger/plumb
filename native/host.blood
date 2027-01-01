@@ -243,9 +243,11 @@ fn dispatch(mut s: State, mut child: std.sys.IoChild) {
         req.project = s.project.clone()
         req.overlay = artwork(s,s.project,false)
         req.argument = render_mode(s)
-    } else if op == "csv" {
-        req.project = s.project.clone()
-        req.argument = plan.export_csv(s.project,s.report)
+    } else if op=="import" {
+        req.fields.insert("range",value(s,"range"))
+    } else if op=="workbook" || op=="estimate-pdf" || op=="csv" {
+        if value(s,"scope")!="sheet" { req.sheet=0 }
+        req.fields.insert("area",value(s,"area").trim().clone())
     } else if op == "assist" {
         req.fields.insert("task",if s.panel=="condition" { "classify" } else { "review" })
     } else if op == "find" {

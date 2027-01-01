@@ -75,11 +75,32 @@ Computes takeoff quantities and pricing with `plan.report(project, sheet, bid, a
 
 ### `export_csv` (read-only)
 
-Exports the filtered takeoff estimate via `plan.report` and `plan.export_csv`.
+Exports the filtered takeoff estimate via `plan.delivery_report` and `plan.export_csv`.
+Both CSV and workbook exports omit unused conditions and their warnings.
+For one location, supply its exact `area` name (up to 240 UTF-8 bytes).
+An unknown sheet or bid, or a named location with no measured items in
+that scope, returns a tool error rather than a blank quote.
 
 - Inputs: `{ project_id?: string, sheet?: u64, bid?: u64, area?: string }`
 - Returns: `{ project_id, rev, sheet, bid, area, csv }`
 - Side effects: none.
+
+### `export_workbook` (read-only)
+
+Builds an editable SpreadsheetML 2003 workbook from the same filtered report
+as the native estimate. The returned XML is a snapshot, not a live link.
+
+- Inputs: `{ project_id?: string, sheet?: u64, bid?: u64, area?: string }`.
+  Omitted sheet selects all sheets. Omitted bid selects base work. Use
+  `999999999` for base plus accepted options.
+- Returns: `{ project_id, rev, scope, xml }`. The client can save `xml` as a
+  UTF-8 `.xml` spreadsheet. Keep `rev` with the handoff and check the active
+  revision before using the totals.
+- Errors: a missing sheet or bid, invalid arguments or a project guard that
+  doesn't match the grant. No artwork, directory selection or path input.
+- Side effects: none. Neither producing a workbook nor changing its cells
+  updates Plumb. For printable totals use **Export → Itemized estimate**
+  on the desktop; the server never controls a print or save dialog.
 
 ### `tile_layout` (read-only)
 

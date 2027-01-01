@@ -38,5 +38,10 @@ test "field revisions reconcile deductions, separate runs, allowances and counts
         assert r.total==expected[i]
         let html=measured_detail(cases[i])
         assert html.contains(plan.money(expected[i]))
+        assert r.issues.is_empty()
+        assert project.sheets[0].height==420.0
+        for ext in ["plumb","pdf","xml"] {
+            assert html.contains("href=\"/${cases[i].slug}.$ext\"")
+        }
     }
 }

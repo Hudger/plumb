@@ -1,0 +1,187 @@
+namespace plan
+
+// Page selection for one decoded file batch. Numbers are 1-based over every
+// sheet decoded from the batch, in document order.
+
+priv const PAGE_RANGE_MAX_PAGES: u64 = 10000
+priv const PAGE_RANGE_MAX_INPUT_BYTES: u64 = 1024
+
+priv const PG_INVALID: str = "Enter page numbers such as 1, 3-5, 8."
+priv const PG_ZERO: str = "Page numbers start at 1."
+priv const PG_OUT_OF_RANGE: str = "Page number is out of range for this file batch."
+priv const PG_REVERSED: str = "Page range end is before its start."
+
+pub struct PageRange {
+    pub pages: Vec<u64> = []
+    pub error: str = ""
+}
+
+@derive(Copy)
+priv struct PageInterval {
+    start: u64
+    end: u64
+}
+
+priv fn pg_error(message: str) -> PageRange {
+    PageRange {
+        pages: Vec.new<u64>(),
+        error: message.clone(),
+    }
+}
+
+priv fn pg_is_space(b: u8) -> bool {
+    b == 32u8 || b == 9u8
+}
+
+priv fn pg_skip_space(text: str, at: u64) -> u64 {
+    let i = at
+    while i < text.len() && pg_is_space(text.byte(i)) {
+        i += 1
+    }
+    i
+}
+
+// Parse one unsigned number, saturating above PAGE_RANGE_MAX_PAGES instead
+// of overflowing. Every caller checks the result against a total that is
+// already known to be at most PAGE_RANGE_MAX_PAGES, so a saturated value is
+// simply out of range.
+priv fn pg_parse_number(text: str, mut at: u64) -> Option<u64> {
+    let value: u64 = 0
+    let saw_digit = false
+    while at < text.len() {
+        let b = text.byte(at)
+        if b < 48u8 || b > 57u8 {
+            break
+        }
+        saw_digit = true
+        if value <= PAGE_RANGE_MAX_PAGES {
+            value = value * 10 + b.to_u64() - 48
+        }
+        at += 1
+    }
+    if !saw_digit {
+        return .None
+    }
+    .Some(value)
+}
+
+priv fn pg_page_error(value: u64, total: u64) -> str {
+    if value == 0 {
+        return PG_ZERO.clone()
+    }
+    if value > total {
+        return PG_OUT_OF_RANGE.clone()
+    }
+    ""
+}
+
+/// Parse a 1-based page list such as "1, 3-5, 8" over a batch of at most
+/// 10000 decoded pages. Spaces and tabs may surround numbers, commas and
+/// hyphens. Empty or whitespace-only text selects every page. The result is
+/// deduplicated and always in ascending document order, whatever order the
+/// text used. Any problem fails the whole selection: pages is empty and
+/// error explains why. Rejected inputs include page zero, malformed text,
+/// reversed ranges, pages beyond the batch, non-ASCII text, input over
+/// 1024 bytes, an empty batch and a batch over 10000 pages.
+pub fn page_range(text: str, total: u64) -> PageRange {
+    if text.len() > PAGE_RANGE_MAX_INPUT_BYTES {
+        return pg_error("Page range is too long.")
+    }
+    if total > PAGE_RANGE_MAX_PAGES {
+        return pg_error("This file batch has too many pages.")
+    }
+    if total == 0 {
+        return pg_error("This file batch has no pages.")
+    }
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) > 127u8 {
+            return pg_error("Page range must use only ASCII characters.")
+        }
+        i += 1
+    }
+
+    let pos = pg_skip_space(text, 0)
+    if pos == text.len() {
+        let pages: Vec<u64> = Vec.with_capacity<u64>(total)
+        let page: u64 = 1
+        while page <= total {
+            pages.push(page)
+            page += 1
+        }
+        return PageRange { pages }
+    }
+
+    let intervals: Vec<PageInterval> = []
+    while pos < text.len() {
+        let .Some(first) = pg_parse_number(text, mut pos) else {
+            return pg_error(PG_INVALID)
+        }
+        let first_error = pg_page_error(first, total)
+        if !first_error.is_empty() {
+            return pg_error(first_error)
+        }
+
+        let last = first
+        pos = pg_skip_space(text, pos)
+        if pos < text.len() && text.byte(pos) == 45u8 {
+            pos += 1
+            pos = pg_skip_space(text, pos)
+            let .Some(end) = pg_parse_number(text, mut pos) else {
+                return pg_error(PG_INVALID)
+            }
+            let end_error = pg_page_error(end, total)
+            if !end_error.is_empty() {
+                return pg_error(end_error)
+            }
+            if end < first {
+                return pg_error(PG_REVERSED)
+            }
+            last = end
+        }
+        intervals.push(PageInterval { start: first, end: last })
+
+        pos = pg_skip_space(text, pos)
+        if pos == text.len() {
+            break
+        }
+        if text.byte(pos) != 44u8 {
+            return pg_error(PG_INVALID)
+        }
+        pos += 1
+        pos = pg_skip_space(text, pos)
+        if pos == text.len() {
+            return pg_error(PG_INVALID)
+        }
+    }
+
+    intervals.sort_by { a, b =>
+        if a.start != b.start {
+            a.start.cmp(b.start)
+        } else {
+            a.end.cmp(b.end)
+        }
+    }
+
+    // Merge overlapping or adjacent intervals before expanding, so repeated
+    // wide ranges cost one pass over the selected pages, never more.
+    let pages: Vec<u64> = Vec.with_capacity<u64>(total)
+    let index: u64 = 0
+    while index < intervals.len() {
+        let start = intervals[index].start
+        let end = intervals[index].end
+        index += 1
+        while index < intervals.len() && intervals[index].start <= end + 1 {
+            if intervals[index].end > end {
+                end = intervals[index].end
+            }
+            index += 1
+        }
+        let page = start
+        while page <= end {
+            pages.push(page)
+            page += 1
+        }
+    }
+    PageRange { pages }
+}
