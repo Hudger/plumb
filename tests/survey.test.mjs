@@ -92,6 +92,29 @@ test('measure, repair invalid output and audit a corrected proposal without trus
   expect(draft.summary).toContain('$300.00')
 })
 
+test('a shared room edge prompts the checker and remains visible after an unqualified acceptance',async()=>{
+  const region=(area,top,bottom)=>({kind:'area',condition:'Carpet',area,
+    points:[{x:544,y:top},{x:690,y:top},{x:690,y:bottom},{x:544,y:bottom}]})
+  const original=answer([region('Study',190,287),region('Bedroom',287,397)])
+  const fixed=answer([region('Study',190,286),region('Bedroom',294,394)])
+  for (const check of ['{"accept":true}',fixed]) {
+    const {input,sent,record}=fixture()
+    record.project.sheets[1].scale=0.1
+    input.request=async data=>{sent.push(data);return {text:sent.length===1?original:check}}
+    const draft=await survey(input)
+    expect(sent[1].context).toContain('Study and Bedroom share an edge')
+    if (check===fixed) {
+      expect(draft.notes).toBe('')
+      expect(draft.summary).toContain('286.16 ft²')
+    } else {
+      expect(draft.notes).toContain('Sheet 2 · Local check: Study and Bedroom')
+      expect(draft.summary).toContain('302.22 ft²')
+      expect(draft.summary).toContain('check both inside faces')
+    }
+    expect(record.project.marks).toHaveLength(0)
+  }
+})
+
 test('one malformed check may be retried against the original draft and readings',async()=>{
   const {input,sent}=fixture()
   const sequence=[answer([tree]),answer([{...tree,material:250}]),answer([{...tree,points:[{x:101,y:209}]}])]

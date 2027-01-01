@@ -34,6 +34,7 @@ pub struct Output {
     pub error: str = ""
     pub body: str = ""
     pub readings: str = ""
+    pub partitionCheck: str = ""
     pub csv: str = ""
     pub report: plan.Report = plan.Report {}
 }
@@ -84,7 +85,8 @@ pub fn run(move req: Input) -> Output {
     if a.op=="full-takeoff" {
         let result=full_takeoff(p,a.bid,a.fields.get("json") ?? "")
         let readings=if result.error.is_empty() {survey_readings(result.project,p.marks.len())} else {""}
-        return Output {project:result.project,error:result.error,body:result.summary,readings}
+        let partitionCheck=if result.error.is_empty() {partition_check(result.project,p.marks.len())} else {""}
+        return Output {project:result.project,error:result.error,body:result.summary,readings,partitionCheck}
     }
     if a.op == "trace-rooms" {
         let result=trace_rooms(p,a,req.rows)

@@ -106,6 +106,9 @@ the kitchen cabinets along the north and west walls. Exclude the island
 and tall unit. The two cabinet legs measure 8.8 and 9 ft. Inspect each of
 the six door points at the opening, not the nearby door tag. A break in a
 wall line can also be a window, and two wall faces can mark a single door.
+Plumb flags the first exact shared edge it finds between two differently
+named areas on each sheet. This is a prompt to check the wall faces, not
+an automatic deduction. It will not detect partial or offset boundaries.
 Compare the bedroom measurement with the [partition allowance](sample.md#check-the-bedroom-partition).
 
 ## Trace a drawing

@@ -36,3 +36,30 @@ fn survey_readings(p:plan.Project,start:u64) -> str {
     }
     out
 }
+
+// A shared edge is legitimate in an open plan. Ask for a wall-face check;
+// never subtract an assumed partition thickness from the user's quantities.
+fn partition_check(p: plan.Project, start: u64) -> str {
+    let edges: std.Map<str,u64> = std.Map.new()
+    for i in start..p.marks.len() {
+        let mark = p.marks[i]
+        if mark.kind != "area" || mark.area.is_empty() { continue }
+        for j in 0..mark.points.len() {
+            let a = mark.points[j]
+            let b = mark.points[(j + 1) % mark.points.len()]
+            let forward = a.x < b.x || (a.x == b.x && a.y < b.y)
+            let pair: Vec<plan.Point> = if forward { [a,b] } else { [b,a] }
+            let key = "${mark.sheet}:${std.json.encode(pair)}"
+            let index = edges.get(key) ?? i
+            if index != i {
+                let other = p.marks[index]
+                if other.area != mark.area {
+                    return "${other.area} and ${mark.area} share an edge. If a wall separates them, check both inside faces and exclude the partition."
+                }
+            } else {
+                edges.insert(key,i)
+            }
+        }
+    }
+    ""
+}
