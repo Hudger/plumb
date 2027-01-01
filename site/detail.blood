@@ -23,6 +23,12 @@ priv fn piece(name:str,material:u64,labor:u64) -> plan.Condition {
 
 fn field_detail(t:Trade) -> plan.Project {
     let p=trade_project(t)
+    p.number="${t.name} 02"
+    p.client="Example project"
+    p.notes="Fictional project for practicing takeoff. Check all rates before use."
+    p.sheets[0].asset="${t.slug}-detail"
+    p.sheets[0].name="${t.name} · Revised scope"
+    p.sheets[0].height=420.0
     p.marks.clear()
     p.next=5
     if t.slug=="landscaping" {
@@ -108,7 +114,7 @@ priv fn dimensions(slug:str) -> str {
     }
 }
 
-priv fn field_drawing(t:Trade,p:plan.Project) -> str {
+fn field_drawing(t:Trade,p:plan.Project) -> str {
     let shapes=""
     let nodes=""
     for m in p.marks {
@@ -128,7 +134,7 @@ priv fn field_drawing(t:Trade,p:plan.Project) -> str {
     }
     let step:u64=if t.slug=="landscaping" {100} else {50}
     """
-    <svg class="drawing ${t.slug}" viewBox="0 0 600 420" role="img" aria-label="Dimensioned ${t.name} plan with measured runs and counts">
+    <svg xmlns="http://www.w3.org/2000/svg" class="drawing ${t.slug}" viewBox="0 0 600 420" role="img" aria-label="Dimensioned ${t.name} plan with measured runs and counts">
       $shapes$nodes${dimensions(t.slug)}
       <path class="scale" d="M60 391v-8h$step v8z"/><text class="scale-label" x="${70+step}" y="393">5 ft</text>
       <text class="sheet-id" x="538" y="393">REV 02</text>
@@ -171,6 +177,11 @@ fn measured_detail(t:Trade) -> str {
           <tfoot><tr><th colspan="3" scope="row">Revised direct cost</th><td>${plan.money(r.total)}</td></tr></tfoot>
         </table>
         <p class="change">$change compared with the original scope.</p>
+        <div class="example-files">
+          <strong>Try this revision</strong>
+          <p>Download the project and choose File → Open project → Restore a project package in Plumb. Or try new rates in the workbook.</p>
+          <div><a href="/${t.slug}.plumb" download>Project</a><a href="/${t.slug}.pdf">Estimate PDF</a><a href="/${t.slug}.xml" download>Workbook</a></div>
+        </div>
       </section>
     </details>
     """
