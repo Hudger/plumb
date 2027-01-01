@@ -48,7 +48,7 @@ All tools are scoped to the single project bound to `PLUMB_TOKEN`. Every tool ac
 Inspects project metadata, counts, sheet summaries (without image data URLs), conditions, bids, and grant scope.
 
 - Inputs: `{ project_id?: string }`
-- Returns: `{ project_id, rev, name, client, number, due, estimator, notes, status, unit, locked, markup, tax, counts, sheets, conditions, bids, locations, placements, access }`. Locations include empty and inferred parent paths. Each linked placement has `id`, source `roots`, `sourceSheet`, `destSheet`, `originX`, `originY`, `anchorX`, `anchorY` and an optional destination `area` override.
+- Returns: `{ project_id, rev, name, client, number, due, estimator, notes, status, unit, locked, markup, tax, counts, sheets, conditions, bids, locations, placements, views, access }`. Locations include empty and inferred parent paths. Each linked placement has `id`, source `roots`, `sourceSheet`, `destSheet`, `originX`, `originY`, `anchorX`, `anchorY` and an optional destination `area` override. Each saved view contains `id`, `name`, `sheet`, `zoom`, `pan_x` and `pan_y`. Personal back/forward history and open review windows are not exposed.
 - Side effects: none.
 
 ### `inspect_marks` (read-only)
@@ -169,8 +169,9 @@ Permitted agent action `op` values before acceptance (subject to `plan.apply` va
 - `draw`, `move`, `vertices`, `duplicate`, `reassign`, `split`, `simplify`, `backout`, `assign` (bounded to `ids.len() <= 100` and `points.len() <= 4096`)
 - `counts`: `sheet`, `condition`, optional `bid`, and 1–500 `points`. Adds one count per point in one revision. Preview before applying.
 - `arc`: `sheet`, line `condition`, optional `bid` and three points along the arc in order. `circle`: same, with an area condition, center and radius endpoint. Both create editable vertices.
-- `layer`: `fields.layer` names a group of conditions. `fields.hidden` is `"yes"` to hide them or `"no"` to show them. Visibility does not remove costs.
+- `layer`: `fields.layer` names a group of conditions. Blank layers belong to `General`. Use `fields.hidden` `"yes"` to hide a layer or `"no"` to show it. Alternatively set `fields.mode` to `"only"` to isolate one existing layer, or `"all"` to show every layer. Visibility does not remove costs.
 - `location`: `fields.path` creates a named bid area even without marks. Use `fields.area` on `draw`, `counts` or `assign` to put marks in a branch.
+- `add-view`: supply `sheet` and a new `fields.name` (1–80 UTF-8 bytes, single line). Optional strings `fields.zoom` (0.1–64, default 1), `fields.pan_x` and `fields.pan_y` (sheet units relative to center, default 0, absolute limit 50000) set the camera. A project can hold up to 200 views. Creating a view does not navigate the desktop.
 - `place-assembly`: `ids` of up to 100 measurements on one calibrated source sheet, destination `sheet`, and one point in `points` for the new top-left corner. Copies include attached openings and preserve physical dimensions. Supply `fields.area` to override source locations.
 - `link-assembly`: same arguments, but changes to the source measurements or sheet scales propagate to all linked repeats. A destination area override stays local to the repeat. Recursive links, direct edits to derived marks and changes that would put any copy outside its drawing are rejected atomically. The first link upgrades the project document to version 2. A single-sheet exchange without its source keeps detached geometry.
 - `transform`: `ids` of up to 100 marks on one sheet and bid scope, with `fields.angle` (degrees), `fields.scale` (a positive factor), and/or `fields.flip` (`"horizontal"` or `"vertical"`); at least one non-empty field is required. The mark or marks rotate, then scale, then flip about the centre of their common bounding box, including holes and attached openings. Locked, hidden, out-of-sheet, and unsupported results are rejected without changes.
@@ -181,6 +182,7 @@ Rejected via agents (operator-only in Plumb desktop):
 |---|---|---|
 | Destructive | `join-paths`, `delete`, `delete-project`, `archive`, `unarchive`, `restore`, `purge` | Open the project in Plumb desktop to join paths, delete marks or archive/restore projects. |
 | Group changes | `detach-assembly`, `move-location` | Select a linked copy and detach the group, or move an area and its descendants from Bid areas. Both require confirmation. |
+| Saved views | `remove-view`, `add-view` with an existing name | Use More → Saved views and history to confirm replacement or removal. |
 | Imports / asset writes | `add-sheet`, `sheet.fields.asset`, `import`, `upload`, `asset` | Import PDF, TIFF, PNG, or JPEG plans in Plumb desktop. |
 | Sheet preparation | `replace-sheet`, `share-scale` | Replace a sheet's artwork (keeping or remapping its marks and requiring fresh scale verification) and copy a calibrated scale to other sheets in Plumb desktop. `tile_layout` and `inspect_project` never return sheet artwork. |
 | Sharing / joins | `share`, `join`, `fork`, `sync`, `exchange` | Share a project, join or fork a shared copy, sync a shared project, and prepare sheet packages in Plumb desktop. |

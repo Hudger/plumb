@@ -91,6 +91,18 @@ pub struct Bid {
     pub accepted: bool = false
 }
 
+/// A saved viewport bookmark: local sheet plus camera only. No URLs,
+/// credentials, form text or external references are stored here.
+@derive(std.Json)
+pub struct View {
+    pub id: u64
+    pub name: str
+    pub sheet: u64
+    pub pan_x: f64 = 0.0
+    pub pan_y: f64 = 0.0
+    pub zoom: f64 = 1.0
+}
+
 @derive(std.Json)
 pub struct Project {
     pub version: u64 = 1
@@ -114,6 +126,8 @@ pub struct Project {
     pub locations: Vec<str> = []
     @std.Json(omit_empty)
     pub placements: Vec<Placement> = []
+    @std.Json(omit_empty)
+    pub views: Vec<View> = []
 }
 
 @derive(std.Json)

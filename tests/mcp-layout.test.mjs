@@ -420,6 +420,24 @@ async function callTool(dbPath, token, name, arguments_) {
   return replies.get(id).result;
 }
 
+test('an editing grant can create and read a viewport, not replace or remove it', {skip:SKIP_NO_AGENT}, async()=>{
+  const db=path.join(makeTempDir(),'plumb.sqlite')
+  const store=openStore(db)
+  onTestFinished(()=>store.close())
+  const {id}=store.create(makeProject())
+  const {token}=store.issue(id,true,30)
+  const action={op:'add-view',sheet:1,fields:{name:'Kitchen detail',pan_x:'100',pan_y:'30',zoom:'2'}}
+  const create=await callTool(db,token,'apply_action',{expected_rev:1,request_id:'add-detail',action})
+  assert.equal(create.structuredContent.rev,2)
+  const detail=(await callTool(db,token,'inspect_project',{})).structuredContent
+  assert.deepEqual(detail.views,[{id:20,name:'Kitchen detail',sheet:1,pan_x:100,pan_y:30,zoom:2}])
+  for(const denied of [action,{op:'remove-view',id:20}]){
+    const result=await callTool(db,token,'apply_action',{expected_rev:2,request_id:'blocked-'+denied.op,action:denied})
+    assert.equal(result.isError,true)
+  }
+  assert.equal(store.read(id).rev,2)
+})
+
 test('linked assembly previews, applies, propagates source edits, and refuses agent detach over stdio', { skip: SKIP_NO_AGENT }, async () => {
   const dbPath = path.join(makeTempDir(), 'plumb.sqlite');
   const store = openStore(dbPath);

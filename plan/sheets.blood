@@ -105,6 +105,8 @@ pub fn exchange_sheets(p: Project, ids: Vec<u64>) -> Project {
     if !valid {
         draft.sheets = []
         draft.marks = []
+        draft.views = []
+        draft.placements = []
         return draft
     }
     let kept: std.Set<u64> = std.Set.new()
@@ -132,9 +134,16 @@ pub fn exchange_sheets(p: Project, ids: Vec<u64>) -> Project {
         }
         marks.push(m.clone())
     }
+    let views: Vec<View> = []
+    for i in 0..p.views.len() {
+        let v = p.views[i]
+        if !kept.contains(v.sheet) { continue }
+        views.push(v.clone())
+    }
     draft.sheets = sheets
     draft.marks = marks
     linked_prune_exchange(mut draft)
+    draft.views = move views
     draft
 }
 
@@ -185,6 +194,11 @@ priv fn sh_replace_sheet(mut p: Project, a: Action) -> str {
     draft.sheets[index].height = new_h
     draft.sheets[index].ppi = new_ppi
     draft.sheets[index].verified = false
+    for view in mut draft.views {
+        if view.sheet!=page.id {continue}
+        view.pan_x=std.num.clamp(view.pan_x*rw,-50000.0,50000.0)
+        view.pan_y=std.num.clamp(view.pan_y*rh,-50000.0,50000.0)
+    }
     if same_aspect {
         if page.scale > 0.0 {
             draft.sheets[index].scale = page.scale / rw

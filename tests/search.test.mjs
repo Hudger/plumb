@@ -109,6 +109,24 @@ function drawGlyph(ctx, ox, oy) {
   for (const [dx, dy] of GLYPH) ctx.fillRect(ox + dx, oy + dy, 1, 1);
 }
 
+test("detail callouts are unique, internal and read-only until reviewed", async () => {
+  const store = openTestStore();
+  const src = makePng(8, 8);
+  const sheets = ["A101", "A501 · Wall section", "S102 First", "S102 Revised"]
+    .map((name,i) => makeSheet({name,id:i+1,asset:`page-${i}`}));
+  const assets = Object.fromEntries(sheets.map(s => [s.asset, {src}]));
+  assets["page-0"].words = ["A101","2/A501","A501","S102","https://example.org/A501","A5010","A501"]
+    .map((text,i) => ({text,x:[10,30,31,50,60,80,2000][i],y:40,w:24,h:10}));
+  const {id,rev} = store.create(makeProject({sheets}),assets);
+  const req = {op:"detail-links",id,rev,sheet:1};
+  const {hits} = await search({store,run},req);
+  assert.deepEqual(hits,[{sheet:1,target:2,name:"A501",points:[{x:42,y:45}]}]);
+  assert.equal(store.read(id).rev,rev);
+  assert.equal(store.read(id).project.marks.length,0);
+  await assert.rejects(search({store,run},{...req,rev:rev+1}),/Stale/);
+  await assert.rejects(search({store,run},{...req,sheet:2}),/positioned PDF text/);
+});
+
 test("find searches PDF word boxes across sheets in original page coordinates", async () => {
   const store = openTestStore();
   const png = makePng(8, 8);

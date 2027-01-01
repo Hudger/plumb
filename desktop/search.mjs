@@ -4,7 +4,7 @@
 //
 // Contract:
 //   search({ store, run }, req) -> Promise<result>
-//   req.op: "find" | "symbols" | "suggest-sheet" | "trace-rooms"
+//   req.op: "find" | "symbols" | "suggest-sheet" | "trace-rooms" | "detail-links"
 //   req.id: project id; req.rev: expected project revision (stale rejected)
 //   req.sheet: numeric sheet id (0 = all sheets for "find")
 //   req.argument: search text for "find"
@@ -432,6 +432,27 @@ async function findSymbols({ store, run }, project, projectId, req) {
   };
 }
 
+async function detailLinks(store, run, project, req) {
+  const sheet = findSheet(project, parseSheetId(req.sheet, true));
+  const { words } = await loadAsset(store, req.id, sheet);
+  if (!Array.isArray(words) || !words.length) throw Error("This sheet has no positioned PDF text.");
+  if (words.length > MAX_WORDS_PER_SHEET) throw Error("Too many words to scan on this sheet.");
+  const rows = [], points = [];
+  for (const word of words) {
+    if (typeof word?.text !== "string" || word.text.length > 20 ||
+        ![word.x,word.y,word.w,word.h].every(Number.isFinite) || word.w <= 0 || word.h <= 0) continue;
+    const point = {x:word.x + word.w/2,y:word.y + word.h/2};
+    if (!finitePoint(point)) continue;
+    rows.push(word.text);
+    points.push(point);
+  }
+  const result = run({project, rows, action:{op:"detail-links",sheet:sheet.id,bid:req.bid??0,points}});
+  if (result.error) throw Error(result.error);
+  if ((await store.read(req.id)).rev !== req.rev) throw Error("The drawing changed. Scan again.");
+  const hits = JSON.parse(result.body);
+  return {hits,status:hits.length ? `Review ${hits.length} possible links.` : "No new sheet references found."};
+}
+
 async function suggestSheet({ store, run }, project, projectId, req) {
   const sheetId = parseSheetId(req.sheet, true);
   const sheet = findSheet(project, sheetId);
@@ -538,7 +559,7 @@ export async function search({ store, run }, req) {
   if (!req || typeof req !== "object" || Array.isArray(req)) {
     throw new Error("Invalid search request.");
   }
-  if (req.op !== "find" && req.op !== "symbols" && req.op !== "suggest-sheet" && req.op !== "trace-rooms") {
+  if (!["find","symbols","suggest-sheet","trace-rooms","detail-links"].includes(req.op)) {
     throw new Error("Unsupported search operation.");
   }
 
@@ -550,6 +571,7 @@ export async function search({ store, run }, req) {
 
   const project = record.project;
   const projectId = req.id;
+  if (req.op === "detail-links") return detailLinks(store, run, project, req);
   if (req.op === "trace-rooms") return traceRooms(store, run, project, req);
   if (req.op === "find") return findText({ store, run }, project, projectId, req);
   if (req.op === "symbols") return findSymbols({ store, run }, project, projectId, req);

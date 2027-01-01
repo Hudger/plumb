@@ -196,6 +196,79 @@ priv fn draw_mark(mut p: Project, a: Action) -> str {
     ""
 }
 
+priv const VIEW_MAX: u64 = 200
+priv const VIEW_NAME_MAX: u64 = 80
+
+priv fn view_problem(name: str) -> str {
+    let trimmed = name.trim()
+    if trimmed.is_empty() { return "Enter a name for this view." }
+    if trimmed.len() > VIEW_NAME_MAX { return "Keep view names to 80 characters or fewer." }
+    if trimmed.contains("://") { return "Saved view names cannot contain links." }
+    if trimmed.contains("\n") || trimmed.contains("\r") { return "Saved view names cannot contain line breaks." }
+    ""
+}
+
+priv fn view_sheet_ok(p: Project, sheet: u64) -> bool {
+    for page in p.sheets { if page.id == sheet { return true } }
+    false
+}
+
+pub fn layer_name(raw: str) -> str {
+    let name=raw.trim()
+    if name.is_empty() {"General"} else {name.clone()}
+}
+
+priv fn view_add(mut p: Project, a: Action) -> str {
+    let name = field(a,"name","").trim()
+    let bad = view_problem(name)
+    if !bad.is_empty() { return bad }
+    let sheet = a.sheet
+    if sheet == 0 && a.fields.contains("sheet") { sheet = whole(a,"sheet") }
+    if sheet == 0 || sheet >= 999999999 { return "Select a sheet for this view." }
+    if !view_sheet_ok(p,sheet) { return "Saved view sheet not found." }
+    let pan_x=real(a,"pan_x")
+    let pan_y=real(a,"pan_y")
+    let zoom=real(a,"zoom",1.0)
+    if pan_x == -1.0e20 || pan_y == -1.0e20 || zoom == -1.0e20 { return "Saved view position must use numbers." }
+    if !pan_x.is_finite() || !pan_y.is_finite() || !zoom.is_finite() { return "Saved view position must use numbers." }
+    if pan_x.abs() > 50000.0 || pan_y.abs() > 50000.0 { return "Saved view position is outside the sheet." }
+    if zoom < 0.1 || zoom > 64.0 { return "Saved view zoom must be between 0.1 and 64." }
+    for v in mut p.views {
+        if v.name.trim() == name {
+            v.sheet = sheet
+            v.pan_x = pan_x
+            v.pan_y = pan_y
+            v.zoom = zoom
+            return ""
+        }
+    }
+    if p.views.len() >= VIEW_MAX { return "Saved views are limited to 200 per project." }
+    p.views.push(View { id:p.next, name:name.clone(), sheet, pan_x, pan_y, zoom })
+    p.next += 1
+    ""
+}
+
+priv fn view_remove(mut p: Project, a: Action) -> str {
+    if a.id != 0 {
+        let at = p.views.len()
+        for i in 0..p.views.len() { if p.views[i].id == a.id { at = i } }
+        if at >= p.views.len() { return "Saved view not found." }
+        let kept: Vec<View> = []
+        for i in 0..p.views.len() { if i != at { kept.push(p.views[i].clone()) } }
+        p.views = move kept
+        return ""
+    }
+    let name = field(a,"name","").trim()
+    if name.is_empty() { return "Saved view not found." }
+    let at = p.views.len()
+    for i in 0..p.views.len() { if p.views[i].name.trim() == name { at = i } }
+    if at >= p.views.len() { return "Saved view not found." }
+    let kept: Vec<View> = []
+    for i in 0..p.views.len() { if i != at { kept.push(p.views[i].clone()) } }
+    p.views = move kept
+    ""
+}
+
 priv fn change(mut p: Project, a: Action) -> str {
     if a.op == "unlock" {
         p.locked = false
@@ -233,10 +306,18 @@ priv fn change(mut p: Project, a: Action) -> str {
         "sheet" | "add-sheet" | "scale" => sheet_settings(mut p,a),
         "draw" | "arc" | "circle" => draw_mark(mut p,a),
         "layer" => {
-            let layer = field(a,"layer")
+            let layer = layer_name(field(a,"layer"))
+            let mode=field(a,"mode")
+            if mode!="" && mode!="only" && mode!="all" {return "Unknown visibility setting."}
+            let matched=false
             for c in mut p.conditions {
-                if c.layer == layer { c.hidden = field(a,"hidden") == "yes" }
+                let member=layer_name(c.layer)==layer
+                if member {matched=true}
+                if mode=="all" {c.hidden=false}
+                else if mode=="only" {c.hidden= !member}
+                else if member {c.hidden=field(a,"hidden")=="yes"}
             }
+            if mode=="only" && !matched {return "Choose an existing layer."}
             ""
         },
         "place-assembly" => place_assembly(mut p,a),
@@ -258,6 +339,8 @@ priv fn change(mut p: Project, a: Action) -> str {
             }
             "Choose a count condition."
         },
+        "add-view" => view_add(mut p,a),
+        "remove-view" => view_remove(mut p,a),
         "move" | "vertices" | "delete" | "duplicate" | "reassign" | "split" | "simplify" | "backout" | "assign" => edit(mut p,a),
         _ => "Unknown operation."
     }

@@ -93,6 +93,7 @@ priv struct AgProjectOut {
     pub counts: AgCounts = AgCounts {}
     pub locations: Vec<str> = []
     pub placements: Vec<plan.Placement> = []
+    pub views: Vec<plan.View> = []
     pub sheets: Vec<AgSheetSummary> = []
     pub conditions: Vec<plan.Condition> = []
     pub bids: Vec<plan.Bid> = []
@@ -391,6 +392,14 @@ priv fn ag_policy_error(p: plan.Project, a: plan.Action, has_project: bool) -> s
         }
         "location" | "draw" | "counts" | "place-assembly" | "link-assembly" | "move" | "vertices" | "duplicate" | "reassign" | "split" | "simplify" | "backout" | "assign" => ""
         "detach-assembly" | "move-location" => "Changing an entire placement or bid area is operator-only. Review it in Plumb desktop."
+        "add-view"=>{
+            let name=(a.fields.get("name") ?? "").trim()
+            for view in p.views {
+                if view.name.trim()==name {return "Replacing a saved view is operator-only. Use a new name."}
+            }
+            ""
+        },
+        "remove-view"=>"Removing a saved view is operator-only.",
         _ => {
             "Action '${a.op}' is not permitted for agents. Use supported non-destructive takeoff ops or Plumb desktop for operator-only actions."
         }
@@ -681,6 +690,7 @@ priv fn ag_run_inspect_project(req: AgRequest) -> AgProjectOut {
         counts: ag_counts(req.project),
         locations: plan.locations(req.project),
         placements: req.project.placements.clone(),
+        views: req.project.views.clone(),
         sheets,
         conditions: req.project.conditions.clone(),
         bids: req.project.bids.clone(),

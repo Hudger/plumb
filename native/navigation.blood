@@ -1,0 +1,258 @@
+namespace studio
+
+// Saved views plus ephemeral navigation history.
+//
+// Project.views holds durable bookmarks with name, sheet, pan and zoom only.
+// No links, credentials, form text or external references are stored there.
+// History in nav_back and nav_forward is window state scoped to the open project id.
+// It never leaves the window and never stores fields, grants or paths.
+// Saved views and detail link jumps share one stack with identical back and forward handling.
+
+priv const NAV_MAX: u64 = 50
+
+priv fn nav_same(a: NavSpot, b: NavSpot) -> bool {
+    if a.sheet != b.sheet { return false }
+    if (a.pan_x - b.pan_x).abs() > 0.000001 { return false }
+    if (a.pan_y - b.pan_y).abs() > 0.000001 { return false }
+    if (a.zoom - b.zoom).abs() > 0.000001 { return false }
+    true
+}
+
+fn nav_current(s: State) -> NavSpot {
+    NavSpot { sheet: s.sheet, pan_x: s.pan_x, pan_y: s.pan_y, zoom: s.zoom }
+}
+
+fn nav_sheet_ok(s: State, sheet: u64) -> bool {
+    for page in s.project.sheets { if page.id == sheet { return true } }
+    false
+}
+
+// Scope history to the open project and drop entries for missing sheets.
+// Call after any project replacement. Forms and credentials are left alone.
+fn nav_scope(mut s: State) {
+    if s.nav_project != s.id {
+        s.nav_back.clear()
+        s.nav_forward.clear()
+        s.nav_project = s.id.clone()
+    }
+    if s.project.sheets.is_empty() {
+        s.nav_back.clear()
+        s.nav_forward.clear()
+        return
+    }
+    let back: Vec<NavSpot> = []
+    for i in 0..s.nav_back.len() {
+        let spot = s.nav_back[i]
+        if nav_sheet_ok(s, spot.sheet) { back.push(spot) }
+    }
+    s.nav_back = move back
+    let fwd: Vec<NavSpot> = []
+    for i in 0..s.nav_forward.len() {
+        let spot = s.nav_forward[i]
+        if nav_sheet_ok(s, spot.sheet) { fwd.push(spot) }
+    }
+    s.nav_forward = move fwd
+}
+
+fn nav_cap(mut s: State) {
+    if s.nav_back.len() <= NAV_MAX { return }
+    let kept: Vec<NavSpot> = []
+    let start = s.nav_back.len() - NAV_MAX
+    for i in start..s.nav_back.len() { kept.push(s.nav_back[i]) }
+    s.nav_back = move kept
+    if s.nav_forward.len() <= NAV_MAX { return }
+    let fwd: Vec<NavSpot> = []
+    let fstart = s.nav_forward.len() - NAV_MAX
+    for i in fstart..s.nav_forward.len() { fwd.push(s.nav_forward[i]) }
+    s.nav_forward = move fwd
+}
+
+// Push the current viewport before a navigation jump.
+// Duplicate pushes are skipped and the forward stack is cleared.
+// Does nothing without an open sheet.
+fn nav_push(mut s: State) {
+    nav_scope(mut s)
+    if s.sheet == 0 { return }
+    if !nav_sheet_ok(s, s.sheet) { return }
+    let cur = nav_current(s)
+    s.nav_forward.clear()
+    if !s.nav_back.is_empty() {
+        let last = s.nav_back[s.nav_back.len() - 1]
+        if nav_same(last, cur) { return }
+    }
+    s.nav_back.push(cur)
+    nav_cap(mut s)
+}
+
+fn nav_apply(mut s: State, spot: NavSpot) {
+    s.sheet = spot.sheet
+    s.pan_x = spot.pan_x
+    s.pan_y = spot.pan_y
+    s.zoom = std.num.clamp(spot.zoom, 0.1, 64.0)
+    s.selected.clear()
+    s.tile_cells.clear()
+    s.points.clear()
+    s.tool = "select"
+    s.tab = "takeoff"
+    panel(mut s, "")
+    scope_report(mut s)
+    s.refresh = true
+}
+
+fn nav_back(mut s: State) -> bool {
+    nav_scope(mut s)
+    if s.nav_back.is_empty() {
+        s.status = "No earlier view."
+        return false
+    }
+    let cur = nav_current(s)
+    let spot = s.nav_back[s.nav_back.len() - 1]
+    let next: Vec<NavSpot> = []
+    for i in 0..s.nav_back.len() - 1 { next.push(s.nav_back[i]) }
+    s.nav_back = move next
+    if s.sheet != 0 {
+        if nav_sheet_ok(s, s.sheet) { s.nav_forward.push(cur) }
+    }
+    nav_apply(mut s, spot)
+    s.status = ""
+    true
+}
+
+fn nav_forward(mut s: State) -> bool {
+    nav_scope(mut s)
+    if s.nav_forward.is_empty() {
+        s.status = "No later view."
+        return false
+    }
+    let cur = nav_current(s)
+    let spot = s.nav_forward[s.nav_forward.len() - 1]
+    let next: Vec<NavSpot> = []
+    for i in 0..s.nav_forward.len() - 1 { next.push(s.nav_forward[i]) }
+    s.nav_forward = move next
+    if s.sheet != 0 {
+        if nav_sheet_ok(s, s.sheet) { s.nav_back.push(cur) }
+    }
+    nav_cap(mut s)
+    nav_apply(mut s, spot)
+    s.status = ""
+    true
+}
+
+// Jump to a saved view. Pushes history first so back returns.
+fn nav_open_view(mut s: State, id: u64) -> bool {
+    nav_scope(mut s)
+    for v in s.project.views {
+        if v.id != id { continue }
+        if !nav_sheet_ok(s, v.sheet) {
+            s.error = "That view points to a sheet that is gone."
+            return false
+        }
+        nav_push(mut s)
+        nav_apply(mut s, NavSpot { sheet: v.sheet, pan_x: v.pan_x, pan_y: v.pan_y, zoom: v.zoom })
+        s.status = v.name.clone()
+        return true
+    }
+    s.error = "Saved view not found."
+    false
+}
+
+// Follow one detail link mark to its target sheet. Same history extent as views.
+fn nav_follow_link(mut s: State, mark_id: u64) -> bool {
+    nav_scope(mut s)
+    for m in s.project.marks {
+        if m.id != mark_id { continue }
+        if m.kind != "link" {
+            s.error = "Select a link mark to follow."
+            return false
+        }
+        if !nav_sheet_ok(s, m.target) {
+            s.error = "Select a link destination."
+            return false
+        }
+        nav_push(mut s)
+        s.sheet = m.target
+        s.selected.clear()
+        s.tile_cells.clear()
+        s.points.clear()
+        s.tool = "select"
+        s.tab = "takeoff"
+        panel(mut s, "")
+        fit(mut s)
+        scope_report(mut s)
+        s.refresh = true
+        s.status = ""
+        return true
+    }
+    s.error = "Select a link mark to follow."
+    false
+}
+
+// The single selected link mark, or 0 when selection is not one link.
+fn nav_selected_link(s: State) -> u64 {
+    if s.selected.len() != 1 { return 0 }
+    let want = s.selected[0]
+    for m in s.project.marks {
+        if m.id == want {
+            if m.kind == "link" { return m.id }
+        }
+    }
+    0
+}
+
+fn nav_link_label(s: State, mark_id: u64) -> str {
+    let target: u64 = 0
+    for m in s.project.marks { if m.id == mark_id { target = m.target } }
+    for page in s.project.sheets {
+        if page.id == target {
+            if page.name.is_empty() { return "Sheet" }
+            return page.name.clone()
+        }
+    }
+    ""
+}
+
+// Build an add-view action from the current camera plus the typed name.
+fn nav_save_action(s: State) -> plan.Action {
+    let name = value(s, "view-name").trim().clone()
+    let a = plan.Action { op: "add-view", sheet: s.sheet }
+    a.fields.insert("name", name.clone())
+    a.fields.insert("pan_x", "${s.pan_x}")
+    a.fields.insert("pan_y", "${s.pan_y}")
+    a.fields.insert("zoom", "${s.zoom}")
+    a
+}
+
+// Views section for the existing More tools menu. Kit controls only.
+fn nav_tools(mut v: ui.View<Msg>, s: State) {
+    text(mut v, s, "views-title", "Saved views", 15.0)
+    v.row("views-nav", ui.Box { gap: 4.0 }) { mut v =>
+        button(mut v, s, "views-back", "Back", "nav-back", 0, if s.nav_back.is_empty() { "" } else { "active" })
+        button(mut v, s, "views-fwd", "Forward", "nav-forward", 0, if s.nav_forward.is_empty() { "" } else { "active" })
+    }
+    if s.sheet != 0 {
+        field(mut v, s, "view-name", "Name this view", "A101 overview")
+        button(mut v, s, "views-save", "Save current view", "view-save", 0, "primary", true)
+    } else {
+        paragraph(mut v, s, "views-nosheet", "Open a sheet to save the current view.")
+    }
+    if s.project.views.is_empty() {
+        paragraph(mut v, s, "views-empty", "No saved views yet. Frame the sheet, name it and save.")
+    } else {
+        for view in s.project.views {
+            v.row("view-${view.id}", ui.Box { align: .Center, gap: 3.0 }) { mut v =>
+                button(mut v, s, "open-${view.id}", view.name, "view-open", view.id, "", true)
+                button(mut v, s, "del-${view.id}", "Delete", "view-delete", view.id)
+            }
+        }
+    }
+}
+
+// Follow affordance for the selection inspector when one link is selected.
+fn nav_selection(mut v: ui.View<Msg>, s: State) {
+    let link = nav_selected_link(s)
+    if link == 0 { return }
+    let label = nav_link_label(s, link)
+    if label.is_empty() { return }
+    paragraph(mut v, s, "link-where", "Links to ${label}.")
+    button(mut v, s, "follow-link", "Follow link", "follow-link", link, "primary", true)
+}

@@ -3,6 +3,7 @@ namespace studio
 @derive(std.Json)
 struct Hit {
     sheet: u64 = 0
+    target: u64 = 0
     name: str = ""
     points: Vec<plan.Point> = []
 }
@@ -132,6 +133,7 @@ fn accept_record(mut s: State, reply: Reply) {
     if !has_condition { s.condition = if s.project.conditions.is_empty() { 0u64 } else { s.project.conditions[0].id } }
     if !has_bid && s.bid!=999999999 { s.bid = 0 }
     scope_report(mut s)
+    nav_scope(mut s)
     s.refresh = true
 }
 
@@ -291,6 +293,13 @@ fn dispatch(mut s: State, mut child: std.sys.IoChild) {
         req.op="new"
         req.project=plan.rate_template(s.project)
     } else if op == "apply" || op == "new" {
+        if s.action.op=="add-view" {
+            for view in s.project.views {
+                if view.name.trim()!=(s.action.fields.get("name") ?? "").trim() {continue}
+                let confirm=call_host(mut child,Request {op:"confirm",argument:"Replace the saved position of ${view.name}?"})
+                if confirm.status!="ok" {s.error=confirm.error.clone();return}
+            }
+        }
         if s.action.op=="detach-assembly" {
             let confirm=call_host(mut child,Request {op:"confirm",argument:"Detach this entire repeat? Its measurements will remain, but future changes to the source will no longer update them."})
             if confirm.status!="ok" {s.error=confirm.error.clone(); return}
@@ -301,8 +310,9 @@ fn dispatch(mut s: State, mut child: std.sys.IoChild) {
             let confirm=call_host(mut child,Request {op:"confirm",argument:"Move $from and all its measurements and subareas to $target across every bid option?"})
             if confirm.status!="ok" { s.error=confirm.error.clone(); return }
         }
-        if s.action.op == "delete" || s.action.op == "join-paths" {
-            let confirm = call_host(mut child,Request {op:"confirm",argument:"Replace or remove the selected measurements? The current version stays in history."})
+        if s.action.op == "delete" || s.action.op == "join-paths" || s.action.op == "remove-view" {
+            let prompt = if s.action.op == "remove-view" { "Delete this saved view? The measurements stay in place." } else { "Replace or remove the selected measurements? The current version stays in history." }
+            let confirm = call_host(mut child,Request {op:"confirm",argument:prompt})
             if confirm.status != "ok" { s.error = confirm.error.clone(); return }
         }
         if op == "apply" { req.project = s.project.clone(); req.op = "save" }
@@ -376,10 +386,11 @@ fn dispatch(mut s: State, mut child: std.sys.IoChild) {
         return
     }
     if !s.error.is_empty() { return }
-    if op=="find" || op=="symbols" {
+    if op=="find" || op=="symbols" || op=="detail-links" {
         s.hits = reply.hits.clone()
         s.points.clear()
-        panel(mut s,if op=="find" { "search" } else { "candidates" })
+        panel(mut s,if op=="symbols" { "candidates" } else { "search" })
+        if op=="detail-links" {edit(mut s,"references","yes")}
         if op=="find" { edit(mut s,"query",req.argument) }
         if op=="symbols" { review_matches(mut s) }
         return
@@ -431,8 +442,18 @@ fn dispatch(mut s: State, mut child: std.sys.IoChild) {
     if op == "list" { s.items = reply.items.clone(); panel(mut s,"projects"); return }
     if !reply.id.is_empty() && reply.rev > 0 {
         let next = s.project.next
+        let keep_layers = op=="apply" && s.panel=="layers" && (s.action.op=="layer" || s.action.op=="visibility")
+        let layers_sel = value(s,"layers-sel")
+        let layers_page = value(s,"layers-page","0")
+        let layers_cpage = value(s,"layers-cpage","0")
         accept_record(mut s,reply)
         if !s.error.is_empty() { return }
+        if keep_layers {
+            panel(mut s,"layers")
+            edit(mut s,"layers-sel",layers_sel)
+            edit(mut s,"layers-page",layers_page)
+            edit(mut s,"layers-cpage",layers_cpage)
+        }
         if op=="approve" {s.tool="select"}
         if op == "apply" && s.action.op == "condition" && s.action.id == 0 { s.condition = next }
         if op=="apply" && s.action.op=="bid" && s.action.id==0 { s.bid=next; scope_report(mut s) }
