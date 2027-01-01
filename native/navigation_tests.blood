@@ -301,6 +301,35 @@ test "tools views offer back, save and per view open and delete" {
     assert scene.slab.shown.find(ui.key("views-save")).is_some()
 }
 
+test "replacement and undo preserve cameras on the same physical detail" {
+    let s=nav_add(nav_state(),"West",1,100.0,-20.0,2.0)
+    let original=s.project.clone()
+    assert nav_open_view(mut s,s.project.views[0].id)
+    activate(mut s,"trace",s.project.marks[0].id)
+    assert s.zoom==1.0
+    assert nav_back(mut s)
+    assert s.pan_x==100.0 && s.zoom==2.0
+    nav_push(mut s)
+    s.pan_y=5.0
+    assert nav_back(mut s)
+    s.reviews=[ReviewWindow {open:true,project:"job-1",sheet:1,pan_x:30.0,pan_y:-5.0,dragging:true}]
+    let a=plan.Action {op:"replace-sheet",sheet:1}
+    a.fields.insert("asset","upscaled")
+    a.fields.insert("width","2400")
+    a.fields.insert("height","1680")
+    let project=original.clone()
+    assert plan.apply(mut project,a)==""
+    accept_record(mut s,Reply {id:"job-1",rev:2,project},"replace")
+    assert s.pan_x==200.0 && s.pan_y== -40.0 && s.zoom==2.0
+    assert s.project.views[0].pan_x==s.pan_x
+    assert s.reviews[0].pan_x==60.0 && s.reviews[0].pan_y== -10.0 && !s.reviews[0].dragging
+    assert nav_forward(mut s)
+    assert s.pan_y==10.0
+    accept_record(mut s,Reply {id:"job-1",rev:3,project:original},"undo")
+    assert nav_back(mut s)
+    assert s.pan_x==100.0 && s.pan_y== -20.0 && s.reviews[0].pan_x==30.0
+}
+
 test "scan and locate a callout before saving a link and following it" {
     let s=nav_state()
     let a=plan.Action {op:"detail-links",sheet:1,points:[plan.Point {x:210.0,y:185.0}]}
@@ -313,6 +342,7 @@ test "scan and locate a callout before saving a link and following it" {
     assert s.command==""
     activate(mut s,"hit",0)
     assert s.sheet==1 && s.zoom==3.0
+    assert s.nav_back.len()==1 && s.nav_back[0].zoom==1.0
     assert s.command==""
     activate(mut s,"add-reference",0)
     assert s.command=="apply"

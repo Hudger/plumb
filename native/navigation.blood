@@ -22,6 +22,34 @@ fn nav_current(s: State) -> NavSpot {
     NavSpot { sheet: s.sheet, pan_x: s.pan_x, pan_y: s.pan_y, zoom: s.zoom }
 }
 
+// Cameras use raw sheet coordinates. A replacement, undo or sync can change
+// the pixel density even though the sheet id and physical scale are stable.
+fn remap_cameras(mut s: State, next: plan.Project) {
+    let sizes: Map<u64,plan.Point>=Map.new()
+    for page in s.project.sheets {
+        sizes.insert(page.id,plan.Point {x:page.width,y:page.height})
+    }
+    for page in next.sheets {
+        let old=sizes.get(page.id) catch {std.NotFound=>continue}
+        if old.x==page.width && old.y==page.height {continue}
+        let dx=page.width/old.x
+        let dy=page.height/old.y
+        if s.sheet==page.id {s.pan_x*=dx;s.pan_y*=dy}
+        for spot in mut s.nav_back {
+            if spot.sheet==page.id {spot.pan_x*=dx;spot.pan_y*=dy}
+        }
+        for spot in mut s.nav_forward {
+            if spot.sheet==page.id {spot.pan_x*=dx;spot.pan_y*=dy}
+        }
+        for review in mut s.reviews {
+            if !review.open || review.sheet!=page.id || review.project!=s.id {continue}
+            review.pan_x*=dx
+            review.pan_y*=dy
+            review.dragging=false
+        }
+    }
+}
+
 fn nav_sheet_ok(s: State, sheet: u64) -> bool {
     for page in s.project.sheets { if page.id == sheet { return true } }
     false

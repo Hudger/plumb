@@ -97,7 +97,7 @@ fn scope_report(mut s: State) {
     }
 }
 
-fn accept_record(mut s: State, reply: Reply) {
+fn accept_record(mut s: State, reply: Reply, op: str) {
     let error = plan.validate(reply.project)
     if !error.is_empty() { s.error = error.clone(); return }
     if reply.id != s.id {
@@ -110,11 +110,22 @@ fn accept_record(mut s: State, reply: Reply) {
         s.tab = "takeoff"
         s.tool = "select"
         fit(mut s)
+    } else {
+        remap_cameras(mut s,reply.project)
+        if op=="apply" && s.action.op=="move-location" {
+            let from=s.action.fields.get("from") ?? ""
+            let target=(s.action.fields.get("path") ?? "").trim()
+            if !from.is_empty() && plan.in_location(s.report_area,from) {
+                s.report_area="$target${s.report_area[from.len()..]}"
+            }
+        }
     }
     s.id = reply.id.clone()
     s.rev = reply.rev
     s.project = reply.project.clone()
-    if !s.report_area.is_empty() && !plan.locations(s.project).contains(s.report_area) { s.report_area="" }
+    if !s.report_area.is_empty() && !plan.locations(s.project).contains(s.report_area) {
+        s.status="The filtered area is no longer present. Choose another under File → Bid areas."
+    }
     s.selected.clear()
     s.tile_cells.clear()
     s.hits.clear()
@@ -446,7 +457,7 @@ fn dispatch(mut s: State, mut child: std.sys.IoChild) {
         let layers_sel = value(s,"layers-sel")
         let layers_page = value(s,"layers-page","0")
         let layers_cpage = value(s,"layers-cpage","0")
-        accept_record(mut s,reply)
+        accept_record(mut s,reply,op)
         if !s.error.is_empty() { return }
         if keep_layers {
             panel(mut s,"layers")

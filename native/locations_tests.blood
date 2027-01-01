@@ -1,5 +1,27 @@
 namespace studio
 
+test "moving an ancestor keeps the selected quote and export scoped" {
+    let p=plan.sample()
+    p.marks[1].area="North / Level 2 / Dining"
+    let s=State {id:"job",project:p.clone(),sheet:1,tab:"estimate",report_area:"North / Level 2"}
+    scope_report(mut s)
+    assert s.report.total==158744
+    open_locations(mut s,"North")
+    edit(mut s,"path","Annex")
+    update(mut s,.Act("area-move",0))
+    assert s.command=="apply"
+    s.command=""
+    let changed=p.clone()
+    assert plan.apply(mut changed,s.action)==""
+    accept_record(mut s,Reply {id:"job",rev:2,project:changed},"apply")
+    assert s.report_area=="Annex / Level 2" && s.report.total==158744
+    update(mut s,.Act("export",0))
+    assert value(s,"area")=="Annex / Level 2"
+    accept_record(mut s,Reply {id:"job",rev:3,project:p},"undo")
+    assert s.report_area=="Annex / Level 2" && s.report.readings.is_empty()
+    assert s.status.contains("no longer present")
+}
+
 test "bid area selector drills down, filters priced work, exports branch and assigns selection" {
     let p=plan.sample()
     p.marks[0].area="House / First / Kitchen"

@@ -118,7 +118,7 @@ priv fn activate(mut s: State, op: str, id: u64) {
             if op == "page" && id != s.sheet { nav_push(mut s) }
             if op == "trace" {
                 for m in s.project.marks {
-                    if m.id == id && m.sheet != s.sheet { nav_push(mut s) }
+                    if m.id == id { nav_push(mut s);break }
                 }
             }
             if op == "scope" { s.bid = id } else { s.tab = "takeoff" }
