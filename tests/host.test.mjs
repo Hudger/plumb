@@ -486,11 +486,20 @@ test('estimate files use the stored revision and requested scope, not caller-sup
     const bad=await req(client,{...data,op:'estimate-pdf',bid:999,fields:{path:pdf}});
     expect(bad.error).toMatch(/existing sheet and bid/);
     expect(fs.existsSync(pdf)).toBe(false);
-    const book=await req(client,{...data,op:'workbook',sheet:1,fields:{path:xml}});
+    for (const op of ['workbook','csv','estimate-pdf']) {
+      const missing=await req(client,{...data,op,fields:{path:xml,area:'Dinign'}});
+      expect(missing.error).toMatch(/No measured items/);
+      expect(fs.existsSync(xml)).toBe(false);
+    }
+    const book=await req(client,{...data,op:'workbook',sheet:1,fields:{path:xml,area:'Dining'}});
     expect(book.path).toBe(xml);
     const contents=fs.readFileSync(xml,'utf8');
     expect(contents).toContain('Juniper House');
     expect(contents).toContain('A101');
+    expect(contents).toContain('Dining');
+    expect(contents).toContain('>1587.44</Data>');
+    expect(contents).not.toContain('Porcelain tile');
+    expect(contents).not.toContain('Interior doors');
     expect(contents).toContain('ss:Formula=');
     expect(contents).not.toContain('Untrusted draft');
     const report=await req(client,{...data,op:'estimate-pdf',fields:{path:pdf}});

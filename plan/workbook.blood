@@ -6,6 +6,19 @@ priv const WB_MAX_WASTE: f64 = 1000.0
 priv const WB_MAX_MARKUP: f64 = 10000.0
 priv const WB_MAX_TAX: f64 = 100.0
 
+/// Keep each calculation in the same range as the integer-cent report.
+priv fn wb_amount(expr: str) -> str {
+    "MAX(-1E16,MIN(1E16,ROUND($expr,2)))"
+}
+
+priv fn wb_formula(expr: str) -> str {
+    "=${wb_amount(expr)}"
+}
+
+priv fn wb_charge(qty: str) -> str {
+    wb_formula("$qty*MAX(0,MIN(1000000,ROUND(RC[-3],2)))")
+}
+
 /// Build a macro-free Excel SpreadsheetML 2003 workbook for a report.
 ///
 /// Money cells contain dollars, while the report stores integer cents. Rates
@@ -84,10 +97,11 @@ pub fn workbook(p: Project, r: Report, scope: str, rev: u64) -> str {
     wb_text_cell(mut body, "Header", "Subcontract $")
     wb_text_cell(mut body, "Header", "Line total $")
     wb_text_cell(mut body, "Header", "Mark IDs")
+    wb_text_cell(mut body, "Header", "Running subtotal")
     wb_row_end(mut body)
     row += 1
 
-    let first_line_row = row
+    let running: i64 = 0
     for i in 0..r.lines.len() {
         let line = r.lines[i]
         let code: str = ""
@@ -117,15 +131,19 @@ pub fn workbook(p: Project, r: Report, scope: str, rev: u64) -> str {
         wb_text_cell(mut body, "Text", line.unit)
         wb_number_cell(mut body, "Number", wb_qty(line.qty))
         wb_number_cell(mut body, "InputPercent", wb_percent(waste, WB_MAX_WASTE))
-        wb_formula_cell(mut body, "Number", "=ROUND(RC[-2]*(1+RC[-1]/100),9)", wb_qty(line.order))
+        wb_formula_cell(mut body, "Number", "=MAX(-1E15,MIN(1E15,ROUND(RC[-2]*(1+MAX(0,MIN(1000,RC[-1]))/100),9)))", wb_qty(line.order))
         wb_number_cell(mut body, "InputCurrency", wb_rate(material_rate))
         wb_number_cell(mut body, "InputCurrency", wb_rate(labor_rate))
         wb_number_cell(mut body, "InputCurrency", wb_rate(sub_rate))
-        wb_formula_cell(mut body, "Currency", "=ROUND(RC[-4]*RC[-3],2)", wb_money(line.material))
-        wb_formula_cell(mut body, "Currency", "=ROUND(RC[-7]*RC[-3],2)", wb_money(line.labor))
-        wb_formula_cell(mut body, "Currency", "=ROUND(RC[-8]*RC[-3],2)", wb_money(line.sub))
-        wb_formula_cell(mut body, "Currency", "=ROUND(SUM(RC[-3]:RC[-1]),2)", wb_money(line.total))
+        wb_formula_cell(mut body, "Currency", wb_charge("RC[-4]"), wb_money(line.material))
+        wb_formula_cell(mut body, "Currency", wb_charge("RC[-7]"), wb_money(line.labor))
+        wb_formula_cell(mut body, "Currency", wb_charge("RC[-8]"), wb_money(line.sub))
+        wb_formula_cell(mut body, "Currency", wb_formula("SUM(RC[-3]:RC[-1])"), wb_money(line.total))
         wb_text_cell(mut body, "Text", wb_marks(line.marks))
+        // Cap each addition before applying the next line (which can deduct).
+        running = rp_add_cents(running,line.total)
+        let step=if i==0 { "RC[-2]" } else { wb_amount("R[-1]C+RC[-2]") }
+        wb_formula_cell(mut body,"Currency","=$step",wb_money(running))
         wb_row_end(mut body)
         row += 1
     }
@@ -135,7 +153,7 @@ pub fn workbook(p: Project, r: Report, scope: str, rev: u64) -> str {
     let subtotal_formula = if r.lines.is_empty() {
         "=0"
     } else {
-        "=ROUND(SUM(R${first_line_row}C14:R${last_line_row}C14),2)"
+        "=R${last_line_row}C16"
     }
     wb_row_start(mut body, 0)
     wb_text_cell(mut body, "Label", "Subtotal")
@@ -144,7 +162,7 @@ pub fn workbook(p: Project, r: Report, scope: str, rev: u64) -> str {
     row += 1
 
     let markup_summary_row = row
-    let markup_formula = "=ROUND(R${subtotal_row}C2*R${markup_input_row}C2/100,2)"
+    let markup_formula = wb_formula("R${subtotal_row}C2*MAX(0,MIN(10000,R${markup_input_row}C2))/100")
     wb_row_start(mut body, 0)
     wb_text_cell(mut body, "Label", "Markup")
     wb_formula_cell(mut body, "Currency", markup_formula, wb_money(r.markup))
@@ -152,14 +170,15 @@ pub fn workbook(p: Project, r: Report, scope: str, rev: u64) -> str {
     row += 1
 
     let tax_summary_row = row
-    let tax_formula = "=ROUND((R${subtotal_row}C2+R${markup_summary_row}C2)*R${tax_input_row}C2/100,2)"
+    let tax_base=wb_amount("R${subtotal_row}C2+R${markup_summary_row}C2")
+    let tax_formula = wb_formula("$tax_base*MAX(0,MIN(100,R${tax_input_row}C2))/100")
     wb_row_start(mut body, 0)
     wb_text_cell(mut body, "Label", "Tax")
     wb_formula_cell(mut body, "Currency", tax_formula, wb_money(r.tax))
     wb_row_end(mut body)
     row += 1
 
-    let total_formula = "=ROUND(R${subtotal_row}C2+R${markup_summary_row}C2+R${tax_summary_row}C2,2)"
+    let total_formula = wb_formula("$tax_base+R${tax_summary_row}C2")
     wb_row_start(mut body, 0)
     wb_text_cell(mut body, "TotalLabel", "Total")
     wb_formula_cell(mut body, "TotalCurrency", total_formula, wb_money(r.total))
@@ -206,10 +225,11 @@ pub fn workbook(p: Project, r: Report, scope: str, rev: u64) -> str {
     out.push_str("<ExcelWorkbook xmlns=\"urn:schemas-microsoft-com:office:excel\"><WindowHeight>12000</WindowHeight><WindowWidth>22000</WindowWidth><WindowTopX>0</WindowTopX><WindowTopY>0</WindowTopY><ProtectStructure>False</ProtectStructure><ProtectWindows>False</ProtectWindows></ExcelWorkbook>\n")
     wb_write_styles(mut out)
     out.push_str("<Worksheet ss:Name=\"Estimate\">\n")
-    out.push_str("<Table ss:ExpandedColumnCount=\"15\" ss:ExpandedRowCount=\"")
+    out.push_str("<Table ss:ExpandedColumnCount=\"16\" ss:ExpandedRowCount=\"")
     out.push_u64(row_count)
     out.push_str("\">\n")
     wb_write_columns(mut out)
+    out.push_str("<Column ss:Hidden=\"1\"/>\n")
     out.push_str(body.into_str_lossy())
     out.push_str("</Table>\n")
     out.push_str("<WorksheetOptions xmlns=\"urn:schemas-microsoft-com:office:excel\"><ProtectObjects>False</ProtectObjects><ProtectScenarios>False</ProtectScenarios></WorksheetOptions>\n")

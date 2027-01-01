@@ -1065,7 +1065,7 @@ async function handleEstimate(req) {
   const runFn = await getRun();
   const record = store.read(id);
   if (record.rev !== rev) fail('Reopen the latest revision before exporting.');
-  const result = runFn({project:record.project, action:{op:req.op,id:rev}, view:{sheet,bid}});
+  const result = runFn({project:record.project, action:{op:req.op,id:rev}, view:{sheet,bid,area:fieldString(req,'area')}});
   if (result.error || !result.body) fail(result.error || 'The estimate is empty.');
   const workbook = req.op === 'workbook';
   const extension = workbook ? 'xml' : 'pdf';

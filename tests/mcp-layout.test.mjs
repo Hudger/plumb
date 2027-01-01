@@ -170,7 +170,10 @@ test('tile layout and spreadsheet export use scoped read-only project data', { s
   const store = openStore(dbPath);
   onTestFinished(() => store.close());
 
-  const p1 = store.create(makeProject({ name: 'Project One' }));
+  const project = makeProject({ name: 'Project One' });
+  project.conditions.push({...project.conditions[0],id:8,name:'Office only'});
+  project.marks.push({...project.marks[0],id:9,condition:8,area:'Office'});
+  const p1 = store.create(project);
   const p2 = store.create(makeProject({ name: 'Project Two' }));
   const readGrant = store.issue(p1.id, false, 30);
 
@@ -182,7 +185,10 @@ test('tile layout and spreadsheet export use scoped read-only project data', { s
   const unknownId = call(lines, 'tile_layout', { mark_id: 3, width: 2.5, height: 2.5, bogus: 1 });
   const missingId = call(lines, 'tile_layout', { mark_id: 999, width: 2.5, height: 2.5 });
   const zeroId = call(lines, 'tile_layout', { mark_id: 3, width: 0, height: 2.5 });
-  const bookId = call(lines, 'export_workbook', { project_id:p1.id, sheet:1 });
+  const bookId = call(lines, 'export_workbook', { project_id:p1.id, sheet:1, area:'Kitchen' });
+  const csvId = call(lines, 'export_csv', { area:'Kitchen' });
+  const badArea = call(lines, 'export_csv', { area:'Kithcen' });
+  const emptyBook = call(lines, 'export_workbook', { area:'Kithcen' });
   const forbidden = call(lines, 'export_workbook', { project_id:p2.id });
   const unknownSheet = call(lines, 'export_workbook', { sheet:438 });
 
@@ -199,8 +205,12 @@ test('tile layout and spreadsheet export use scoped read-only project data', { s
   assert.equal(book.project_id,p1.id);
   assert.match(book.xml,/Project One/);
   assert.match(book.xml,/ss:Formula=/);
-  assert.doesNotMatch(book.xml,/Project Two/);
-  for(const id of [forbidden,unknownSheet]) assert.equal(replies.get(id).result.isError,true);
+  assert.match(book.scope,/Kitchen/);
+  for(const text of [book.xml,replies.get(csvId).result.structuredContent.csv]) {
+    assert.match(text,/Floor Tile/);
+    assert.doesNotMatch(text,/Project Two|Office only/);
+  }
+  for(const id of [forbidden,unknownSheet,badArea,emptyBook]) assert.equal(replies.get(id).result.isError,true);
   assert.deepEqual(tools.map((tool) => tool.name), [
     'inspect_project',
     'inspect_marks',

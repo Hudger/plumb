@@ -30,6 +30,7 @@ struct EstimateDocument {
 }
 
 pub fn report_scope(p: Project, sheet: u64, bid: u64, area: str) -> str {
+    if area.len()>240 { return "" }
     let title=if bid==0 { "Base bid" } else if bid==ACCEPTED_BID { "Base + accepted" } else {
         for b in p.bids { if b.id==bid { break b.name.clone() } } else { return "" }
     }
@@ -41,6 +42,18 @@ pub fn report_scope(p: Project, sheet: u64, bid: u64, area: str) -> str {
     }
     if !area.is_empty() { title.push(" · $area") }
     title
+}
+
+test "room estimates omit other rooms' rates, labels and audit warnings" {
+    let p=sample()
+    let r=delivery_report(p,1,0,"Dining")
+    let scope=report_scope(p,1,0,"Dining")
+    let doc=estimate_document(p,r,scope,1)
+    assert doc.rows.len()==1 && doc.rows[0].name=="White oak"
+    assert doc.issues.is_empty() && doc.total=="$1,587.44"
+    assert !workbook(p,r,scope,1).contains("Porcelain tile")
+    assert !export_csv(p,r).contains("Interior doors")
+    assert report(p,1,0,"Dining").lines.len()==5
 }
 
 pub fn print_estimate(p: Project, r: Report, scope: str, rev: u64) -> str {

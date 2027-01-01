@@ -63,11 +63,14 @@ test "workbook sample has formulas and exact cached report amounts" {
     assert text.contains("<Data ss:Type=\"Number\">42</Data>")
     assert text.contains("<Data ss:Type=\"Number\">6.75</Data>")
     assert text.contains("<Data ss:Type=\"Number\">8.0</Data>")
-    assert text.contains("ss:Formula=\"=ROUND(RC[-2]*(1+RC[-1]/100),9)\"")
-    assert text.contains("ss:Formula=\"=ROUND(RC[-4]*RC[-3],2)\"")
-    assert text.contains("ss:Formula=\"=ROUND(RC[-7]*RC[-3],2)\"")
-    assert text.contains("ss:Formula=\"=ROUND(RC[-8]*RC[-3],2)\"")
-    assert text.contains("ss:Formula=\"=ROUND(SUM(RC[-3]:RC[-1]),2)\"")
+    assert text.contains("MAX(-1E15,MIN(1E15,ROUND(RC[-2]*(1+MAX(0,MIN(1000,RC[-1]))/100),9)))")
+    for qty in ["RC[-4]","RC[-7]","RC[-8]"] {
+        assert text.contains("ROUND($qty*MAX(0,MIN(1000000,ROUND(RC[-3],2))),2)")
+    }
+    assert text.contains("MAX(-1E16,MIN(1E16,ROUND(SUM(RC[-3]:RC[-1]),2)))")
+    assert text.contains("MAX(-1E16,MIN(1E16,ROUND(R[-1]C+RC[-2],2)))")
+    assert text.contains("MAX(0,MIN(10000,R6C2))")
+    assert text.contains("MAX(0,MIN(100,R7C2))")
 
     for i in 0..r.lines.len() {
         let line = r.lines[i]
@@ -82,7 +85,7 @@ test "workbook sample has formulas and exact cached report amounts" {
     assert text.contains("<Data ss:Type=\"Number\">18670.59</Data>")
 
     let last_line = 10 + r.lines.len()
-    let subtotal_formula = "=ROUND(SUM(R11C14:R${last_line}C14),2)"
+    let subtotal_formula = "=R${last_line}C16"
     assert text.contains("ss:Formula=\"${subtotal_formula}\"")
     assert !text.contains("NaN")
     assert !text.contains(">inf<")

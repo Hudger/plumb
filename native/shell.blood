@@ -169,6 +169,7 @@ priv fn options(mut v: ui.View<Msg>, s: State) {
             }
         }
         paragraph(mut v,s,"scope-note","${rpt_scope_label(s)} · Revision ${s.rev}")
+        field(mut v,s,"area","Location (optional)","All locations")
         menu_item(mut v,s,"estimate-pdf","Itemized estimate · PDF")
         menu_item(mut v,s,"workbook","Editable spreadsheet · XML")
         menu_item(mut v,s,"csv","Quantities and prices · CSV")

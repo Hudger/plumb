@@ -75,7 +75,11 @@ Computes takeoff quantities and pricing with `plan.report(project, sheet, bid, a
 
 ### `export_csv` (read-only)
 
-Exports the filtered takeoff estimate via `plan.report` and `plan.export_csv`.
+Exports the filtered takeoff estimate via `plan.delivery_report` and `plan.export_csv`.
+Both CSV and workbook exports omit unused conditions and their warnings.
+For one location, supply its exact `area` name (up to 240 UTF-8 bytes).
+An unknown sheet or bid, or a named location with no measured items in
+that scope, returns a tool error rather than a blank quote.
 
 - Inputs: `{ project_id?: string, sheet?: u64, bid?: u64, area?: string }`
 - Returns: `{ project_id, rev, sheet, bid, area, csv }`

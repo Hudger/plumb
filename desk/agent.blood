@@ -902,10 +902,13 @@ priv fn ag_handle_call_execute(
             if !scope_err.is_empty() {
                 return ag_reply_error(mut s, req.session, call.id, scope_err)
             }
-            let report = plan.report(req.project, args.sheet, args.bid, args.area)
+            let scope=plan.report_scope(req.project,args.sheet,args.bid,args.area)
+            if scope.is_empty() { return ag_reply_error(mut s, req.session, call.id, "Select an existing sheet and bid. Locations are limited to 240 bytes.") }
+            let report = plan.delivery_report(req.project, args.sheet, args.bid, args.area)
+            if !args.area.is_empty() && report.lines.is_empty() {
+                return ag_reply_error(mut s,req.session,call.id,"No measured items at that location in this scope.")
+            }
             if call.name=="export_workbook" {
-                let scope=plan.report_scope(req.project,args.sheet,args.bid,args.area)
-                if scope.is_empty() { return ag_reply_error(mut s, req.session, call.id, "Select an existing sheet and bid.") }
                 let xml=plan.workbook(req.project,report,scope,req.rev)
                 let book=AgWorkbookOut {project_id:req.access.project_id.clone(),rev:req.rev,scope,xml}
                 return ag_reply_structured<AgWorkbookOut>(mut s,req.session,call.id,book)

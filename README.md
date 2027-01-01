@@ -95,7 +95,9 @@ Open **Assistant → Providers** to use a ChatGPT sign-in through Codex, a local
 
 ## Hand off an estimate
 
-Select the bid option you want to send. Open **Export** and choose **All sheets** or **Current sheet**. Use the itemized PDF for a printable estimate. To try different rates and allowances, open the `.xml` workbook in a spreadsheet editor that supports Excel 2003 XML. Formulas recalculate in the workbook without changing the bid saved in Plumb. Export again after revising the drawing.
+Select the bid option you want to send. Open **Export** and choose **All sheets** or **Current sheet**. Enter an exact location name to send only that room. For example, `Dining` on Juniper House gives a **$1,587.44** estimate for white oak without listing rates for other rooms. The location filter applies to the estimate PDF, workbook and CSV, not to drawing or project packages.
+
+Use the itemized PDF for a printable estimate. To try different rates and allowances, open the `.xml` workbook in a spreadsheet editor that supports Excel 2003 XML. Formulas recalculate without changing the bid saved in Plumb. Spreadsheet readers have limited numeric precision, so check unusually large estimates against the PDF. Export again after revising the drawing.
 
 **Try it:** export the original Juniper House bid. Change the shaded white oak material rate from $6.75 to $7.75. The new total should be **$19,281.24**, including 12% markup and 5% tax. Labor stays the same.
 

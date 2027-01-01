@@ -232,7 +232,7 @@ pub fn main() fails { std.sys.IoError } {
     provide { std.sys.Host } {
         for t in trades() {
             let p=field_detail(t)
-            let report=plan.report(p,1,0,"")
+            let report=plan.delivery_report(p,1,0,"")
             let scope=plan.report_scope(p,1,0,"")
             std.sys.write_text("target/${t.slug}-project.json",std.json.encode(p))?
             std.sys.write_text("target/${t.slug}-drawing.svg",field_drawing(t,p))?
