@@ -3,6 +3,7 @@ import { engine } from '../platform/engine.mjs'
 import { courtyard } from './fixtures/courtyard.mjs'
 import { survey } from '../desktop/survey.mjs'
 import { createAssistant } from '../desktop/assistant.cjs'
+import { openStore } from '../desktop/store.cjs'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -29,6 +30,30 @@ function fixture() {
   }
   return {record,controller,input,sent,steps,assets,consents,stale:()=>{revision++}}
 }
+
+test('unmarked floor plan provides opening centers and cabinet fronts independently of labels',async()=>{
+  const {input,sent}=fixture()
+  const sample=run({action:{op:'sample'}}).project
+  const project={...sample,marks:[],conditions:[],sheets:[sample.sheets[0]]}
+  const store=openStore(join(mkdtempSync(join(tmpdir(),'plumb-floor-')),'test.sqlite'))
+  try {
+    const record=store.create(project)
+    const params={projectId:record.id,bid:0,range:'1',question:'Count interior swing doors and measure cabinets.'}
+    input.request=async data=>{
+      sent.push(data)
+      return {text:sent.length===1?'{"items":[],"issues":["Check openings"]}':'{"accept":true}'}
+    }
+    await survey({...input,params,store,record})
+    const refs=sent[0].context
+    const gaps=[...refs.matchAll(/gap center \((\d+),(\d+)\)/g)]
+    for (const [x,y] of [[416,257],[467,306],[416,371],[536,217],[536,359],[569,394]]) {
+      expect(gaps.some(([,a,b])=>Math.hypot(a-x,b-y)<=2)).toBe(true)
+    }
+    expect(refs).toContain('H y=216 x=270..384')
+    expect(refs).toContain('V x=296 y=216..307')
+    expect(store.read(record.id).project.marks).toHaveLength(0)
+  } finally {store.close()}
+})
 
 test('a single approved range never sends unrelated artwork, notes, rates or history',async()=>{
   const {record,input,sent,steps,assets,consents}=fixture()
@@ -139,6 +164,19 @@ test('preflight and cancellation prevent loading or sending drawings',async()=>{
     expect(assets).toHaveLength(0)
     expect(sent).toHaveLength(0)
   }
+})
+
+test('a timed-out check stops the whole batch without an automatic retry',async()=>{
+  const {input,sent,record}=fixture()
+  input.params.range='1-2'
+  input.request=async data=>{
+    sent.push(data)
+    if (sent.length===1) return {text:answer([tree])}
+    throw Object.assign(Error('provider diagnostic'),{code:'CODEX_TIMEOUT'})
+  }
+  await expect(survey(input)).rejects.toThrow(/Sheet 1: the model timed out.*No retry/)
+  expect(sent).toHaveLength(2)
+  expect(record.project.marks).toHaveLength(0)
 })
 
 test('a cancellation or changed revision between passes blocks audit and persistence',async()=>{

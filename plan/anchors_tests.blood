@@ -61,19 +61,43 @@ test "anchors rescales, bridges one-cell gaps and ignores noise" {
     assert out == "H y=205 x=50..300\nH y=405 x=160..300\nH y=405 x=50..150"
 }
 
-test "anchors caps at 50 strongest strokes in stable order" {
+test "anchors caps at 128 strongest strokes in stable order" {
     let marks: Vec<(u64,u64)> = []
     let i: u64 = 0
-    while i < 60 {
+    while i < 140 {
         dsa_t_hline(mut marks, 2 * i + 1, 5, 19 + i)
         i += 1
     }
-    let rows = dsa_t_rows(320, 140, marks)
-    let out = drawing_anchors(rows, 3200.0, 1400.0)
-    assert out.split("\n").len() == 50
-    assert out.starts_with("H y=1195 x=50..790\n")
-    assert out.ends_with("H y=215 x=50..300")
+    let rows = dsa_t_rows(320, 300, marks)
+    let out = drawing_anchors(rows, 3200.0, 3000.0)
+    assert out.split("\n").len() == 128
+    assert out.starts_with("H y=2795 x=50..1590\n")
+    assert out.ends_with("H y=255 x=50..320")
     assert out.len() < 3000
+}
+
+test "opening centers follow the wall gap not a nearby tag and include short returns" {
+    let marks: Vec<(u64,u64)> = []
+    dsa_t_hline(mut marks,20,0,79)
+    dsa_t_hline(mut marks,20,100,209)
+    dsa_t_hline(mut marks,26,93,98)
+    dsa_t_vline(mut marks,250,20,27)
+    dsa_t_vline(mut marks,250,48,209)
+    let rows=dsa_t_rows(300,300,marks)
+    let out=drawing_anchors(rows,600.0,600.0)
+    assert out.contains("H gap center (180,41), clear span ~40")
+    assert out.contains("V gap center (501,76), clear span ~40")
+    assert out.split("gap center").len()==3
+}
+
+test "opening hints are bounded on drawings with many breaks" {
+    let marks: Vec<(u64,u64)> = []
+    for y in 0..50 {
+        dsa_t_hline(mut marks,3*y,1,59)
+        dsa_t_hline(mut marks,3*y,70,159)
+    }
+    let out=drawing_anchors(dsa_t_rows(240,150,marks),240.0,150.0)
+    assert out.split("gap center").len()==41
 }
 
 test "anchors rejects empty bad busy and inadequate input" {

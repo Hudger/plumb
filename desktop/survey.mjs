@@ -62,8 +62,9 @@ export async function survey({store, run, record, params, profile, confirm, requ
       let result
       try {
         result = await request({messages:[{role:'user',text:question.trim()}],context:instructions+feedback,image})
-      } catch {
+      } catch (error) {
         check()
+        if (error?.code==='CODEX_TIMEOUT') throw Error(`Sheet ${number}: the model timed out. Try a narrower scope. No retry was sent and nothing was saved.`)
         throw Error(`Sheet ${number}: the model request failed. Check image support, connection and model access. No draft was saved.`)
       }
       check()

@@ -13,7 +13,7 @@ Juniper House is a fictional project drawn for Plumb. The source sheets contain 
 - SVG viewBox is 0 0 1200 840 on every sheet, landscape, full white page.
 - Coordinate convention: 10 drawing units = 1'-0". Areas in square feet are therefore units-squared / 100.
 - Plan coordinates: x increases east, y increases south. North is up on A101/A102. On A501 north is to the left.
-- Room polygons are listed clockwise from the north-west inner face. Points are interior wall faces, so partition thickness (8 units) and exterior wall thickness (10 units) sit between adjacent polygons / outside them.
+- Room polygons are listed clockwise from the north-west corner. They follow interior wall faces except for the bedroom allowance below.
 - Door and window opening endpoints lie on the stated wall faces. Leaf, hinge and arc coordinates are exact in the tables below and match the drawn geometry.
 - Monochrome only: black and grey technical linework on white. No scripts, links, remote assets or embedded images.
 
@@ -28,6 +28,16 @@ Juniper House is a fictional project drawn for Plumb. The source sheets contain 
 | A501 | (300, 618) | (660, 618) | 360 | 36'-0" |
 | A501 | (950, 347) | (950, 548) | 201 | 20'-1" |
 
+## Check the bedroom partition
+
+On both plans the printed bedroom depth is 10′10″, but the drawn wall
+faces are at y=294 and y=394, only 10′ apart. The sample estimate follows
+the printed size and carries carpet to y=286, including the 8-unit
+partition. The tables below reproduce that estimate. A takeoff to the
+visible faces gives **146 ft²** in the bedroom and **286.16 ft²** of
+carpet including the study, **11.68 ft² less**. Confirm which scope to
+price rather than counting both.
+
 ## Rooms - A101
 
 | Room | Polygon vertices (x, y) | Interior size | Area |
@@ -40,7 +50,7 @@ Juniper House is a fictional project drawn for Plumb. The source sheets contain 
 | Bedroom | (544, 286); (690, 286); (690, 394); (544, 394) | 14'-7" x 10'-10" | 157.68 sq ft |
 | Bath | (544, 402); (690, 402); (690, 450); (544, 450) | 14'-7" x 4'-10" | 70.08 sq ft |
 
-Sum of interior faces (walls excluded): 1018.08 sq ft.
+Sum of sample floor allowances: 1018.08 sq ft.
 
 ### First three adjacent fills to seed
 
@@ -66,7 +76,7 @@ Only the Kitchen polygon changes. The extension adds the rectangle (270, 110) to
 | Bedroom | (544, 286); (690, 286); (690, 394); (544, 394) | 14'-7" x 10'-10" | 157.68 sq ft |
 | Bath | (544, 402); (690, 402); (690, 450); (544, 450) | 14'-7" x 4'-10" | 70.08 sq ft |
 
-Sum of interior faces (walls excluded): 1134.88 sq ft.
+Sum of sample floor allowances: 1134.88 sq ft.
 
 ## Line runs
 
