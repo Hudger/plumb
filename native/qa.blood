@@ -54,6 +54,16 @@ fn qa_turn(mut s: State,mut r: ui.app.Runner<ui.app.Main,Msg>,step: u64) -> bool
         },
         5 => {
             if s.tab!="estimate" || s.report.total!=1915863 || !slot.sh.screenshot("target/qa/estimate.png") { return false }
+            let sheet=center.child("report").child("report-scroll").child("report-center").child("report-sheet")
+            let table=sheet.child("estimate").child("estimate-scroll").child("estimate-table")
+            let compact=slot.session.scene.rect_of(table.child("est-head")).is_none()
+            for i in 0..s.report.lines.len() {
+                let row=table.child("est-row-$i")
+                let cell=if compact {row.child("item")} else {row.child("cell-condition")}
+                let .Some(name)=slot.session.scene.rect_of(cell.child("name")) else {return false}
+                if name.w<120.0 || name.h<8.0 {return false}
+            }
+            std.sys.Stdio.eprintln("PASS estimate item labels have room to render (compact: $compact)")
             std.sys.Stdio.eprintln("PASS estimate ${plan.money(s.report.total)}")
             click(mut slot.session.scene,mut s,header.child("summary"))
         },
