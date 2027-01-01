@@ -336,7 +336,8 @@ fn gesture(mut s: State, kind: str, x: f64, y: f64, d: f64, shift: bool) {
         end_drag(mut s)
         return
     }
-    if !x.is_finite() || !y.is_finite() || !d.is_finite() || !s.panel.is_empty() { return }
+    let reviewing=s.panel=="proposal" && s.tool=="pan"
+    if !x.is_finite() || !y.is_finite() || !d.is_finite() || !s.panel.is_empty() && !reviewing { return }
     let mode = value(s,"gesture")
     for page in s.project.sheets {
         if page.id != s.sheet { continue }

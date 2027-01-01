@@ -276,7 +276,9 @@ priv fn cnv_composer(mut v: ui.View<Msg>, s: State) {
             let plan_label = if plan_on { "Plan a takeoff: on" } else { "Plan a takeoff" }
             button(mut v, s, "plan", plan_label, "chat:plan", 0, if plan_on { "active" } else { "" }, true)
             if plan_on {
-                cnv_small(mut v, s, "plan-note", "Drafting mode is on. The assistant can propose takeoff marks for the current sheet; review every item before anything is applied.", "muted")
+                let vision=value(s,"vision")=="yes"
+                button(mut v,s,"vision",if vision {"Base sheet attached · Remove"} else {"Attach drawing for this turn"},"chat:vision",0,if vision {"active"} else {""},true)
+                cnv_small(mut v,s,"plan-note",if vision {"Whole base sheet, including title block. Confirm before sending."} else {"Coordinates only. Review proposed marks before applying."},"muted")
             }
             cnv_field(mut v, s, "draft", "Message", "Message the assistant…", s.chat.draft.clone())
             let consent = v.style(ui.Style {

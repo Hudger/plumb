@@ -48,7 +48,10 @@ pub fn main() -> u8 {
         } }
         defer close_helper(move child)
         let s = State { command:"startup" }
-        if qa { s.qa_port=std.sys.Env.var("PLUMB_QA_PORT") ?? "" }
+        if qa {
+            s.qa_port=std.sys.Env.var("PLUMB_QA_PORT") ?? ""
+            s.qa_rooms=std.sys.Env.var("PLUMB_QA_ROOMS") ?? ""
+        }
         dispatch(mut s,mut child)
         if s.id.is_empty() || !s.error.is_empty() {
             std.sys.Stdio.eprintln("Could not open workspace: ${s.error}")

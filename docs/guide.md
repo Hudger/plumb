@@ -26,16 +26,40 @@ retain what you send according to its own terms.
 
 **Share project context** starts off. Enable it to ask, for example, “Which
 rooms make up the white oak order?” Review the exact context before sending.
-Plumb sends structured quantities, not drawing images. Attached context isn't
+Ordinary questions share structured quantities only. Attached context isn't
 saved as a message, but answers can repeat it.
 
-**Plan a takeoff** lets the model propose new measurements on the current
-sheet. The context includes drawing coordinates, conditions and existing
-marks. Supply coordinates or describe a change relative to known marks:
-the model cannot see an unseen symbol in the raster. Plumb validates the
-geometry and draws the preview. Compare the locations, scale, bid and price
-before choosing **Apply proposal** or **Discard**. The native editor checks
-the saved revision again at commit.
+## Trace a drawing
+
+Verify the scale against a known dimension and create the area, length or
+count conditions you want to use. Choose one of these routes:
+
+- **More → Trace enclosed rooms** finds closed regions in the original sheet
+  on your device. Choose an area condition. Thin lines, open doors, hatching,
+  title blocks and enclosed objects can lead to missed or spurious regions.
+  Check islands, shafts and other deductions manually.
+- **Assistant → Plan a takeoff** shares coordinates, visible editable
+  conditions and existing measurements, but no image by default.
+- **Attach drawing for this turn** replaces the list of existing marks
+  with a reduced PNG of the entire base sheet. This is not a crop of the
+  viewport. The image includes all printed information, even text outside
+  the current view. Plumb excludes its own overlays, hidden revisions, PDF
+  metadata and separate text layer. Review the destination, sheet, revision
+  and context before consenting. Choose a vision-capable model through
+  Codex or a direct endpoint. A configured text adapter cannot forward images.
+
+For example, ask “Outline each paved court, then count each drain symbol.”
+Plumb checks point bounds, condition types, exact duplicates and the geometry
+of every proposed mark. It computes quantities and costs locally. The model
+cannot set a price or approve an edit. Zoom into the preview and check for
+missed features, offset corners, duplicate marks and overlapping work. Exclude
+individual items to recalculate the preview. **Discard** drops all draft
+marks. **Apply proposal** asks for confirmation and checks the saved revision
+again before writing. Undo restores the previous measurement set.
+
+Attachment permission resets after one request. Plumb does not store the
+image in conversation history. The provider's retention policy still applies.
+MCP grants do not confer access to drawing pixels or authority to send them.
 
 ## Use a Tinker adapter
 

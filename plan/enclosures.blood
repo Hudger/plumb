@@ -1,0 +1,639 @@
+namespace plan
+
+// Offline detection of enclosed white regions in a downsampled binary plan
+// raster. Input rows are rectangular ASCII: '1' is dark ink or barrier and
+// '0' is white paper. Output polygons are unclosed, simple and in sheet
+// coordinates. Work is bounded by input dimensions and explicit caps.
+
+priv const ENC_MAX_SIDE: u64 = 1024
+priv const ENC_MAX_RESULTS: u64 = 30
+priv const ENC_MAX_VERTICES: u64 = 128
+priv const ENC_MAX_EDGES: u64 = 131072
+priv const ENC_MAX_CORNERS: u64 = 16384
+priv const ENC_MIN_AREA_FLOOR: u64 = 24
+priv const ENC_AREA_DIVISOR: u64 = 4096
+priv const ENC_CORE_RADIUS: u64 = 2
+priv const ENC_DP_BUDGET_FACTOR: u64 = 16
+priv const ENC_DP_BUDGET_PAD: u64 = 512
+priv const ENC_DP_TOTAL_BUDGET: u64 = 8000000
+priv const ENC_MAX_EXTENT: f64 = 10000000.0
+
+priv struct EncRegion {
+    grid: Vec<(u64,u64)>,
+    points: Vec<Point>,
+    area2: i64,
+    min_x: u64,
+    min_y: u64,
+    max_x: u64,
+    max_y: u64,
+}
+
+@derive(Copy)
+priv struct EncKey {
+    area2: i64,
+    index: u64,
+}
+
+priv struct EncLoop {
+    verts: Vec<(u64,u64)>,
+    area2: i64,
+}
+
+priv struct EncFund {
+    left: u64,
+}
+
+priv fn enc_min_area(total: u64) -> u64 {
+    let scaled = total / ENC_AREA_DIVISOR
+    if scaled < ENC_MIN_AREA_FLOOR { ENC_MIN_AREA_FLOOR } else { scaled }
+}
+
+priv fn enc_cross(a: (u64,u64), b: (u64,u64), c: (u64,u64)) -> i64 {
+    let ax = a.0.to_i64()
+    let ay = a.1.to_i64()
+    let bx = b.0.to_i64()
+    let by = b.1.to_i64()
+    let cx = c.0.to_i64()
+    let cy = c.1.to_i64()
+    (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+}
+
+priv fn enc_ring_area2(verts: Vec<(u64,u64)>) -> i64 {
+    let n = verts.len()
+    if n < 3 { return 0 }
+    let total: i64 = 0
+    for i in 0..n {
+        let j = if i + 1 == n { 0 } else { i + 1 }
+        let a = verts[i]
+        let b = verts[j]
+        let ax = a.0.to_i64()
+        let ay = a.1.to_i64()
+        let bx = b.0.to_i64()
+        let by = b.1.to_i64()
+        total += ax * by - bx * ay
+    }
+    total
+}
+
+priv fn enc_between(a: (u64,u64), b: (u64,u64), p: (u64,u64)) -> bool {
+    let min_x = if a.0 < b.0 { a.0 } else { b.0 }
+    let max_x = if a.0 > b.0 { a.0 } else { b.0 }
+    let min_y = if a.1 < b.1 { a.1 } else { b.1 }
+    let max_y = if a.1 > b.1 { a.1 } else { b.1 }
+    p.0 >= min_x && p.0 <= max_x && p.1 >= min_y && p.1 <= max_y
+}
+
+priv fn enc_seg_touch(a: (u64,u64), b: (u64,u64), c: (u64,u64), d: (u64,u64)) -> bool {
+    let abc = enc_cross(a, b, c)
+    let abd = enc_cross(a, b, d)
+    let cda = enc_cross(c, d, a)
+    let cdb = enc_cross(c, d, b)
+    let s1: i64 = if abc > 0 { 1 } else if abc < 0 { -1 } else { 0 }
+    let s2: i64 = if abd > 0 { 1 } else if abd < 0 { -1 } else { 0 }
+    let s3: i64 = if cda > 0 { 1 } else if cda < 0 { -1 } else { 0 }
+    let s4: i64 = if cdb > 0 { 1 } else if cdb < 0 { -1 } else { 0 }
+    if s1 * s2 < 0 && s3 * s4 < 0 { return true }
+    if abc == 0 && enc_between(a, b, c) { return true }
+    if abd == 0 && enc_between(a, b, d) { return true }
+    if cda == 0 && enc_between(c, d, a) { return true }
+    if cdb == 0 && enc_between(c, d, b) { return true }
+    false
+}
+
+priv fn enc_corners(raw: Vec<(u64,u64)>) -> Option<Vec<(u64,u64)>> {
+    let n = raw.len()
+    if n < 3 { return .None }
+    let out: Vec<(u64,u64)> = []
+    for i in 0..n {
+        let prev = raw[if i == 0 { n - 1 } else { i - 1 }]
+        let cur = raw[i]
+        let next = raw[if i + 1 == n { 0 } else { i + 1 }]
+        let dx1 = cur.0.to_i64() - prev.0.to_i64()
+        let dy1 = cur.1.to_i64() - prev.1.to_i64()
+        let dx2 = next.0.to_i64() - cur.0.to_i64()
+        let dy2 = next.1.to_i64() - cur.1.to_i64()
+        if dx1 == 0 && dy1 == 0 { return .None }
+        if dx2 == 0 && dy2 == 0 { return .None }
+        let cross = dx1 * dy2 - dy1 * dx2
+        if cross == 0 {
+            let dot = dx1 * dx2 + dy1 * dy2
+            if dot <= 0 { return .None }
+            continue
+        }
+        out.push(cur)
+    }
+    if out.len() < 3 { return .None }
+    .Some(out)
+}
+
+priv fn enc_simple(verts: Vec<(u64,u64)>) -> bool {
+    let n = verts.len()
+    if n < 3 || n > ENC_MAX_VERTICES { return false }
+    for i in 0..n {
+        for j in 0..n {
+            if j <= i { continue }
+            if verts[i].0 == verts[j].0 && verts[i].1 == verts[j].1 { return false }
+        }
+    }
+    for i in 0..n {
+        let a = verts[if i == 0 { n - 1 } else { i - 1 }]
+        let b = verts[i]
+        let c = verts[if i + 1 == n { 0 } else { i + 1 }]
+        if (a.0 == b.0 && a.1 == b.1) || (b.0 == c.0 && b.1 == c.1) { return false }
+        let cr = enc_cross(a, b, c)
+        if cr == 0 {
+            let dx1 = b.0.to_i64() - a.0.to_i64()
+            let dy1 = b.1.to_i64() - a.1.to_i64()
+            let dx2 = c.0.to_i64() - b.0.to_i64()
+            let dy2 = c.1.to_i64() - b.1.to_i64()
+            if dx1 * dx2 + dy1 * dy2 <= 0 { return false }
+        }
+    }
+    for i in 0..n {
+        let i2 = if i + 1 == n { 0 } else { i + 1 }
+        let a = verts[i]
+        let b = verts[i2]
+        for j in 0..n {
+            if j <= i { continue }
+            let j2 = if j + 1 == n { 0 } else { j + 1 }
+            let adjacent = j == i + 1 || (i == 0 && j == n - 1)
+            if adjacent { continue }
+            let c = verts[j]
+            let d = verts[j2]
+            if enc_seg_touch(a, b, c, d) { return false }
+        }
+    }
+    enc_ring_area2(verts) != 0
+}
+
+priv fn enc_point_inside(p: (u64,u64), poly: Vec<(u64,u64)>) -> bool {
+    let n = poly.len()
+    let inside = false
+    let j = n - 1
+    for i in 0..n {
+        let a = poly[i]
+        let b = poly[j]
+        let ay = a.1.to_f64()
+        let by = b.1.to_f64()
+        let py = p.1.to_f64()
+        if (ay > py) != (by > py) {
+            let x_cross = (b.0.to_f64() - a.0.to_f64()) * (py - ay) / (by - ay) + a.0.to_f64()
+            if p.0.to_f64() < x_cross { inside = !inside }
+        }
+        j = i
+    }
+    inside
+}
+
+priv fn enc_conflict(a: EncRegion, b: EncRegion) -> bool {
+    if a.max_x < b.min_x || b.max_x < a.min_x || a.max_y < b.min_y || b.max_y < a.min_y {
+        return false
+    }
+    let an = a.grid.len()
+    let bn = b.grid.len()
+    for i in 0..an {
+        let i2 = if i + 1 == an { 0 } else { i + 1 }
+        let a1 = a.grid[i]
+        let a2 = a.grid[i2]
+        for j in 0..bn {
+            let j2 = if j + 1 == bn { 0 } else { j + 1 }
+            let b1 = b.grid[j]
+            let b2 = b.grid[j2]
+            if enc_seg_touch(a1, a2, b1, b2) { return true }
+        }
+    }
+    if enc_point_inside(a.grid[0], b.grid) { return true }
+    if enc_point_inside(b.grid[0], a.grid) { return true }
+    false
+}
+
+priv fn enc_seg_dist2(p: (u64,u64), a: (u64,u64), b: (u64,u64)) -> f64 {
+    let px = p.0.to_f64()
+    let py = p.1.to_f64()
+    let ax = a.0.to_f64()
+    let ay = a.1.to_f64()
+    let bx = b.0.to_f64()
+    let by = b.1.to_f64()
+    let dx = bx - ax
+    let dy = by - ay
+    let len2 = dx * dx + dy * dy
+    if len2 <= 0.0 {
+        let ex = px - ax
+        let ey = py - ay
+        return ex * ex + ey * ey
+    }
+    let t = ((px - ax) * dx + (py - ay) * dy) / len2
+    let tc = if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
+    let qx = ax + tc * dx
+    let qy = ay + tc * dy
+    let ex = px - qx
+    let ey = py - qy
+    ex * ex + ey * ey
+}
+
+priv fn enc_dp_ring(pts: Vec<(u64,u64)>, tol: f64, mut fund: EncFund) -> Option<Vec<(u64,u64)>> {
+    let n = pts.len()
+    if n < 3 || fund.left == 0 { return .None }
+    let k: u64 = 1
+    let far: f64 = -1.0
+    for i in 1..n {
+        let dx = pts[i].0.to_f64() - pts[0].0.to_f64()
+        let dy = pts[i].1.to_f64() - pts[0].1.to_f64()
+        let d = dx * dx + dy * dy
+        if d > far {
+            far = d
+            k = i
+        }
+    }
+    if far <= 0.0 { return .None }
+    let keep: Vec<u8> = Vec.filled(n, 0)
+    keep[0] = 1
+    keep[k] = 1
+    let ranges: Vec<(u64,u64)> = [(0,k),(k,n)]
+    let ri: u64 = 0
+    let spent: u64 = 0
+    let per_call = n * ENC_DP_BUDGET_FACTOR + ENC_DP_BUDGET_PAD
+    let limit = if fund.left < per_call { fund.left } else { per_call }
+    let exceeded = false
+    let tol2 = tol * tol
+    while ri < ranges.len() {
+        let range = ranges[ri]
+        ri += 1
+        let a = range.0
+        let b = range.1
+        if b <= a + 1 { continue }
+        let pa = pts[a % n]
+        let pb = pts[b % n]
+        let best_i: u64 = 0
+        let best_val: f64 = -1.0
+        for i in a+1..b {
+            spent += 1
+            if spent > limit {
+                exceeded = true
+                break
+            }
+            let d = enc_seg_dist2(pts[i % n], pa, pb)
+            if d > best_val {
+                best_val = d
+                best_i = i
+            }
+        }
+        if exceeded { break }
+        if best_val > tol2 && best_i > a && best_i < b {
+            keep[best_i % n] = 1
+            ranges.push((a, best_i))
+            ranges.push((best_i, b))
+        }
+    }
+    let used = if spent > fund.left { fund.left } else { spent }
+    fund.left -= used
+    if exceeded { return .None }
+    let out: Vec<(u64,u64)> = []
+    for i in 0..n {
+        if keep[i] == 1 { out.push(pts[i]) }
+    }
+    .Some(out)
+}
+
+priv fn enc_finalize(verts: Vec<(u64,u64)>, raw_area2: i64) -> Option<Vec<(u64,u64)>> {
+    if raw_area2 <= 0 { return .None }
+    let .Some(cleaned) = enc_corners(verts) else { return .None }
+    if cleaned.len() < 3 || cleaned.len() > ENC_MAX_VERTICES { return .None }
+    let area2 = enc_ring_area2(cleaned)
+    if area2 <= 0 { return .None }
+    if area2 * 2 < raw_area2 || area2 * 2 > raw_area2 * 3 { return .None }
+    if !enc_simple(cleaned) { return .None }
+    .Some(cleaned)
+}
+
+priv fn enc_simplify(corners: Vec<(u64,u64)>, raw_area2: i64, max_extent: f64, mut fund: EncFund) -> Option<Vec<(u64,u64)>> {
+    if corners.len() <= ENC_MAX_VERTICES {
+        return enc_finalize(corners, raw_area2)
+    }
+    let tol: f64 = 0.5
+    let tries: u64 = 0
+    while tries < 40 && tol <= max_extent && fund.left > 0 {
+        let approx = enc_dp_ring(corners, tol, mut fund)
+        if approx is .Some(points) {
+            if points.len() >= 3 && points.len() <= ENC_MAX_VERTICES {
+                let fin = enc_finalize(points, raw_area2)
+                if fin is .Some(v) { return .Some(v) }
+            }
+        }
+        tol = tol * 2.0
+        tries += 1
+    }
+    .None
+}
+
+priv fn enc_edge_put(mut edges: Map<u64,u64>, mut order: Vec<u64>, from: u64, to: u64) -> bool {
+    if from == to { return false }
+    if edges.contains(from) { return false }
+    edges.insert(from, to)
+    order.push(from)
+    true
+}
+
+priv fn enc_has_core(comp_cells: Vec<u64>, labels: Vec<u64>, id: u64, w: u64, h: u64) -> bool {
+    let r = ENC_CORE_RADIUS
+    let span = r * 2 + 1
+    for c in comp_cells {
+        let cx = c % w
+        let cy = c / w
+        if cx < r || cy < r { continue }
+        if cx + r >= w || cy + r >= h { continue }
+        let base = c - r * w - r
+        let all = true
+        for dy in 0..span {
+            if !all { break }
+            let row_base = base + dy * w
+            for dx in 0..span {
+                if labels[row_base + dx] != id {
+                    all = false
+                    break
+                }
+            }
+        }
+        if all { return true }
+    }
+    false
+}
+
+priv fn enc_trace_component(comp_cells: Vec<u64>, labels: Vec<u64>, id: u64, w: u64, h: u64, min_area: u64, mut fund: EncFund) -> Option<Vec<(u64,u64)>> {
+    let stride = w + 1
+    let edges: Map<u64,u64> = Map.new()
+    let order: Vec<u64> = []
+    let edge_count: u64 = 0
+    let failed = false
+    for c in comp_cells {
+        if failed { break }
+        let cx = c % w
+        let cy = c / w
+        let top_self = false
+        if cy > 0 {
+            if labels[c - w] == id { top_self = true }
+        }
+        if !top_self {
+            edge_count += 1
+            if edge_count > ENC_MAX_EDGES { failed = true; break }
+            let from = cy * stride + cx
+            let to = from + 1
+            if !enc_edge_put(mut edges, mut order, from, to) { failed = true; break }
+        }
+        let right_self = false
+        if cx + 1 < w {
+            if labels[c + 1] == id { right_self = true }
+        }
+        if !right_self {
+            edge_count += 1
+            if edge_count > ENC_MAX_EDGES { failed = true; break }
+            let from = cy * stride + (cx + 1)
+            let to = (cy + 1) * stride + (cx + 1)
+            if !enc_edge_put(mut edges, mut order, from, to) { failed = true; break }
+        }
+        let bottom_self = false
+        if cy + 1 < h {
+            if labels[c + w] == id { bottom_self = true }
+        }
+        if !bottom_self {
+            edge_count += 1
+            if edge_count > ENC_MAX_EDGES { failed = true; break }
+            let from = (cy + 1) * stride + (cx + 1)
+            let to = (cy + 1) * stride + cx
+            if !enc_edge_put(mut edges, mut order, from, to) { failed = true; break }
+        }
+        let left_self = false
+        if cx > 0 {
+            if labels[c - 1] == id { left_self = true }
+        }
+        if !left_self {
+            edge_count += 1
+            if edge_count > ENC_MAX_EDGES { failed = true; break }
+            let from = (cy + 1) * stride + cx
+            let to = cy * stride + cx
+            if !enc_edge_put(mut edges, mut order, from, to) { failed = true; break }
+        }
+    }
+    if failed { return .None }
+
+    let visited: std.Set<u64> = std.Set.new()
+    let loops: Vec<EncLoop> = []
+    let bad = false
+    for start in order {
+        if bad { break }
+        if visited.contains(start) { continue }
+        let verts: Vec<(u64,u64)> = []
+        let cur = start
+        let steps: u64 = 0
+        let closed = false
+        while steps <= edge_count {
+            if visited.contains(cur) {
+                if cur == start { closed = true }
+                break
+            }
+            let .Some(next) = edges.lookup(cur) else { break }
+            let _ = visited.insert(cur)
+            let vy = cur / stride
+            let vx = cur % stride
+            verts.push((vx, vy))
+            cur = next
+            steps += 1
+        }
+        if !closed || verts.len() < 4 {
+            bad = true
+            break
+        }
+        let area2 = enc_ring_area2(verts)
+        if area2 == 0 {
+            bad = true
+            break
+        }
+        loops.push(EncLoop { verts, area2 })
+    }
+    if bad || loops.len() == 0 { return .None }
+
+    let outer: u64 = 0
+    let positives: u64 = 0
+    let hole_limit = min_area * 2
+    for i in 0..loops.len() {
+        let a = loops[i].area2
+        if a > 0 {
+            outer = i
+            positives += 1
+        } else {
+            let magnitude = -a
+            if magnitude >= hole_limit.to_i64() { return .None }
+        }
+    }
+    if positives != 1 { return .None }
+    let .Some(corners) = enc_corners(loops[outer].verts) else { return .None }
+    if corners.len() > ENC_MAX_CORNERS { return .None }
+    let raw_area2 = loops[outer].area2
+    enc_simplify(corners, raw_area2, (w + h).to_f64(), mut fund)
+}
+
+/// Find enclosed white regions in a binary ASCII plan raster and map them into
+/// sheet coordinates. Rows are rectangular ASCII with '1' as dark ink or
+/// barrier and '0' as white paper, at most 1024 cells on each axis. Malformed
+/// input returns an empty vector. Returns up to 30 largest simple regions,
+/// each with at most 128 unclosed vertices. Exterior components, thin wall
+/// voids, small speckles and text, and nested ring components are skipped.
+pub fn enclosures(rows: Vec<str>, width: f64, height: f64) -> Vec<Vec<Point>> {
+    if !width.is_finite() || !height.is_finite() { return [] }
+    if width <= 0.0 || height <= 0.0 || width > ENC_MAX_EXTENT || height > ENC_MAX_EXTENT {
+        return []
+    }
+    let h = rows.len()
+    if h == 0 || h > ENC_MAX_SIDE { return [] }
+    let w = match rows.get_view(0) {
+        .Some(row) => row.len(),
+        .None => return [],
+    }
+    if w == 0 || w > ENC_MAX_SIDE { return [] }
+    let total = w * h
+    let cells: Vec<u8> = Vec.with_capacity(total)
+    for row in rows {
+        if row.len() != w { return [] }
+        for x in 0..w {
+            let b = row.byte(x)
+            if b == '1' {
+                cells.push(0)
+            } else if b == '0' {
+                cells.push(1)
+            } else {
+                return []
+            }
+        }
+    }
+
+    let labels: Vec<u64> = Vec.filled(total, 0)
+    let min_area = enc_min_area(total)
+    let regions: Vec<EncRegion> = []
+    let next_id: u64 = 0
+    let fund = EncFund { left: ENC_DP_TOTAL_BUDGET }
+    let wf = w.to_f64()
+    let hf = h.to_f64()
+    let sx = width / wf
+    let sy = height / hf
+
+    for y in 0..h {
+        for x in 0..w {
+            let idx = y * w + x
+            if cells[idx] == 0 || labels[idx] != 0 { continue }
+            next_id += 1
+            let id = next_id
+            labels[idx] = id
+            let comp: Vec<u64> = [idx]
+            let head: u64 = 0
+            let touches = false
+            while head < comp.len() {
+                let c = comp[head]
+                head += 1
+                let cx = c % w
+                let cy = c / w
+                if cx == 0 || cy == 0 || cx + 1 == w || cy + 1 == h { touches = true }
+                if cy > 0 {
+                    let ni = c - w
+                    if cells[ni] == 1 && labels[ni] == 0 {
+                        labels[ni] = id
+                        comp.push(ni)
+                    }
+                }
+                if cx + 1 < w {
+                    let ni = c + 1
+                    if cells[ni] == 1 && labels[ni] == 0 {
+                        labels[ni] = id
+                        comp.push(ni)
+                    }
+                }
+                if cy + 1 < h {
+                    let ni = c + w
+                    if cells[ni] == 1 && labels[ni] == 0 {
+                        labels[ni] = id
+                        comp.push(ni)
+                    }
+                }
+                if cx > 0 {
+                    let ni = c - 1
+                    if cells[ni] == 1 && labels[ni] == 0 {
+                        labels[ni] = id
+                        comp.push(ni)
+                    }
+                }
+            }
+            if touches { continue }
+            if comp.len() < min_area { continue }
+            if !enc_has_core(comp, labels, id, w, h) { continue }
+            let traced = enc_trace_component(comp, labels, id, w, h, min_area, mut fund)
+            let .Some(grid) = traced else { continue }
+            let area2 = enc_ring_area2(grid)
+            if area2 <= 0 { continue }
+
+            let min_x = grid[0].0
+            let min_y = grid[0].1
+            let max_x = grid[0].0
+            let max_y = grid[0].1
+            for v in grid {
+                if v.0 < min_x { min_x = v.0 }
+                if v.0 > max_x { max_x = v.0 }
+                if v.1 < min_y { min_y = v.1 }
+                if v.1 > max_y { max_y = v.1 }
+            }
+            let points: Vec<Point> = []
+            let mapping_ok = true
+            for v in grid {
+                let px = (v.0.to_f64() / wf) * width
+                let py = (v.1.to_f64() / hf) * height
+                if !px.is_finite() || !py.is_finite() {
+                    mapping_ok = false
+                    break
+                }
+                let cx = if px < 0.0 { 0.0 } else if px > width { width } else { px }
+                let cy = if py < 0.0 { 0.0 } else if py > height { height } else { py }
+                points.push(Point { x: cx, y: cy })
+            }
+            if !mapping_ok { continue }
+            let distinct = true
+            for i in 0..points.len() {
+                let j = if i + 1 == points.len() { 0 } else { i + 1 }
+                if points[i].x == points[j].x && points[i].y == points[j].y {
+                    distinct = false
+                    break
+                }
+            }
+            let sheet_area = area2.to_f64() * 0.5 * sx * sy
+            if !distinct || !sheet_area.is_finite() || sheet_area <= 0.0 { continue }
+            regions.push(EncRegion { grid, points, area2, min_x, min_y, max_x, max_y })
+        }
+    }
+    if regions.len() == 0 { return [] }
+
+    let keys: Vec<EncKey> = []
+    for i in 0..regions.len() {
+        keys.push(EncKey { area2: regions[i].area2, index: i })
+    }
+    keys.sort_by { a, b =>
+        if a.area2 != b.area2 {
+            b.area2.cmp(a.area2)
+        } else {
+            a.index.cmp(b.index)
+        }
+    }
+    let chosen: Vec<u64> = []
+    let out: Vec<Vec<Point>> = []
+    for key in keys {
+        if out.len() >= ENC_MAX_RESULTS { break }
+        let idx = key.index
+        let conflict = false
+        for prev in chosen {
+            if enc_conflict(regions[idx], regions[prev]) {
+                conflict = true
+                break
+            }
+        }
+        if conflict { continue }
+        chosen.push(idx)
+        out.push(regions[idx].points.clone())
+    }
+    out
+}

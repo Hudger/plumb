@@ -37,6 +37,7 @@ struct State {
     items: Vec<Item> = []
     index: u64 = 0
     preview: plan.Project = plan.Project {}
+    candidates: Vec<plan.Mark> = []
     summary: str = ""
     preview_rev: u64 = 0
     mode: str = "both"
@@ -51,6 +52,8 @@ struct State {
     icons: Map<str,ui.ImageId> = Map.new()
     badges: Vec<Sprite> = []
     qa_port: str = ""
+    qa_rooms: str = ""
+    qa_project: str = ""
 }
 
 fn value(s: State,key: str, fallback: str = "") -> str {

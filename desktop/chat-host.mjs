@@ -48,7 +48,7 @@ export function createChatHost({ userData, store, run, confirm, openExternal }) 
   }
   function start(req, chat, work) {
     if (job) throw Error('Wait for the current request or stop it first.')
-    const task = { id: randomUUID(), projectId: req.id, rev: req.rev, done: false, cancelled: false }
+    const task = { id: randomUUID(), projectId: req.id, rev: req.rev, sheet:req.sheet, bid:req.bid, done: false, cancelled: false }
     job = task
     chat.busy = true; chat.error = ''; chat.status = 'Working…'
     Promise.resolve().then(() => task.cancelled || closed ? undefined : work(task)).then(result => {
@@ -77,6 +77,7 @@ export function createChatHost({ userData, store, run, confirm, openExternal }) 
         if (!job.done) { chat.busy = true; return reply }
         const task = job; job = null; chat.busy = false; chat.status = ''
         if (task.error) { chat.error = task.error; reply.error = task.error; return reply }
+        if (task.result?.project && (req.sheet!==task.sheet || req.bid!==task.bid)) throw Error('The sheet or bid changed. Request a new draft.')
         if (task.result?.apply) await task.result.apply(chat)
         if (task.result?.badges) reply.badges=task.result.badges
         if (task.result?.project) {
@@ -98,7 +99,7 @@ export function createChatHost({ userData, store, run, confirm, openExternal }) 
         return reply
       }
       if (verb === 'send') return start(req, chat, async task => {
-        const result = await assistant.operate('send', { ...params, id: task.id, profileId: chat.profileId, threadId: chat.threadId || '', rev: req.rev, sheet: req.sheet, bid: req.bid, question: chat.draft || '', includeContext: !!chat.includeContext, propose: fields.propose === 'yes' })
+        const result = await assistant.operate('send', { ...params, id: task.id, profileId: chat.profileId, threadId: chat.threadId || '', rev: req.rev, sheet: req.sheet, bid: req.bid, question: chat.draft || '', includeContext: !!chat.includeContext, propose: fields.propose === 'yes', vision: fields.vision === 'yes' })
         if (!result) return {}
         return { project: result.project, summary: result.summary, apply: async view => { view.threadId = result.thread.id; view.messages = result.thread.messages; view.draft = ''; await list(req.id, view) } }
       })

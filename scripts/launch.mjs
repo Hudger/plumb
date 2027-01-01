@@ -2,16 +2,40 @@ import {mkdirSync} from 'node:fs'
 import {resolve} from 'node:path'
 const args=process.argv.slice(2)
 const qa=args.includes('--qa')
-if(qa)mkdirSync('target/qa',{recursive:true})
+const env={...process.env,PLUMB_BUN:process.execPath}
+if(qa){
+  mkdirSync('target/qa',{recursive:true})
+  // An empty calibrated job: no vector outlines, OCR or saved measurements.
+  const {createCanvas}=await import('@napi-rs/canvas')
+  const {engine}=await import('../platform/engine.mjs')
+  const run=engine(await Bun.file('target/plumb.wasm').arrayBuffer())
+  const project=run({action:{op:'sample'}}).project
+  project.name='Garden studio'
+  project.marks=[]
+  project.sheets=project.sheets.slice(0,1)
+  Object.assign(project.sheets[0],{asset:'rooms',name:'A101 · Floor finishes',width:1600,height:960,scale:.025})
+  const canvas=createCanvas(1600,960)
+  const c=canvas.getContext('2d')
+  c.fillStyle='white';c.fillRect(0,0,1600,960)
+  c.strokeStyle='#252229';c.lineWidth=12
+  c.beginPath();c.moveTo(220,140);c.lineTo(820,140);c.lineTo(820,540);c.lineTo(640,540)
+  c.lineTo(640,820);c.lineTo(220,820);c.closePath();c.stroke()
+  c.strokeRect(820,140,550,400)
+  env.PLUMB_QA_ROOMS=resolve('target/qa/rooms.plumb')
+  await Bun.write(env.PLUMB_QA_ROOMS,JSON.stringify({format:'plumb/1',project,assets:{rooms:{src:canvas.toDataURL('image/png'),text:'',words:[]}}}))
+  // Never invoke a user-configured assistant in the disposable desktop test.
+  delete env.PLUMB_CHAT
+}
 // Disposable protocol fixture: no account, model service or plan leaves the machine.
 const endpoint=qa?Bun.serve({hostname:'127.0.0.1',port:0,async fetch(request){
   if(request.method!=='POST'||new URL(request.url).pathname!=='/v1/chat/completions')return new Response('',{status:404})
   const wire=await request.json()
   if(wire.model!=='local-qa')return new Response('',{status:400})
   const draft=JSON.stringify(wire.messages).includes('Draft a door')
+  if(draft && !wire.messages.at(-1).content?.[1]?.image_url?.url?.startsWith('data:image/png;base64,'))return new Response('',{status:400})
   const content=draft?JSON.stringify({items:[{kind:'count',condition:8,points:[{x:585,y:402}]}]}):'The oak covers 480.8 ft². With 8% waste, order 519.26 ft² before rounding to full cartons. Labor is still based on the installed area.'
   return Response.json({id:'fixture',object:'chat.completion',model:wire.model,choices:[{index:0,message:{role:'assistant',content},finish_reason:'stop'}],usage:{prompt_tokens:30,completion_tokens:20,total_tokens:50}})
 }}):null
 const bin=resolve('target',process.platform==='win32'?'Plumb.exe':'Plumb')
-const app=Bun.spawn([bin,...args],{stdin:'inherit',stdout:'inherit',stderr:'inherit',env:{...process.env,PLUMB_BUN:process.execPath,PLUMB_QA_PORT:String(endpoint?.port||0)}})
+const app=Bun.spawn([bin,...args],{stdin:'inherit',stdout:'inherit',stderr:'inherit',env:{...env,PLUMB_QA_PORT:String(endpoint?.port||0)}})
 try {process.exitCode=await app.exited} finally {endpoint?.stop(true)}
