@@ -42,6 +42,10 @@ pub fn run(move req: Input) -> Output {
     let s = req.view
     let a = req.action
     if a.op == "sample" { p = plan.sample() }
+    if a.op=="page-range" {
+        let selection=plan.page_range(a.fields.get("range") ?? "",a.id)
+        return Output {project:p,error:selection.error.clone(),body:std.json.encode(selection.pages)}
+    }
     if a.op == "sync-choice" {
         let status = plan.sync_choice(a.id != 0, a.sheet != 0)
         return Output { project:p, body:status }
@@ -55,6 +59,15 @@ pub fn run(move req: Input) -> Output {
     }
     let problem = plan.validate(p)
     if !problem.is_empty() { return Output { project:p, error:problem } }
+    if a.op=="workbook" || a.op=="estimate-pdf" {
+        let scope=plan.report_scope(p,s.sheet,s.bid,s.area)
+        if scope.is_empty() { return Output {project:p,error:"Select an existing sheet and bid."} }
+        let r=plan.report(p,s.sheet,s.bid,s.area)
+        let body=if a.op=="workbook" {
+            plan.workbook(p,r,scope,a.id)
+        } else { plan.print_estimate(p,r,scope,a.id) }
+        return Output {project:p,body}
+    }
     if a.op == "takeoff-context" { return Output { project:p, body:drawing_context(p,a) } }
     if a.op == "propose" {
         let result = propose(p,a)

@@ -24,6 +24,7 @@ export const STAGING_PREFIX = 'package-staging-';
 // shipping unused sources or tests.
 export const FIRST_PARTY_FILES = Object.freeze([
   'desktop/host.mjs',
+  'desktop/estimate.mjs',
   'desktop/dialogs.mjs',
   'desktop/raster.mjs',
   'desktop/search.mjs',

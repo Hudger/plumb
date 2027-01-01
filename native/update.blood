@@ -99,7 +99,8 @@ priv fn activate(mut s: State, op: str, id: u64) {
             choose_tool(mut s,kind)
         },
         "sharing" => { s.chat_open=false; s.command="sharing" },
-        "menu" | "export" | "tools" | "selection" | "search" | "share-scale" => {
+        "all-sheets" | "one-sheet" => edit(mut s,"scope",if op=="one-sheet" {"sheet"} else {"all"}),
+        "menu" | "export" | "tools" | "selection" | "search" | "share-scale" | "import-range" => {
             s.chat_open = false
             panel(mut s,op)
         },

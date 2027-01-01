@@ -165,7 +165,7 @@ function call(lines, name, args) {
   return id;
 }
 
-test('tile_layout is the seventh read-only tool and lays out an area with the real engine', { skip: SKIP_NO_AGENT }, async () => {
+test('tile layout and spreadsheet export use scoped read-only project data', { skip: SKIP_NO_AGENT }, async () => {
   const dbPath = path.join(makeTempDir(), 'plumb.sqlite');
   const store = openStore(dbPath);
   onTestFinished(() => store.close());
@@ -182,6 +182,9 @@ test('tile_layout is the seventh read-only tool and lays out an area with the re
   const unknownId = call(lines, 'tile_layout', { mark_id: 3, width: 2.5, height: 2.5, bogus: 1 });
   const missingId = call(lines, 'tile_layout', { mark_id: 999, width: 2.5, height: 2.5 });
   const zeroId = call(lines, 'tile_layout', { mark_id: 3, width: 0, height: 2.5 });
+  const bookId = call(lines, 'export_workbook', { project_id:p1.id, sheet:1 });
+  const forbidden = call(lines, 'export_workbook', { project_id:p2.id });
+  const unknownSheet = call(lines, 'export_workbook', { sheet:438 });
 
   const result = await runCli({ PLUMB_DB: dbPath, PLUMB_TOKEN: readGrant.token }, lines);
   assert.equal(result.code, 0, result.stderr);
@@ -189,12 +192,21 @@ test('tile_layout is the seventh read-only tool and lays out an area with the re
   const replies = new Map(parseJsonLines(result.stdout).map((m) => [m.id, m]));
 
   const tools = replies.get(2).result.tools;
-  assert.equal(tools.length, 7);
+  assert.equal(tools.length, 8);
+  assert.equal(tools.find(t => t.name==='export_workbook').annotations.readOnlyHint,true);
+  const book = replies.get(bookId).result.structuredContent;
+  assert.equal(book.rev,1);
+  assert.equal(book.project_id,p1.id);
+  assert.match(book.xml,/Project One/);
+  assert.match(book.xml,/ss:Formula=/);
+  assert.doesNotMatch(book.xml,/Project Two/);
+  for(const id of [forbidden,unknownSheet]) assert.equal(replies.get(id).result.isError,true);
   assert.deepEqual(tools.map((tool) => tool.name), [
     'inspect_project',
     'inspect_marks',
     'read_estimate',
     'export_csv',
+    'export_workbook',
     'tile_layout',
     'validate_action',
     'apply_action',

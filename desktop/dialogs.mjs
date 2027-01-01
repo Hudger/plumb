@@ -24,8 +24,8 @@ const DIALOG_ENV_ALLOWLIST = [
   'SystemRoot',
 ];
 
-const WIN_FILTER = 'Plan files (*.pdf;*.png;*.jpg;*.jpeg;*.tif;*.tiff)|*.pdf;*.png;*.jpg;*.jpeg;*.tif;*.tiff|All files (*.*)|*.*';
-const KDIALOG_FILTER = '*.pdf *.png *.jpg *.jpeg *.tif *.tiff|Plan files';
+const WIN_FILTER = 'Plan files (*.pdf;*.png;*.jpg;*.jpeg;*.tif;*.tiff;*.plumb)|*.pdf;*.png;*.jpg;*.jpeg;*.tif;*.tiff;*.plumb|All files (*.*)|*.*';
+const KDIALOG_FILTER = '*.pdf *.png *.jpg *.jpeg *.tif *.tiff *.plumb|Plan files';
 
 export const FIXED_DIALOG_SCRIPTS = Object.freeze({
   darwin: Object.freeze({
@@ -163,9 +163,8 @@ function validateOptions(kind, options) {
 
 function invocationFor(kind, options, platform, envBase) {
   const opts = validateOptions(kind, options);
-  const savePattern = opts.defaultName.includes('.')
-    ? '*' + opts.defaultName.slice(opts.defaultName.lastIndexOf('.'))
-    : '*';
+  const extension = path.extname(opts.defaultName);
+  const savePattern = /^\.[a-z0-9]{1,12}$/i.test(extension) ? '*' + extension : '*';
   if (platform === 'darwin') {
     const scripts = FIXED_DIALOG_SCRIPTS.darwin;
     const script = kind === 'openFiles' || kind === 'openFile' ? scripts.open
@@ -188,7 +187,7 @@ function invocationFor(kind, options, platform, envBase) {
       : scripts.confirm;
     const env = baseEnv({
       PLUMB_DLG_TITLE: opts.title,
-      PLUMB_DLG_FILTER: WIN_FILTER,
+      PLUMB_DLG_FILTER: kind==='saveFile' ? `Plumb export (${savePattern})|${savePattern}|All files (*.*)|*.*` : WIN_FILTER,
       PLUMB_DLG_MULTI: kind === 'openFiles' ? '1' : '0',
       PLUMB_DLG_NAME: opts.defaultName,
       PLUMB_DLG_TEXT: opts.message,
@@ -211,7 +210,7 @@ function invocationFor(kind, options, platform, envBase) {
       '--file-filter=Plan files |*.pdf *.png *.jpg *.jpeg *.tif *.tiff', '--file-filter=All files |*');
   } else if (kind === 'openFile') {
     zenityArgs.push('--file-selection', titleArg,
-      '--file-filter=Plan files |*.pdf *.png *.jpg *.jpeg *.tif *.tiff', '--file-filter=All files |*');
+      '--file-filter=Plan files |*.pdf *.png *.jpg *.jpeg *.tif *.tiff *.plumb', '--file-filter=All files |*');
   } else if (kind === 'saveFile') {
     zenityArgs.push('--file-selection', '--save', '--confirm-overwrite', titleArg,
       `--filename=${path.join(home, opts.defaultName)}`, `--file-filter=Supported files |${savePattern}`);
@@ -231,7 +230,7 @@ function invocationFor(kind, options, platform, envBase) {
   } else if (kind === 'openFile') {
     kdialogArgs = [...kdialogTitle, '--getopenfilename', home, KDIALOG_FILTER];
   } else if (kind === 'saveFile') {
-    kdialogArgs = [...kdialogTitle, '--getsavefilename', path.join(home, opts.defaultName), KDIALOG_FILTER];
+    kdialogArgs = [...kdialogTitle, '--getsavefilename', path.join(home, opts.defaultName), `${savePattern}|Plumb export`];
   } else if (kind === 'chooseFolder') {
     kdialogArgs = [...kdialogTitle, '--getexistingdirectory', home];
   } else {

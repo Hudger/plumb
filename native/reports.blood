@@ -58,7 +58,7 @@ priv fn rpt_sheet_label(s: State, id: u64) -> str {
     "Sheet #${id}"
 }
 
-priv fn rpt_scope_label(s: State) -> str {
+fn rpt_scope_label(s: State) -> str {
     if s.bid == 999999999u64 { return "Accepted & base" }
     if s.bid == 0 { return "Base bid" }
     let b = rpt_bid_obj(s, s.bid)

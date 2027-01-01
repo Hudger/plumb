@@ -304,7 +304,7 @@ test('CSV export writes argument contents and computes the real estimate CSV', a
 
     const computed = trackFile(path.join(dir, 'estimate.csv'));
     const fromProject = await req(client, {
-      op: 'export-csv', id: start.id, sheet: 0, bid: 0, fields: { path: computed },
+      op: 'export-csv', id: start.id, rev:start.rev, project:{}, sheet: 0, bid: 0, fields: { path: computed },
     });
     expect(fromProject.path).toBe(computed);
     const csv = fs.readFileSync(computed, 'utf8');
@@ -454,6 +454,52 @@ test('import decodes the fixture PDF via raster.mjs, adds sheets atomically and 
   }
 });
 
+test('only the requested PDF pages are persisted, once and in source order', async () => {
+  const client = startHost();
+  try {
+    const start = await req(client,{op:'startup'});
+    const batch = {op:'import', id:start.id, rev:start.rev, argument:FIXTURE_PDF};
+    const invalid = await req(client,{...batch,fields:{range:'1,4'}});
+    expect(invalid.error).toBeTruthy();
+    expect((await req(client,{op:'open',id:start.id})).rev).toBe(start.rev);
+    const selected = await req(client,{...batch,fields:{range:'3, 1, 3'}});
+    expect(selected.rev).toBe(start.rev+1);
+    expect(selected.project.sheets).toHaveLength(5);
+    expect(selected.project.sheets[3].name).toMatch(/1$/);
+    expect(selected.project.sheets[4].name).toMatch(/3$/);
+    const undo = await req(client,{op:'undo',id:start.id,rev:selected.rev});
+    expect(undo.project.sheets).toHaveLength(3);
+  } finally { await client.close(); }
+});
+
+test('estimate files use the stored revision and requested scope, not caller-supplied prices', async () => {
+  const client = startHost();
+  try {
+    const {id,rev} = await req(client,{op:'startup'});
+    const root=makeScratch();
+    const xml=trackFile(path.join(root,'bid.xml'));
+    const pdf=trackFile(path.join(root,'bid.pdf'));
+    const data={id,rev,project:{name:'Untrusted draft',tax:91},sheet:0,bid:0};
+    const stale=await req(client,{...data,op:'workbook',rev:rev+1,fields:{path:xml}});
+    expect(stale.error).toMatch(/revision/);
+    expect(fs.existsSync(xml)).toBe(false);
+    const bad=await req(client,{...data,op:'estimate-pdf',bid:999,fields:{path:pdf}});
+    expect(bad.error).toMatch(/existing sheet and bid/);
+    expect(fs.existsSync(pdf)).toBe(false);
+    const book=await req(client,{...data,op:'workbook',sheet:1,fields:{path:xml}});
+    expect(book.path).toBe(xml);
+    const contents=fs.readFileSync(xml,'utf8');
+    expect(contents).toContain('Juniper House');
+    expect(contents).toContain('A101');
+    expect(contents).toContain('ss:Formula=');
+    expect(contents).not.toContain('Untrusted draft');
+    const report=await req(client,{...data,op:'estimate-pdf',fields:{path:pdf}});
+    expect(report.path).toBe(pdf);
+    expect(fs.readFileSync(pdf).subarray(0,5).toString()).toBe('%PDF-');
+    expect((await req(client,{op:'open',id})).rev).toBe(rev);
+  } finally { await client.close(); }
+});
+
 test('chat requests are routed to desktop/chat-host.mjs', async () => {
   const client = startHost();
   try {
@@ -555,6 +601,10 @@ test('confirm and dialog invocations use fixed OS scripts without user-controlle
   expect(mac[0].args).toContain(sentinel);
 
   const win = dialogInvocations('win32', 'confirm', { message: sentinel, detail: 'DETAIL', label: 'OK' });
+  const workbook = dialogInvocations('win32', 'saveFile', { defaultName: 'My bid.xml' });
+  expect(workbook[0].env.PLUMB_DLG_FILTER).toContain('*.xml');
+  const linuxCsv = dialogInvocations('linux', 'saveFile', {defaultName: 'Bid.csv'});
+  expect(linuxCsv[1].args.at(-1)).toContain('*.csv');
   expect(win[0].args).toContain(FIXED_DIALOG_SCRIPTS.win32.confirm);
   expect(FIXED_DIALOG_SCRIPTS.win32.confirm).toContain('Button2');
   expect(!win[0].args.some((arg) => String(arg).includes(sentinel))).toBe(true);

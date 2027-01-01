@@ -129,6 +129,14 @@ priv struct AgCsvOut {
 }
 
 @derive(std.Json)
+priv struct AgWorkbookOut {
+    pub project_id: str
+    pub rev: u64
+    pub scope: str
+    pub xml: str
+}
+
+@derive(std.Json)
 priv struct AgTileLayoutOut {
     pub project_id: str = ""
     pub rev: u64 = 0
@@ -508,6 +516,12 @@ priv fn ag_catalog() -> mcp.Catalog fails { mcp.Error } {
         mcp.Schema.parse("{\"type\":\"object\",\"properties\":{\"project_id\":{\"type\":\"string\"},\"sheet\":{\"type\":\"integer\",\"minimum\":0},\"bid\":{\"type\":\"integer\",\"minimum\":0},\"area\":{\"type\":\"string\"}},\"additionalProperties\":false}")?,
     ).with_title("Export CSV").with_annotations(ag_tool_read_only())
 
+    let export_workbook = mcp.Tool.new(
+        "export_workbook",
+        "Return an editable SpreadsheetML estimate as XML text with formulas. Use sheet=0 for all sheets, bid=0 for base or 999999999 for base plus accepted. Read-only, no file access.",
+        mcp.Schema.parse("{\"type\":\"object\",\"properties\":{\"project_id\":{\"type\":\"string\"},\"sheet\":{\"type\":\"integer\",\"minimum\":0},\"bid\":{\"type\":\"integer\",\"minimum\":0},\"area\":{\"type\":\"string\"}},\"additionalProperties\":false}")?,
+    ).with_title("Export estimate workbook").with_annotations(ag_tool_read_only())
+
     let tile_layout = mcp.Tool.new(
         "tile_layout",
         "Lay out a rectangular tile grid over one area mark in the granted project via plan.tile_layout. Arguments: mark_id (area mark), width and height in project units, and optional offset_x/offset_y in project units (default 0). Returns net area, whole and cut tile counts, and cells in raw sheet coordinates; engine failures are returned in layout.error with counts and cells cleared. Read-only; does not expose sheet artwork, sharing, approvals, or joins.",
@@ -528,7 +542,7 @@ priv fn ag_catalog() -> mcp.Catalog fails { mcp.Error } {
     ).with_title("Apply action").with_annotations(ag_tool_write())
 
     mcp.Catalog.new(mcp.Catalog.Spec {
-        tools: [inspect_project, inspect_marks, read_estimate, export_csv, tile_layout, validate_action, apply_action],
+        tools: [inspect_project, inspect_marks, read_estimate, export_csv, export_workbook, tile_layout, validate_action, apply_action],
     })?
 }
 
@@ -748,7 +762,7 @@ priv fn ag_handle_call_message(
             }
             std.json.encode<AgResponse>(AgResponse { kind: "need_project", session: state })
         }
-        "read_estimate" | "export_csv" => {
+        "read_estimate" | "export_csv" | "export_workbook" => {
             if !ag_check_keys(call.arguments_raw, ["project_id", "sheet", "bid", "area"]) {
                 return ag_reply_error(mut s, req.session, call.id, "Unknown argument in ${call.name}.")
             }
@@ -880,15 +894,22 @@ priv fn ag_handle_call_execute(
             }
             ag_reply_structured<AgEstimateOut>(mut s, req.session, call.id, out)
         }
-        "export_csv" => {
+        "export_csv" | "export_workbook" => {
             let args = std.json.decode_bytes<AgReportArgs>(call.arguments_raw) catch {
-                std.json.Bad => return ag_reply_error(mut s, req.session, call.id, "Invalid arguments for export_csv."),
+                std.json.Bad => return ag_reply_error(mut s, req.session, call.id, "Invalid arguments for ${call.name}."),
             }
             let scope_err = ag_check_scope(req.access, args.project_id)
             if !scope_err.is_empty() {
                 return ag_reply_error(mut s, req.session, call.id, scope_err)
             }
             let report = plan.report(req.project, args.sheet, args.bid, args.area)
+            if call.name=="export_workbook" {
+                let scope=plan.report_scope(req.project,args.sheet,args.bid,args.area)
+                if scope.is_empty() { return ag_reply_error(mut s, req.session, call.id, "Select an existing sheet and bid.") }
+                let xml=plan.workbook(req.project,report,scope,req.rev)
+                let book=AgWorkbookOut {project_id:req.access.project_id.clone(),rev:req.rev,scope,xml}
+                return ag_reply_structured<AgWorkbookOut>(mut s,req.session,call.id,book)
+            }
             let csv = plan.export_csv(req.project, report)
             let out = AgCsvOut {
                 project_id: req.access.project_id.clone(),

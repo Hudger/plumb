@@ -1,6 +1,6 @@
 namespace studio
 
-const QA_LAST: u64 = 28
+const QA_LAST: u64 = 32
 
 priv fn input(mut scene: ui.Scene<Msg>,mut s: State,ev: ui.Input) {
     scene.input_with(mut s,ev,draw,{mut app,move msg,move cmds =>
@@ -25,7 +25,7 @@ priv fn click(mut scene: ui.Scene<Msg>,mut s: State,id: ui.Id,mark: bool = false
     true
 }
 
-fn qa_turn(mut s: State,mut r: ui.app.Runner<ui.app.Main,Msg>,step: u64) -> bool needs {ui.WindowHost,std.sys.Stdio} {
+fn qa_turn(mut s: State,mut r: ui.app.Runner<ui.app.Main,Msg>,step: u64) -> bool needs {ui.WindowHost,std.sys.Stdio,std.sys.Fs} {
     let .Some(ix) = r.find_slot(ui.app.MAIN) else { return false }
     let .Some(slot) = r.take_slot(ix) else { return false }
     defer r.restore_slot(ix,move slot)
@@ -138,7 +138,10 @@ fn qa_turn(mut s: State,mut r: ui.app.Runner<ui.app.Main,Msg>,step: u64) -> bool
         },
         20 => {
             if !s.saved_path.ends_with(".csv") { return false }
-            std.sys.Stdio.eprintln("PASS CSV export")
+            let .Ok(csv) = try std.sys.Fs.read(s.saved_path) else { return false }
+            let .Ok(text) = try csv.to_str() else { return false }
+            if !text.contains("White oak") || !text.contains("$19,158.63") {return false}
+            std.sys.Stdio.eprintln("PASS CSV export with saved $19,158.63 total")
             if s.qa_port.is_empty() { return true }
             let port=std.num.parse_u64(s.qa_port) catch { std.Malformed=>return false,std.Overflow=>return false }
             if port<1 || port>65535 {return false}
@@ -216,9 +219,29 @@ fn qa_turn(mut s: State,mut r: ui.app.Runner<ui.app.Main,Msg>,step: u64) -> bool
             update(mut s,.Act("sharing",0))
             true
         },
-        _ => {
+        28 => {
             if s.panel!="sharing" || s.project.name!="Juniper House" || s.project.sheets.is_empty() {return false}
             std.sys.Stdio.eprintln("PASS sharing metadata preserves the active project")
+            update(mut s,.Act("scope",0))
+            update(mut s,.Act("export",0))
+            true
+        },
+        29 => click(mut slot.session.scene,mut s,root.child("work").child("inspector").child("fields-export").child("controls").child("row-estimate-pdf-0")),
+        30 => {
+            if !s.saved_path.ends_with(".pdf") { return false }
+            let .Ok(pdf) = try std.sys.Fs.read(s.saved_path) else { return false }
+            if pdf.len()<1000 || pdf.byte(0)!='%' { return false }
+            update(mut s,.Act("export",0))
+            update(mut s,.Act("one-sheet",0))
+            true
+        },
+        31 => click(mut slot.session.scene,mut s,root.child("work").child("inspector").child("fields-export").child("controls").child("row-workbook-0")),
+        _ => {
+            if !s.saved_path.ends_with(".xml") {return false}
+            let .Ok(xml) = try std.sys.Fs.read(s.saved_path) else {return false}
+            let .Ok(text) = try xml.to_str() else {return false}
+            if !text.contains("A101") || !text.contains("ss:Formula=") || !text.contains("White oak") {return false}
+            std.sys.Stdio.eprintln("PASS complete estimate PDF and active-sheet workbook")
             true
         }
     }

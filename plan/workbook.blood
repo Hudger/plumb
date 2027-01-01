@@ -1,0 +1,422 @@
+namespace plan
+
+priv const WB_MAX_QTY: f64 = 1_000_000_000_000_000.0
+priv const WB_MAX_RATE: u64 = 100_000_000
+priv const WB_MAX_WASTE: f64 = 1000.0
+priv const WB_MAX_MARKUP: f64 = 10000.0
+priv const WB_MAX_TAX: f64 = 100.0
+
+/// Build a macro-free Excel SpreadsheetML 2003 workbook for a report.
+///
+/// Money cells contain dollars, while the report stores integer cents. Rates
+/// are dollars per unit and percentages are entered as percentage points.
+/// Formula caches come from the report so the saved values retain its exact
+/// cent rounding; editing the shaded inputs recalculates the dependent cells.
+pub fn workbook(p: Project, r: Report, scope: str, rev: u64) -> str {
+    let body = std.bytes.Bytes.new()
+    let row: u64 = 1
+
+    wb_row_start(mut body, 28)
+    wb_text_cell(mut body, "Title", "Project estimate")
+    wb_row_end(mut body)
+    row += 1
+
+    wb_row_start(mut body, 0)
+    wb_text_cell(mut body, "Label", "Project")
+    wb_text_cell(mut body, "Text", p.name)
+    wb_row_end(mut body)
+    row += 1
+
+    wb_row_start(mut body, 0)
+    wb_text_cell(mut body, "Label", "Project number")
+    wb_text_cell(mut body, "Text", p.number)
+    wb_row_end(mut body)
+    row += 1
+
+    wb_row_start(mut body, 0)
+    wb_text_cell(mut body, "Label", "Scope")
+    wb_text_cell(mut body, "Text", scope)
+    wb_row_end(mut body)
+    row += 1
+
+    wb_row_start(mut body, 0)
+    wb_text_cell(mut body, "Label", "Revision")
+    wb_number_cell(mut body, "Number", wb_u64(rev))
+    wb_row_end(mut body)
+    row += 1
+
+    let markup_input_row = row
+    wb_row_start(mut body, 0)
+    wb_text_cell(mut body, "Label", "Markup %")
+    wb_number_cell(mut body, "InputPercent", wb_percent(p.markup, WB_MAX_MARKUP))
+    wb_row_end(mut body)
+    row += 1
+
+    let tax_input_row = row
+    wb_row_start(mut body, 0)
+    wb_text_cell(mut body, "Label", "Tax %")
+    wb_number_cell(mut body, "InputPercent", wb_percent(p.tax, WB_MAX_TAX))
+    wb_row_end(mut body)
+    row += 1
+
+    wb_row_start(mut body, 30)
+    wb_text_cell(mut body, "Note", "Edit shaded rate, waste, markup and tax cells. Amounts are dollars; percentages are percentage points.")
+    wb_row_end(mut body)
+    row += 1
+
+    wb_row_start(mut body, 0)
+    wb_row_end(mut body)
+    row += 1
+
+    wb_row_start(mut body, 48)
+    wb_text_cell(mut body, "Header", "Code")
+    wb_text_cell(mut body, "Header", "Condition")
+    wb_text_cell(mut body, "Header", "Kind")
+    wb_text_cell(mut body, "Header", "Unit")
+    wb_text_cell(mut body, "Header", "Measured qty")
+    wb_text_cell(mut body, "Header", "Waste %")
+    wb_text_cell(mut body, "Header", "Order qty")
+    wb_text_cell(mut body, "Header", "Material rate $/unit")
+    wb_text_cell(mut body, "Header", "Labor rate $/unit")
+    wb_text_cell(mut body, "Header", "Subcontract rate $/unit")
+    wb_text_cell(mut body, "Header", "Material $")
+    wb_text_cell(mut body, "Header", "Labor $")
+    wb_text_cell(mut body, "Header", "Subcontract $")
+    wb_text_cell(mut body, "Header", "Line total $")
+    wb_text_cell(mut body, "Header", "Mark IDs")
+    wb_row_end(mut body)
+    row += 1
+
+    let first_line_row = row
+    for i in 0..r.lines.len() {
+        let line = r.lines[i]
+        let code: str = ""
+        let name: str = ""
+        let kind: str = ""
+        let waste: f64 = 0.0
+        let material_rate: u64 = 0
+        let labor_rate: u64 = 0
+        let sub_rate: u64 = 0
+        match wb_condition_index(p, line.condition) {
+            .Some(ci) => {
+                code = p.conditions[ci].code.clone()
+                name = p.conditions[ci].name.clone()
+                kind = p.conditions[ci].kind.clone()
+                waste = p.conditions[ci].waste
+                material_rate = p.conditions[ci].material
+                labor_rate = p.conditions[ci].labor
+                sub_rate = p.conditions[ci].sub
+            },
+            .None => {},
+        }
+
+        wb_row_start(mut body, 0)
+        wb_text_cell(mut body, "Text", code)
+        wb_text_cell(mut body, "Text", name)
+        wb_text_cell(mut body, "Text", kind)
+        wb_text_cell(mut body, "Text", line.unit)
+        wb_number_cell(mut body, "Number", wb_qty(line.qty))
+        wb_number_cell(mut body, "InputPercent", wb_percent(waste, WB_MAX_WASTE))
+        wb_formula_cell(mut body, "Number", "=ROUND(RC[-2]*(1+RC[-1]/100),9)", wb_qty(line.order))
+        wb_number_cell(mut body, "InputCurrency", wb_rate(material_rate))
+        wb_number_cell(mut body, "InputCurrency", wb_rate(labor_rate))
+        wb_number_cell(mut body, "InputCurrency", wb_rate(sub_rate))
+        wb_formula_cell(mut body, "Currency", "=ROUND(RC[-4]*RC[-3],2)", wb_money(line.material))
+        wb_formula_cell(mut body, "Currency", "=ROUND(RC[-7]*RC[-3],2)", wb_money(line.labor))
+        wb_formula_cell(mut body, "Currency", "=ROUND(RC[-8]*RC[-3],2)", wb_money(line.sub))
+        wb_formula_cell(mut body, "Currency", "=ROUND(SUM(RC[-3]:RC[-1]),2)", wb_money(line.total))
+        wb_text_cell(mut body, "Text", wb_marks(line.marks))
+        wb_row_end(mut body)
+        row += 1
+    }
+
+    let last_line_row = row - 1
+    let subtotal_row = row
+    let subtotal_formula = if r.lines.is_empty() {
+        "=0"
+    } else {
+        "=ROUND(SUM(R${first_line_row}C14:R${last_line_row}C14),2)"
+    }
+    wb_row_start(mut body, 0)
+    wb_text_cell(mut body, "Label", "Subtotal")
+    wb_formula_cell(mut body, "Currency", subtotal_formula, wb_money(r.subtotal))
+    wb_row_end(mut body)
+    row += 1
+
+    let markup_summary_row = row
+    let markup_formula = "=ROUND(R${subtotal_row}C2*R${markup_input_row}C2/100,2)"
+    wb_row_start(mut body, 0)
+    wb_text_cell(mut body, "Label", "Markup")
+    wb_formula_cell(mut body, "Currency", markup_formula, wb_money(r.markup))
+    wb_row_end(mut body)
+    row += 1
+
+    let tax_summary_row = row
+    let tax_formula = "=ROUND((R${subtotal_row}C2+R${markup_summary_row}C2)*R${tax_input_row}C2/100,2)"
+    wb_row_start(mut body, 0)
+    wb_text_cell(mut body, "Label", "Tax")
+    wb_formula_cell(mut body, "Currency", tax_formula, wb_money(r.tax))
+    wb_row_end(mut body)
+    row += 1
+
+    let total_formula = "=ROUND(R${subtotal_row}C2+R${markup_summary_row}C2+R${tax_summary_row}C2,2)"
+    wb_row_start(mut body, 0)
+    wb_text_cell(mut body, "TotalLabel", "Total")
+    wb_formula_cell(mut body, "TotalCurrency", total_formula, wb_money(r.total))
+    wb_row_end(mut body)
+    row += 1
+
+    wb_row_start(mut body, 0)
+    wb_row_end(mut body)
+    row += 1
+
+    wb_row_start(mut body, 0)
+    wb_text_cell(mut body, "Section", "Warnings")
+    wb_row_end(mut body)
+    row += 1
+
+    if r.issues.is_empty() {
+        wb_row_start(mut body, 0)
+        wb_text_cell(mut body, "Note", "No report issues.")
+        wb_row_end(mut body)
+        row += 1
+    } else {
+        for i in 0..r.issues.len() {
+            wb_row_start(mut body, 0)
+            wb_text_cell(mut body, "Warning", "Warning")
+            wb_text_cell(mut body, "Warning", r.issues[i])
+            wb_row_end(mut body)
+            row += 1
+        }
+    }
+
+    let row_count = row - 1
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+    out.push_str("<?mso-application progid=\"Excel.Sheet\"?>\n")
+    out.push_str("<Workbook xmlns=\"urn:schemas-microsoft-com:office:spreadsheet\" xmlns:o=\"urn:schemas-microsoft-com:office:office\" xmlns:x=\"urn:schemas-microsoft-com:office:excel\" xmlns:ss=\"urn:schemas-microsoft-com:office:spreadsheet\">\n")
+    out.push_str("<DocumentProperties xmlns=\"urn:schemas-microsoft-com:office:office\">\n")
+    out.push_str("<Title>")
+    out.push_str(wb_text_value(p.name))
+    out.push_str("</Title>\n<Subject>")
+    out.push_str(wb_text_value(scope))
+    out.push_str("</Subject>\n<Author>Plumb</Author>\n<Description>Revision ")
+    out.push_str(wb_u64(rev))
+    out.push_str("</Description>\n</DocumentProperties>\n")
+    out.push_str("<ExcelWorkbook xmlns=\"urn:schemas-microsoft-com:office:excel\"><WindowHeight>12000</WindowHeight><WindowWidth>22000</WindowWidth><WindowTopX>0</WindowTopX><WindowTopY>0</WindowTopY><ProtectStructure>False</ProtectStructure><ProtectWindows>False</ProtectWindows></ExcelWorkbook>\n")
+    wb_write_styles(mut out)
+    out.push_str("<Worksheet ss:Name=\"Estimate\">\n")
+    out.push_str("<Table ss:ExpandedColumnCount=\"15\" ss:ExpandedRowCount=\"")
+    out.push_u64(row_count)
+    out.push_str("\">\n")
+    wb_write_columns(mut out)
+    out.push_str(body.into_str_lossy())
+    out.push_str("</Table>\n")
+    out.push_str("<WorksheetOptions xmlns=\"urn:schemas-microsoft-com:office:excel\"><ProtectObjects>False</ProtectObjects><ProtectScenarios>False</ProtectScenarios></WorksheetOptions>\n")
+    out.push_str("</Worksheet>\n</Workbook>\n")
+    out.into_str_lossy()
+}
+
+priv fn wb_row_start(mut out: std.bytes.Bytes, height: u64) {
+    if height == 0 {
+        out.push_str("<Row>")
+    } else {
+        out.push_str("<Row ss:Height=\"")
+        out.push_u64(height)
+        out.push_str("\">")
+    }
+}
+
+priv fn wb_row_end(mut out: std.bytes.Bytes) {
+    out.push_str("</Row>\n")
+}
+
+priv fn wb_text_cell(mut out: std.bytes.Bytes, style: str, value: str) {
+    out.push_str("<Cell ss:StyleID=\"")
+    out.push_str(style)
+    if style=="Title" || style=="Note" || style=="Section" { out.push_str("\" ss:MergeAcross=\"6") }
+    out.push_str("\"><Data ss:Type=\"String\">")
+    out.push_str(wb_text_value(value))
+    out.push_str("</Data></Cell>")
+}
+
+priv fn wb_number_cell(mut out: std.bytes.Bytes, style: str, value: str) {
+    out.push_str("<Cell ss:StyleID=\"")
+    out.push_str(style)
+    out.push_str("\"><Data ss:Type=\"Number\">")
+    out.push_str(value)
+    out.push_str("</Data></Cell>")
+}
+
+priv fn wb_formula_cell(mut out: std.bytes.Bytes, style: str, formula: str, cached: str) {
+    out.push_str("<Cell ss:StyleID=\"")
+    out.push_str(style)
+    out.push_str("\" ss:Formula=\"")
+    out.push_str(wb_xml(formula))
+    out.push_str("\"><Data ss:Type=\"Number\">")
+    out.push_str(cached)
+    out.push_str("</Data></Cell>")
+}
+
+priv fn wb_text_value(value: str) -> str {
+    wb_xml(wb_safe_text(value))
+}
+
+/// Prefix formula-like text before XML escaping. The cell is also explicitly
+/// typed as String, so labels never become formulas in spreadsheet readers.
+priv fn wb_safe_text(value: str) -> str {
+    let i: u64 = 0
+    while i < value.len() {
+        let b = value.byte(i)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+            i += 1
+        } else {
+            break
+        }
+    }
+    if i < value.len() {
+        let b = value.byte(i)
+        if b == 61u8 || b == 43u8 || b == 45u8 || b == 64u8 {
+            return "'${value}"
+        }
+    }
+    value.clone()
+}
+
+priv fn wb_xml_char_ok(c: u32) -> bool {
+    c == 9 || c == 10 || c == 13 ||
+        (c >= 32 && c <= 55295) ||
+        (c >= 57344 && c <= 65533) ||
+        (c >= 65536 && c <= 1114111)
+}
+
+/// Escape text for XML 1.0 and replace code points XML cannot represent.
+priv fn wb_xml(value: str) -> str {
+    let out = ""
+    for c: u32 in value.chars() {
+        if c == 9 {
+            out.push("&#9;")
+        } else if c == 10 {
+            out.push("&#10;")
+        } else if c == 13 {
+            out.push("&#13;")
+        } else if c == 34 {
+            out.push("&quot;")
+        } else if c == 38 {
+            out.push("&amp;")
+        } else if c == 39 {
+            out.push("&apos;")
+        } else if c == 60 {
+            out.push("&lt;")
+        } else if c == 62 {
+            out.push("&gt;")
+        } else if !wb_xml_char_ok(c) {
+            out.push(std.text.from_scalar(65533))
+        } else {
+            out.push(std.text.from_scalar(c))
+        }
+    }
+    out
+}
+
+priv fn wb_u64(value: u64) -> str {
+    let out = ""
+    std.text.push_u64(mut out, value)
+    out
+}
+
+priv fn wb_float(value: f64) -> str {
+    if value == 0.0 || !std.f64.is_finite(value) { return "0" }
+    let out = ""
+    std.text.push_f64_shortest(mut out, value)
+    out
+}
+
+priv fn wb_bound_qty(value: f64) -> f64 {
+    if std.f64.is_nan(value) { return 0.0 }
+    if std.f64.is_infinite(value) {
+        if value < 0.0 { return -WB_MAX_QTY }
+        return WB_MAX_QTY
+    }
+    if value > WB_MAX_QTY { return WB_MAX_QTY }
+    if value < -WB_MAX_QTY { return -WB_MAX_QTY }
+    value
+}
+
+priv fn wb_qty(value: f64) -> str {
+    wb_float(wb_bound_qty(value))
+}
+
+priv fn wb_bound_percent(value: f64, limit: f64) -> f64 {
+    if std.f64.is_nan(value) { return 0.0 }
+    if value < 0.0 { return 0.0 }
+    if std.f64.is_infinite(value) || value > limit { return limit }
+    value
+}
+
+priv fn wb_percent(value: f64, limit: f64) -> str {
+    wb_float(wb_bound_percent(value, limit))
+}
+
+/// Convert the report's capped integer-cent rate to an exact dollar input.
+priv fn wb_rate(value: u64) -> str {
+    let capped = if value > WB_MAX_RATE { WB_MAX_RATE } else { value }
+    wb_money(capped.to_i64())
+}
+
+/// Format integer cents as an ungrouped XML numeric dollar value.
+priv fn wb_money(cents: i64) -> str {
+    let negative = cents < 0
+    let mag = std.i64.unsigned_abs(cents)
+    let whole = mag / 100
+    let frac = mag % 100
+    let out = if negative { "-" } else { "" }
+    std.text.push_u64(mut out, whole)
+    out.push(".")
+    if frac < 10 { out.push("0") }
+    std.text.push_u64(mut out, frac)
+    out
+}
+
+priv fn wb_condition_index(p: Project, id: u64) -> Option<u64> {
+    for i in 0..p.conditions.len() {
+        if p.conditions[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn wb_marks(marks: Vec<u64>) -> str {
+    let out = ""
+    for i in 0..marks.len() {
+        if i > 0 { out.push(" ") }
+        std.text.push_u64(mut out, marks[i])
+    }
+    out
+}
+
+priv fn wb_write_columns(mut out: std.bytes.Bytes) {
+    out.push_str("<Column ss:Width=\"64\"/>\n<Column ss:Width=\"168\"/>\n<Column ss:Width=\"72\"/>\n<Column ss:Width=\"56\"/>\n<Column ss:Width=\"88\"/>\n")
+    out.push_str("<Column ss:Width=\"72\"/>\n<Column ss:Width=\"88\"/>\n<Column ss:Width=\"112\"/>\n<Column ss:Width=\"104\"/>\n<Column ss:Width=\"128\"/>\n")
+    out.push_str("<Column ss:Width=\"96\"/>\n<Column ss:Width=\"88\"/>\n<Column ss:Width=\"112\"/>\n<Column ss:Width=\"96\"/>\n<Column ss:Width=\"112\"/>\n")
+}
+
+priv fn wb_write_styles(mut out: std.bytes.Bytes) {
+    out.push_str("<Styles>\n")
+    out.push_str("<Style ss:ID=\"Default\" ss:Name=\"Normal\"><Alignment ss:Vertical=\"Bottom\"/><Font ss:FontName=\"Arial\" ss:Size=\"10\" ss:Color=\"#18161D\"/><Interior/><NumberFormat/><Protection/></Style>\n")
+    out.push_str("<Style ss:ID=\"Title\"><Alignment ss:Vertical=\"Center\"/><Font ss:FontName=\"Arial\" ss:Size=\"16\" ss:Bold=\"1\" ss:Color=\"#18161D\"/><Interior ss:Color=\"#F6F6F5\" ss:Pattern=\"Solid\"/><NumberFormat/><Protection/></Style>\n")
+    out.push_str("<Style ss:ID=\"Label\"><Font ss:FontName=\"Arial\" ss:Size=\"10\" ss:Bold=\"1\" ss:Color=\"#62606A\"/><Interior/><NumberFormat/><Protection/></Style>\n")
+    out.push_str("<Style ss:ID=\"Note\"><Alignment ss:Vertical=\"Center\" ss:WrapText=\"1\"/><Font ss:FontName=\"Arial\" ss:Size=\"10\" ss:Italic=\"1\" ss:Color=\"#62606A\"/><Interior/><NumberFormat/><Protection/></Style>\n")
+    out.push_str("<Style ss:ID=\"Section\"><Font ss:FontName=\"Arial\" ss:Size=\"10\" ss:Bold=\"1\" ss:Color=\"#FFFFFF\"/><Interior ss:Color=\"#7342F4\" ss:Pattern=\"Solid\"/><NumberFormat/><Protection/></Style>\n")
+    out.push_str("<Style ss:ID=\"Header\"><Alignment ss:Horizontal=\"Center\" ss:Vertical=\"Center\" ss:WrapText=\"1\"/><Borders><Border ss:Position=\"Bottom\" ss:LineStyle=\"Continuous\" ss:Weight=\"1\" ss:Color=\"#7342F4\"/></Borders><Font ss:FontName=\"Arial\" ss:Size=\"10\" ss:Bold=\"1\" ss:Color=\"#FFFFFF\"/><Interior ss:Color=\"#7342F4\" ss:Pattern=\"Solid\"/><NumberFormat/><Protection/></Style>\n")
+    out.push_str("<Style ss:ID=\"Text\"><Alignment ss:Vertical=\"Top\" ss:WrapText=\"1\"/><Font ss:FontName=\"Arial\" ss:Size=\"10\" ss:Color=\"#18161D\"/><Interior/><NumberFormat/><Protection/></Style>\n")
+    out.push_str("<Style ss:ID=\"Number\"><Alignment ss:Horizontal=\"Right\"/><Font ss:FontName=\"Arial\" ss:Size=\"10\"/><Interior/><NumberFormat ss:Format=\"0.#########\"/><Protection/></Style>\n")
+    out.push_str("<Style ss:ID=\"Currency\"><Alignment ss:Horizontal=\"Right\"/><Font ss:FontName=\"Arial\" ss:Size=\"10\"/><Interior/><NumberFormat ss:Format=\"$#,##0.00;[Red]-$#,##0.00\"/><Protection/></Style>\n")
+    out.push_str("<Style ss:ID=\"Percent\"><Alignment ss:Horizontal=\"Right\"/><Font ss:FontName=\"Arial\" ss:Size=\"10\"/><Interior/><NumberFormat ss:Format=\"0.00&quot;%&quot;\"/><Protection/></Style>\n")
+    out.push_str("<Style ss:ID=\"InputNumber\"><Alignment ss:Horizontal=\"Right\"/><Font ss:FontName=\"Arial\" ss:Size=\"10\"/><Interior ss:Color=\"#FFF7E0\" ss:Pattern=\"Solid\"/><NumberFormat ss:Format=\"0.#########\"/><Protection ss:Locked=\"0\"/></Style>\n")
+    out.push_str("<Style ss:ID=\"InputCurrency\"><Alignment ss:Horizontal=\"Right\"/><Font ss:FontName=\"Arial\" ss:Size=\"10\"/><Interior ss:Color=\"#FFF7E0\" ss:Pattern=\"Solid\"/><NumberFormat ss:Format=\"$#,##0.00;[Red]-$#,##0.00\"/><Protection ss:Locked=\"0\"/></Style>\n")
+    out.push_str("<Style ss:ID=\"InputPercent\"><Alignment ss:Horizontal=\"Right\"/><Font ss:FontName=\"Arial\" ss:Size=\"10\"/><Interior ss:Color=\"#FFF7E0\" ss:Pattern=\"Solid\"/><NumberFormat ss:Format=\"0.00&quot;%&quot;\"/><Protection ss:Locked=\"0\"/></Style>\n")
+    out.push_str("<Style ss:ID=\"TotalLabel\"><Borders><Border ss:Position=\"Top\" ss:LineStyle=\"Continuous\" ss:Weight=\"1\" ss:Color=\"#7342F4\"/></Borders><Font ss:FontName=\"Arial\" ss:Size=\"10\" ss:Bold=\"1\" ss:Color=\"#18161D\"/><Interior ss:Color=\"#F6F6F5\" ss:Pattern=\"Solid\"/><NumberFormat/><Protection/></Style>\n")
+    out.push_str("<Style ss:ID=\"TotalCurrency\"><Alignment ss:Horizontal=\"Right\"/><Borders><Border ss:Position=\"Top\" ss:LineStyle=\"Continuous\" ss:Weight=\"1\" ss:Color=\"#7342F4\"/></Borders><Font ss:FontName=\"Arial\" ss:Size=\"10\" ss:Bold=\"1\" ss:Color=\"#18161D\"/><Interior ss:Color=\"#F6F6F5\" ss:Pattern=\"Solid\"/><NumberFormat ss:Format=\"$#,##0.00;[Red]-$#,##0.00\"/><Protection/></Style>\n")
+    out.push_str("<Style ss:ID=\"Warning\"><Alignment ss:Vertical=\"Top\" ss:WrapText=\"1\"/><Font ss:FontName=\"Arial\" ss:Size=\"10\" ss:Color=\"#B82842\"/><Interior ss:Color=\"#FFF0F0\" ss:Pattern=\"Solid\"/><NumberFormat/><Protection/></Style>\n")
+    out.push_str("</Styles>\n")
+}
