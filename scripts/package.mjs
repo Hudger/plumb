@@ -716,6 +716,32 @@ async function assembleBundle({
   return { bundleDir, layout };
 }
 
+export async function verifyLaunchFiles(bundleDir, appRootAbs, layout) {
+  const binaries = [path.join(appRootAbs, layout.native), path.join(appRootAbs, layout.bun)];
+  const launcher = path.join(bundleDir, layout.launcher);
+  if (layout.platform === 'win32') {
+    // Windows doesn't expose a Unix execute bit. Check both image signatures
+    // and the launcher before testing the extracted app on its target host.
+    for (const file of binaries) {
+      const image = Bun.file(file);
+      const head = Buffer.from(await image.slice(0, 64).arrayBuffer());
+      if (head.length !== 64 || head.readUInt16LE(0) !== 0x5a4d) throw new Error('Invalid Windows image: ' + path.basename(file));
+      const offset = head.readUInt32LE(60);
+      if (offset < 64 || offset + 24 > image.size || await image.slice(offset, offset + 4).text() !== 'PE\0\0') {
+        throw new Error('Missing PE header: ' + path.basename(file));
+      }
+    }
+    if (await readFile(launcher, 'utf8') !== launcherContents('win32', 'Plumb', layout)) throw new Error('Invalid Windows launcher');
+    return;
+  }
+  for (const executable of [...binaries, launcher]) {
+    const info = await stat(executable);
+    if ((info.mode & 0o111) === 0) {
+      throw new Error('assembled bundle executable bit is missing on ' + path.relative(bundleDir, executable));
+    }
+  }
+}
+
 async function verifyAssembledBundle({ bundleDir, appRootAbs, layout, target, firstPartyFiles, packages, wgpu }) {
   const required = [
     path.join(appRootAbs, layout.native),
@@ -739,12 +765,7 @@ async function verifyAssembledBundle({ bundleDir, appRootAbs, layout, target, fi
       throw new Error('assembled bundle file is not a non-empty regular file: ' + path.relative(bundleDir, absolute));
     }
   }
-  for (const executable of [path.join(appRootAbs, layout.native), path.join(appRootAbs, layout.bun), path.join(bundleDir, layout.launcher)]) {
-    const info = await stat(executable);
-    if ((info.mode & 0o111) === 0) {
-      throw new Error('assembled bundle executable bit is missing on ' + path.relative(bundleDir, executable));
-    }
-  }
+  await verifyLaunchFiles(bundleDir, appRootAbs, layout);
   if (await pathExists(path.join(appRootAbs, 'node_modules', 'electron'))) {
     throw new Error('assembled bundle unexpectedly contains electron');
   }

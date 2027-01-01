@@ -127,6 +127,13 @@ target, and creates nothing.
 
 ## Outputs and launch
 
+The manual **Native desktop journeys** workflow builds unsigned development
+archives for testing. It extracts each archive on its target host, launches
+the bundled runtime and checks for a rendered drawing before uploading a
+`portable-` artifact. These artifacts expire after 14 days. Unpack the
+outer artifact first, then extract the enclosed `.tar.gz` or `.zip`. Keep
+the entire bundle together and use the launcher below.
+
 | Host | Output | Launcher | App root |
 | --- | --- | --- | --- |
 | Linux | `dist/Plumb-linux-x64/` | `plumb` | bundle directory |
