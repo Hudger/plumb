@@ -4,7 +4,7 @@
 //
 // Contract:
 //   search({ store, run }, req) -> Promise<result>
-//   req.op: "find" | "symbols" | "suggest-sheet"
+//   req.op: "find" | "symbols" | "suggest-sheet" | "trace-rooms"
 //   req.id: project id; req.rev: expected project revision (stale rejected)
 //   req.sheet: numeric sheet id (0 = all sheets for "find")
 //   req.argument: search text for "find"
@@ -475,6 +475,57 @@ async function suggestSheet({ store, run }, project, projectId, req) {
   return { suggestion, status: notes.join(" ") };
 }
 
+// Only render the authoritative, unmarked base sheet. Do not preserve image
+// metadata, source text, linked sheets, overlays or caller-supplied URLs.
+async function baseRaster(store, id, sheet, limit) {
+  const asset = await loadAsset(store, id, sheet);
+  const image = await loadSheetImage(asset.src);
+  const scale = Math.min(1, limit / Math.max(image.width, image.height));
+  const canvas = createCanvas(Math.max(1, Math.round(image.width * scale)), Math.max(1, Math.round(image.height * scale)));
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "white";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+  return canvas;
+}
+
+export async function drawingImage(store, id, sheet, signal) {
+  let canvas = await baseRaster(store, id, sheet, 1536);
+  for (;;) {
+    signal.throwIfAborted();
+    const bytes = await canvas.encode("png");
+    signal.throwIfAborted();
+    // Leave room for base64 and text on the local subscription protocol.
+    if (bytes.length <= 600 * 1024) return `data:image/png;base64,${bytes.toString("base64")}`;
+    if (Math.max(canvas.width, canvas.height) < 640) throw Error("This drawing is too dense. Use a smaller source sheet.");
+    const next = createCanvas(Math.max(1, Math.floor(canvas.width * .75)), Math.max(1, Math.floor(canvas.height * .75)));
+    next.getContext("2d").drawImage(canvas, 0, 0, next.width, next.height);
+    canvas = next;
+  }
+}
+
+async function traceRooms(store, run, project, req) {
+  const sheet = findSheet(project, req.sheet);
+  if (!sheet.verified || !(sheet.scale > 0)) throw Error("Verify the sheet scale before tracing rooms.");
+  const canvas = await baseRaster(store, req.id, sheet, 960);
+  if (store.read(req.id).rev !== req.rev) throw Error("The sheet changed. Trace it again.");
+  const {width,height} = canvas;
+  const rgba = canvas.getContext("2d").getImageData(0,0,width,height).data;
+  const rows = [];
+  for (let y = 0; y < height; y++) {
+    const row = Buffer.alloc(width);
+    for (let x = 0; x < width; x++) {
+      const i = 4*(y*width+x);
+      row[x] = rgba[i]+2*rgba[i+1]+rgba[i+2] < 4*180 ? 49 : 48;
+    }
+    rows.push(row.toString("ascii"));
+  }
+  const result = run({project,rows,action:{op:"trace-rooms",sheet:req.sheet,bid:req.bid??0,condition:req.index}});
+  if (result.error || !result.body) throw Error(result.error || "No closed rooms found.");
+  if (store.read(req.id).rev !== req.rev) throw Error("The sheet changed. Trace it again.");
+  return {project:result.project,summary:result.body};
+}
+
 export async function search({ store, run }, req) {
   if (
     !store ||
@@ -487,7 +538,7 @@ export async function search({ store, run }, req) {
   if (!req || typeof req !== "object" || Array.isArray(req)) {
     throw new Error("Invalid search request.");
   }
-  if (req.op !== "find" && req.op !== "symbols" && req.op !== "suggest-sheet") {
+  if (req.op !== "find" && req.op !== "symbols" && req.op !== "suggest-sheet" && req.op !== "trace-rooms") {
     throw new Error("Unsupported search operation.");
   }
 
@@ -499,6 +550,7 @@ export async function search({ store, run }, req) {
 
   const project = record.project;
   const projectId = req.id;
+  if (req.op === "trace-rooms") return traceRooms(store, run, project, req);
   if (req.op === "find") return findText({ store, run }, project, projectId, req);
   if (req.op === "symbols") return findSymbols({ store, run }, project, projectId, req);
   return suggestSheet({ store, run }, project, projectId, req);

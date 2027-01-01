@@ -139,7 +139,7 @@ priv fn page_body(route: str) -> str {
             </div></fieldset></section>
             <section class="band"><div class="wrap split lesson"><h2>Choose your <em>model.</em></h2><div>
               <p>Use a ChatGPT sign-in through Codex, browse the models.dev catalog, or connect an OpenAI- or Anthropic-compatible endpoint. You can also run a local model.</p>
-              <p>Project context starts off. Review what you’re sharing before you send it. The assistant works from measurements and coordinates, not the drawing image.</p>
+              <p>Project context starts off. Attach the base drawing for one turn to ask a vision model to trace an area or count symbols. Check each proposed mark and its cost before saving. For closed room outlines, use local tracing without sending a drawing.</p>
               <a class="link" href="$REPO/blob/main/docs/guide.md">Set up the assistant ${loom_draft.icon("arrow-up-right")}</a>
             </div></div></section>
             """))

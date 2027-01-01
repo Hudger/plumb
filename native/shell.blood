@@ -144,6 +144,7 @@ priv fn options(mut v: ui.View<Msg>, s: State) {
         menu_item(mut v,s,"dark",if s.dark { "Light appearance" } else { "Dark appearance" })
     } else if s.panel == "tools" {
         text(mut v,s,"draw-label","Measure",15.0)
+        menu_item(mut v,s,"rooms","Trace enclosed rooms")
         for t in ["pan","zoom-region","marquee","scale","arc","circle","attachment","split","backout","place-assembly","symbols","group"] {
             menu_item(mut v,s,"tool:$t",t)
         }
@@ -207,13 +208,38 @@ priv fn options(mut v: ui.View<Msg>, s: State) {
         field(mut v,s,"query","Search plans","Sheet name or PDF text")
         button(mut v,s,"find","Find","find",0,"primary",true)
         for i in 0..s.hits.len() { menu_item(mut v,s,"hit",s.hits[i].name,i) }
+    } else if s.panel=="rooms" {
+        paragraph(mut v,s,"intro","Find closed outlines on the base drawing, on this device. Pick an area condition, then review each result before saving.")
+        for c in s.project.conditions {
+            if c.kind=="area" && !c.hidden && !c.locked { menu_item(mut v,s,"trace-rooms",c.name,c.id) }
+        }
+        menu_item(mut v,s,"condition","New condition")
     } else if s.panel=="proposal" {
         text(mut v,s,"title","Proposed measurements",18.0)
-        paragraph(mut v,s,"summary",s.summary,"ink")
-        paragraph(mut v,s,"preview","Preview only. Check placement and scale on the drawing before saving the entire proposal.")
+        let lines=s.summary.split("\n")
+        let n=lines.len()
+        let total=if n>=4 {"${lines[0]}\n${lines[n-2]}\n${lines[n-1]}"} else {s.summary.clone()}
+        paragraph(mut v,s,"summary",total,"ink")
+        paragraph(mut v,s,"preview","Choose a measurement to zoom in. Check its edges, scale and any openings before saving.")
         if !s.error.is_empty() { paragraph(mut v,s,"error",s.error,"red") }
-        button(mut v,s,"approve","Apply proposal","approve",0,"primary",true)
+        if s.preview.marks.len()>s.project.marks.len() && !s.image.is_none() {
+            button(mut v,s,"approve","Apply proposal","approve",0,"primary",true)
+        }
         button(mut v,s,"discard","Discard","discard",0,"",true)
+        for i in 0..s.candidates.len() {
+            let m=s.candidates[i]
+            let omitted=value(s,"omit-$i")=="yes"
+            let qty=plan.measure(s.project,m)
+            let name=for c in s.project.conditions {if c.id==m.condition {break c.name.clone()}} else {m.kind.clone()}
+            divider(mut v,s,"rule-$i")
+            v.row("item-$i",ui.Box {align:.Center,gap:4.0}) {mut v =>
+                v.col("measurement",ui.Box {w:.Fill}) {mut v =>
+                    button(mut v,s,"zoom","${i+1}. $name","zoom-draft",i,active(!omitted),true)
+                    text(mut v,s,"qty","   ${plan.number(qty.qty)} ${qty.unit}",13.0,"muted")
+                }
+                button(mut v,s,"toggle",if omitted {"Include"} else {"Exclude"},"toggle-draft",i)
+            }
+        }
     } else if s.panel=="candidates" {
         paragraph(mut v,s,"intro","${s.points.len()} of ${s.hits.len()} selected. Matches near existing counts start excluded.")
         if !s.points.is_empty() { button(mut v,s,"accept","Add counts","accept-counts",0,"primary",true) }
@@ -258,7 +284,7 @@ priv fn inspector(mut v: ui.View<Msg>, s: State) {
                 "new"=>"New project", "projects"=>"Projects", "menu"=>"File", "tools"=>"Tools", "import-range"=>"Import selected pages",
                 "grants"=>"Agent access", "history"=>"Revision history", "review-scope"=>"Scope review",
                 "candidates"=>"Symbol matches", "destination"=>"Repeat group", "share-scale"=>"Apply scale",
-                "proposal"=>"Review draft", "sharing"=>"Shared drive", "selection"=>"Selection",
+                "proposal"=>"Review draft", "rooms"=>"Trace enclosed rooms", "sharing"=>"Shared drive", "selection"=>"Selection",
                 "bid"=>"Bid option", "sheet"=>"Sheet setup", "image"=>"Artwork", "condition"=>"Condition",
                 "project"=>"Project settings", "tiles"=>"Tile layout", "export"=>"Export", "search"=>"Find on plans",
                 "transform"=>"Transform", "assign"=>"Assign", "alignment"=>"Align revision",

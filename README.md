@@ -82,7 +82,11 @@ Open **Assistant → Providers** to use a ChatGPT sign-in through Codex, a local
 
 ![A question about the white oak order in the native conversation sidebar. The drawing stays visible beside the answer.](docs/readme/conversation.png)
 
-**Plan a takeoff** produces a draft on the current sheet from structured measurements and coordinates. Plumb calculates the price change. Check the preview before applying it. The examples here use a local test endpoint and fictional project.
+**Plan a takeoff** starts with coordinates. To measure directly from the drawing, use a vision-capable model and choose **Attach drawing for this turn**. Plumb asks before sending the entire base sheet, including its title block. Try “Trace the patios as paving and count the area drains.” Plumb checks the geometry, calculates the price and shows the marks on the plan. Exclude bad suggestions or discard the draft. Nothing is added until you approve. The conversation screenshots use a local test endpoint and fictional project.
+
+**Prefer to stay offline?** On a calibrated plan, choose **More → Trace enclosed rooms** and select an area condition. Plumb looks for closed outlines on the original sheet without sending anything. Inspect the results for open doorways, furniture and interior voids.
+
+![Two rooms found on an unmarked plan. Select a numbered measurement to zoom in or exclude it from the draft.](docs/readme/rooms.png)
 
 <details>
 <summary><strong>Review a proposed door before saving</strong></summary>

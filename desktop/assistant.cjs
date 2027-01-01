@@ -104,22 +104,36 @@ function createAssistant({userData,safeStorage,openExternal,confirm,store,run,co
       if(thread&&thread.messages.length>=200)throw Error('Start a new conversation to continue.')
       const record=store.read(projectId)
       if(record.rev!==params.rev)throw Error('Reload the latest project before asking.')
-      let context=''
+      let context='',image
+      const vision=params.vision===true
+      if(vision && (!params.propose || !params.includeContext))throw Error('Enable takeoff drafting and sharing before attaching a drawing.')
+      if(vision && adapter && profile.protocol!=='codex')throw Error('The configured text adapter does not accept images. Use local room tracing or a vision-capable subscription model.')
       if(params.includeContext===true||params.propose===true){
-        const result=run({project:record.project,action:{op:params.propose?'takeoff-context':'chat-context',sheet:params.sheet,bid:params.bid}})
-        if(result.error||!result.body)throw Error('Open a sheet to attach quantities.')
+        const sheet=vision && record.project.sheets.find(p=>p.id===params.sheet)
+        if(vision && (!sheet?.verified || !(sheet.scale>0)))throw Error('Verify the drawing scale before asking for a visual takeoff.')
+        const result=run({project:record.project,action:{op:params.propose?'takeoff-context':'chat-context',sheet:params.sheet,bid:params.bid,fields:vision?{vision:'yes'}:{}}})
+        if(result.error||!result.body)throw Error('Open a verified, editable sheet with a matching condition.')
         context=result.body
-        if(!await confirm(params.propose?'Share project context to request a draft proposal?':'Share these quantities with the model?',`${profile.name} · ${profile.model}\n${profile.url||'ChatGPT via Codex'}\n\n${context}\n\nThis context, your question and recent conversation will be sent. ${params.propose?'The model response is an unapproved draft for your review.':'No drawings or project files.'}`,'Send'))return
+        const title=vision?'Send the entire base drawing to this vision model?':params.propose?'Share project context to request a draft proposal?':'Share these quantities with the model?'
+        const disclosure=vision?`Sheet ${sheet.id}: ${JSON.stringify(sheet.name)} · revision ${record.rev}\nOne reduced PNG of the whole base sheet, including printed names, notes and title block. No overlays or other sheets. Image processing may incur provider charges.\n\n`:''
+        if(!await confirm(title,`${profile.name} · ${profile.model}\n${profile.url||'ChatGPT via Codex'}\n\n${disclosure}${context}\n\nThis context, your question and recent conversation will be sent. ${params.propose?'The model response is an unapproved draft for your review.':'No drawings or project files.'}`,vision?'Send drawing':'Send'))return
         guard()
         if(store.read(projectId).rev!==record.rev)throw Error('The quantities changed. Reload and review them again.')
+        if(vision){
+          const {drawingImage}=await import('./search.mjs')
+          guard()
+          image=await drawingImage(store,projectId,sheet,signal)
+          guard()
+          if(store.read(projectId).rev!==record.rev)throw Error('The sheet changed. Review it again.')
+        }
       }
       const messages=recent(thread?.messages||[],params.question,context)
       const onDelta=chunk=>{if(!disposed&&active===task&&!signal.aborted)delta({id:task.id,text:chunk})}
       let result
       try{
         result=profile.protocol==='codex'
-          ?await codex.send({model:profile.model,messages,context,signal,onDelta})
-          :await ask({profile,messages,context,signal,adapter})
+          ?await codex.send({model:profile.model,messages,context,signal,onDelta,image})
+          :await ask({profile,messages,context,signal,adapter,image})
       }catch(error){
         guard()
         if(profile.protocol==='codex')throw Error('ChatGPT could not complete this turn. Check Codex sign-in and model availability.')
@@ -129,7 +143,7 @@ function createAssistant({userData,safeStorage,openExternal,confirm,store,run,co
       if(store.read(projectId).rev!==record.rev)throw Error('The project changed while the model was answering. Ask again with current figures.')
       let proposal
       if(params.propose){
-        proposal=run({project:record.project,action:{op:'propose',sheet:params.sheet,bid:params.bid,fields:{json:result.text}}})
+        proposal=run({project:record.project,action:{op:'propose',sheet:params.sheet,bid:params.bid,fields:{json:result.text,...(vision?{vision:'yes'}:{})}}})
         if(proposal.error||!proposal.project)throw Error(proposal.error||'The model did not return a valid proposal.')
       }
       const updated=data.append({projectId,threadId:threadId||'',profileId,user:params.question.trim(),assistant:proposal?.body||result.text})

@@ -1,0 +1,323 @@
+namespace plan
+
+priv fn enct_close(a: f64, b: f64) -> bool {
+    let scale = std.f64.max(1.0, std.f64.max(std.f64.abs(a), std.f64.abs(b)))
+    std.f64.abs(a - b) <= 1e-6 * scale
+}
+
+priv fn enct_area(points: Vec<Point>) -> f64 {
+    let n = points.len()
+    let total: f64 = 0.0
+    for i in 0..n {
+        let j = if i + 1 == n { 0 } else { i + 1 }
+        total += points[i].x * points[j].y - points[j].x * points[i].y
+    }
+    std.f64.abs(total) * 0.5
+}
+
+priv fn enct_bounds(points: Vec<Point>) -> (f64,f64,f64,f64) {
+    let min_x = points[0].x
+    let max_x = points[0].x
+    let min_y = points[0].y
+    let max_y = points[0].y
+    for p in points {
+        if p.x < min_x { min_x = p.x }
+        if p.x > max_x { max_x = p.x }
+        if p.y < min_y { min_y = p.y }
+        if p.y > max_y { max_y = p.y }
+    }
+    (min_x, min_y, max_x, max_y)
+}
+
+priv fn enct_inside(points: Vec<Point>, x: f64, y: f64) -> bool {
+    let n = points.len()
+    let inside = false
+    let j = n - 1
+    for i in 0..n {
+        let a = points[i]
+        let b = points[j]
+        if (a.y > y) != (b.y > y) {
+            let x_cross = (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x
+            if x < x_cross { inside = !inside }
+        }
+        j = i
+    }
+    inside
+}
+
+priv fn enct_has_mixed_turns(points: Vec<Point>) -> bool {
+    let n = points.len()
+    let pos = false
+    let neg = false
+    for i in 0..n {
+        let a = points[if i == 0 { n - 1 } else { i - 1 }]
+        let b = points[i]
+        let c = points[if i + 1 == n { 0 } else { i + 1 }]
+        let cr = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+        if cr > 1e-7 {
+            pos = true
+        } else if cr < -1e-7 {
+            neg = true
+        }
+    }
+    pos && neg
+}
+
+priv fn enct_canvas(w: u64, h: u64, fill: u8) -> Vec<u8> {
+    Vec.filled(w * h, fill)
+}
+
+priv fn enct_rect(mut cells: Vec<u8>, w: u64, x0: u64, y0: u64, x1: u64, y1: u64, ch: u8) {
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            cells[y * w + x] = ch
+        }
+    }
+}
+
+priv fn enct_outline(mut cells: Vec<u8>, w: u64, x0: u64, y0: u64, x1: u64, y1: u64, ch: u8) {
+    for x in x0..=x1 {
+        cells[y0 * w + x] = ch
+        cells[y1 * w + x] = ch
+    }
+    for y in y0..=y1 {
+        cells[y * w + x0] = ch
+        cells[y * w + x1] = ch
+    }
+}
+
+priv fn enct_rows(cells: Vec<u8>, w: u64, h: u64) -> Vec<str> {
+    let rows: Vec<str> = []
+    for y in 0..h {
+        let row = cells.slice(y * w, (y + 1) * w)
+        rows.push(std.text.from_utf8_lossy(row.view_of()))
+    }
+    rows
+}
+
+// 18x12 sheet with a 7x10 left room and an 8x6 right room.
+priv fn enct_two_room_rows() -> Vec<str> {
+    let rows: Vec<str> = [
+        "111111111111111111",
+        "100000001000000001",
+        "100000001000000001",
+        "100000001000000001",
+        "100000001000000001",
+        "100000001000000001",
+        "100000001000000001",
+        "100000001111111111",
+        "100000001111111111",
+        "100000001111111111",
+        "100000001111111111",
+        "111111111111111111",
+    ]
+    rows
+}
+
+test "enclosure finds asymmetric two-room regions largest first" {
+    let rows = enct_two_room_rows()
+    assert rows[0].len() == 18 && rows.len() == 12
+    let out = enclosures(rows, 180.0, 120.0)
+    assert out.len() == 2
+    let p0 = out[0].clone()
+    let p1 = out[1].clone()
+    assert valid_polygon(p0) && valid_polygon(p1)
+    assert enct_close(enct_area(p0), 7000.0)
+    assert enct_close(enct_area(p1), 4800.0)
+    let b0 = enct_bounds(p0)
+    let b1 = enct_bounds(p1)
+    assert enct_close(b0.0, 10.0) && enct_close(b0.1, 10.0) && enct_close(b0.2, 80.0) && enct_close(b0.3, 110.0)
+    assert enct_close(b1.0, 90.0) && enct_close(b1.1, 10.0) && enct_close(b1.2, 170.0) && enct_close(b1.3, 70.0)
+    for p in out {
+        assert p.len() == 4
+        let n = p.len()
+        assert p[0].x != p[n - 1].x || p[0].y != p[n - 1].y
+    }
+}
+
+test "enclosure preserves concave notch and exact area" {
+    let rows: Vec<str> = [
+        "111111111111",
+        "100000000001",
+        "100000000001",
+        "100000001111",
+        "100000001111",
+        "100000001111",
+        "100000000001",
+        "100000000001",
+        "100000000001",
+        "111111111111",
+    ]
+    for row in rows {
+        assert row.len() == 12
+    }
+    let out = enclosures(rows, 120.0, 100.0)
+    assert out.len() == 1
+    let p = out[0].clone()
+    assert p.len() == 8
+    assert valid_polygon(p)
+    assert enct_close(enct_area(p), 7100.0)
+    assert enct_has_mixed_turns(p)
+    assert enct_inside(p, 40.0, 45.0)
+    assert !enct_inside(p, 95.0, 45.0)
+    let b = enct_bounds(p)
+    assert enct_close(b.0, 10.0) && enct_close(b.1, 10.0) && enct_close(b.2, 110.0) && enct_close(b.3, 90.0)
+}
+
+test "enclosure skips exterior components and open rooms" {
+    let cells = enct_canvas(26, 16, '0')
+    enct_outline(mut cells, 26, 2, 2, 10, 8, '1')
+    enct_outline(mut cells, 26, 13, 2, 24, 13, '1')
+    enct_rect(mut cells, 26, 18, 2, 18, 2, '0')
+    let rows = enct_rows(cells, 26, 16)
+    let out = enclosures(rows, 260.0, 160.0)
+    assert out.len() == 1
+    let p = out[0].clone()
+    assert valid_polygon(p)
+    assert enct_close(enct_area(p), 3500.0)
+    let b = enct_bounds(p)
+    assert enct_close(b.0, 30.0) && enct_close(b.1, 30.0) && enct_close(b.2, 100.0) && enct_close(b.3, 80.0)
+}
+
+test "enclosure skips thin voids small specks and dark marks inside rooms" {
+    let cells = enct_canvas(30, 24, '0')
+    enct_outline(mut cells, 30, 1, 1, 12, 10, '1')
+    enct_rect(mut cells, 30, 5, 5, 6, 6, '1')
+    enct_rect(mut cells, 30, 15, 2, 20, 21, '1')
+    enct_rect(mut cells, 30, 17, 3, 18, 20, '0')
+    enct_rect(mut cells, 30, 23, 2, 28, 7, '1')
+    enct_rect(mut cells, 30, 24, 3, 26, 5, '0')
+    let rows = enct_rows(cells, 30, 24)
+    let out = enclosures(rows, 300.0, 240.0)
+    assert out.len() == 1
+    let p = out[0].clone()
+    assert valid_polygon(p)
+    assert enct_close(enct_area(p), 8000.0)
+    let b = enct_bounds(p)
+    assert enct_close(b.0, 20.0) && enct_close(b.1, 20.0) && enct_close(b.2, 120.0) && enct_close(b.3, 100.0)
+}
+
+test "enclosure rejects large nested rings and keeps inner region only" {
+    let cells = enct_canvas(30, 24, '0')
+    enct_outline(mut cells, 30, 1, 1, 28, 22, '1')
+    enct_outline(mut cells, 30, 10, 8, 19, 15, '1')
+    let rows = enct_rows(cells, 30, 24)
+    let out = enclosures(rows, 300.0, 240.0)
+    assert out.len() == 1
+    let p = out[0].clone()
+    assert valid_polygon(p)
+    assert enct_close(enct_area(p), 4800.0)
+    let b = enct_bounds(p)
+    assert enct_close(b.0, 110.0) && enct_close(b.1, 90.0) && enct_close(b.2, 190.0) && enct_close(b.3, 150.0)
+}
+
+test "enclosure rejects self-touching pinch components" {
+    let cells = enct_canvas(10, 10, '1')
+    enct_rect(mut cells, 10, 1, 1, 5, 5, '0')
+    enct_rect(mut cells, 10, 6, 6, 6, 6, '0')
+    enct_rect(mut cells, 10, 7, 6, 7, 6, '0')
+    enct_rect(mut cells, 10, 7, 7, 7, 7, '0')
+    enct_rect(mut cells, 10, 6, 7, 6, 7, '0')
+    enct_rect(mut cells, 10, 5, 7, 5, 7, '0')
+    enct_rect(mut cells, 10, 4, 7, 4, 7, '0')
+    enct_rect(mut cells, 10, 4, 6, 4, 6, '0')
+    let rows = enct_rows(cells, 10, 10)
+    let out = enclosures(rows, 100.0, 100.0)
+    assert out.is_empty()
+}
+
+test "enclosure maps regions into scaled sheet coordinates" {
+    let a = enclosures(enct_two_room_rows(), 180.0, 120.0)
+    let b = enclosures(enct_two_room_rows(), 360.0, 60.0)
+    let c = enclosures(enct_two_room_rows(), 36.0, 24.0)
+    assert a.len() == 2 && b.len() == 2 && c.len() == 2
+    assert enct_close(enct_area(a[0]), 7000.0)
+    assert enct_close(enct_area(b[0]), 7000.0)
+    assert enct_close(enct_area(c[0]), 280.0)
+    let b0 = enct_bounds(b[0])
+    assert enct_close(b0.0, 20.0) && enct_close(b0.1, 5.0) && enct_close(b0.2, 160.0) && enct_close(b0.3, 55.0)
+    let c0 = enct_bounds(c[0])
+    assert enct_close(c0.0, 2.0) && enct_close(c0.1, 2.0) && enct_close(c0.2, 16.0) && enct_close(c0.3, 22.0)
+    assert valid_polygon(c[0])
+}
+
+test "enclosure refuses a comb when simplification changes its area by more than one percent" {
+    let cells = enct_canvas(160, 40, '1')
+    enct_rect(mut cells, 160, 1, 10, 158, 38, '0')
+    for k in 0..40 {
+        let x = 2 + k * 4
+        enct_rect(mut cells, 160, x, 4, x, 9, '0')
+    }
+    let rows = enct_rows(cells, 160, 40)
+    let out = enclosures(rows, 160.0, 40.0)
+    assert out.is_empty()
+}
+
+test "enclosure simplifies a diagonal staircase within one percent of pixel area" {
+    let cells=enct_canvas(260,260,'1')
+    for x in 1..259 {enct_rect(mut cells,260,x,x,x,258,'0')}
+    let out=enclosures(enct_rows(cells,260,260),260.0,260.0)
+    assert out.len() == 1
+    let p = out[0].clone()
+    assert p.len() >= 3 && p.len() <= 128
+    assert valid_polygon(p)
+    let area = enct_area(p)
+    let expected=258.0*259.0/2.0
+    assert (area-expected).abs()<=expected*0.01
+    for pt in p {
+        assert pt.x.is_finite() && pt.y.is_finite()
+        assert pt.x >= 0.0 && pt.x <= 260.0 && pt.y >= 0.0 && pt.y <= 260.0
+    }
+}
+
+test "enclosure caps results at 30 rooms" {
+    let cells = enct_canvas(42, 42, '1')
+    for r in 0..6 {
+        for c in 0..6 {
+            let x0 = c * 7 + 1
+            let y0 = r * 7 + 1
+            enct_rect(mut cells, 42, x0, y0, x0 + 4, y0 + 4, '0')
+        }
+    }
+    let rows = enct_rows(cells, 42, 42)
+    let out = enclosures(rows, 420.0, 420.0)
+    assert out.len() == 30
+    for p in out {
+        assert p.len() == 4
+        assert valid_polygon(p)
+        assert enct_close(enct_area(p), 2500.0)
+    }
+}
+
+test "enclosure accepts 1024 wide rasters and rejects malformed input" {
+    assert enclosures(Vec.new<str>(), 100.0, 100.0).is_empty()
+    assert enclosures([""].to_vec(), 100.0, 100.0).is_empty()
+    assert enclosures(["111", "11"].to_vec(), 100.0, 100.0).is_empty()
+    assert enclosures(["111", "1a1", "111"].to_vec(), 100.0, 100.0).is_empty()
+    assert enclosures(["111", "121", "111"].to_vec(), 100.0, 100.0).is_empty()
+    assert enclosures(["111", "1 1", "111"].to_vec(), 100.0, 100.0).is_empty()
+    assert enclosures(["111", "1\r1", "111"].to_vec(), 100.0, 100.0).is_empty()
+    assert enclosures(["111", "101", "111"].to_vec(), 0.0, 100.0).is_empty()
+    assert enclosures(["111", "101", "111"].to_vec(), -5.0, 100.0).is_empty()
+    assert enclosures(["111", "101", "111"].to_vec(), std.f64.NAN, 100.0).is_empty()
+    assert enclosures(["111", "101", "111"].to_vec(), 100.0, std.f64.INFINITY).is_empty()
+    assert enclosures(["111", "101", "111"].to_vec(), 100000000.0, 100.0).is_empty()
+
+    let wide_row_bytes: Vec<u8> = Vec.filled(1025, '0')
+    let wide_row = std.text.from_utf8_lossy(wide_row_bytes.view_of())
+    assert enclosures([wide_row].to_vec(), 100.0, 100.0).is_empty()
+    let tall: Vec<str> = []
+    for i in 0..1025 {
+        tall.push("0")
+    }
+    assert enclosures(tall, 100.0, 100.0).is_empty()
+
+    let big = enct_canvas(1024, 8, '1')
+    enct_rect(mut big, 1024, 1, 1, 1022, 6, '0')
+    let big_rows = enct_rows(big, 1024, 8)
+    let out = enclosures(big_rows, 1024.0, 8.0)
+    assert out.len() == 1
+    let p = out[0].clone()
+    assert valid_polygon(p)
+    assert enct_close(enct_area(p), 6132.0)
+}

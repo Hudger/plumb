@@ -113,6 +113,7 @@ fn accept_record(mut s: State, reply: Reply) {
     s.hits.clear()
     s.points.clear()
     s.summary = ""
+    s.candidates.clear()
     s.preview = plan.Project {}
     panel(mut s,"")
     let has_page = false
@@ -133,6 +134,20 @@ priv fn artwork(s: State, p: plan.Project, editing: bool = true) -> str {
     let view = desk.View {sheet:s.sheet,bid:s.bid,selected,legend:s.legend}
     if editing { view.selection=s.selected.clone() }
     let svg = desk.overlay(p,view,plan.report(p,s.sheet,s.bid,""))
+    if editing && !s.summary.is_empty() && p.marks.len()>s.project.marks.len() {
+        for page in p.sheets {
+            if page.id!=s.sheet {continue}
+            let r=std.num.min(page.width,page.height)*0.024
+            for i in 0..s.candidates.len() {
+                if value(s,"omit-$i")=="yes" {continue}
+                let pt=s.candidates[i].points[0]
+                let x=std.num.clamp(pt.x+r*1.35,r,page.width-r)
+                let y=std.num.clamp(pt.y-r*1.35,r,page.height-r)
+                svg.push("<circle cx='$x' cy='$y' r='$r' fill='#7342F4' stroke='#FFFFFF' stroke-width='${r*0.13}'/>")
+                svg.push("<text x='$x' y='$y' font-size='${r*1.15}' font-weight='700' fill='#FFFFFF' text-anchor='middle' dominant-baseline='central'>${i+1}</text>")
+            }
+        }
+    }
     for cell in s.tile_cells {
         let ink = if cell.cut { "#e08b15" } else { "#168e77" }
         svg.push("<rect x='${cell.x}' y='${cell.y}' width='${cell.w}' height='${cell.h}' stroke='$ink' fill='$ink' fill-opacity='0.15' stroke-width='0.6'/>")
@@ -187,6 +202,58 @@ fn review_matches(mut s: State) {
     }
 }
 
+fn preview_items(mut s: State) {
+    let marks: Vec<plan.Mark>=[]
+    for i in 0..s.candidates.len() {
+        if value(s,"omit-$i")!="yes" { marks.push(s.candidates[i].clone()) }
+    }
+    if marks.is_empty() {
+        s.preview=s.project.clone()
+        s.summary="No items selected. Include a measurement or discard the draft."
+    } else {
+        let checked=desk.review_items(s.project,s.sheet,s.bid,marks)
+        if !checked.error.is_empty() {
+            s.error=checked.error.clone()
+            s.summary="No valid preview. Change the selection or discard the draft."
+            s.preview=s.project.clone()
+            s.refresh=true
+            return
+        }
+        s.preview=checked.project.clone()
+        s.summary=checked.summary.clone()
+    }
+    s.selected.clear()
+    s.refresh=true
+}
+
+fn begin_preview(mut s: State, draft: plan.Project) {
+    let problem=plan.validate(draft)
+    if !problem.is_empty() { s.error=problem.clone(); return }
+    let count=s.project.marks.len()
+    if draft.marks.len()<=count || draft.marks.len()>count+30 { s.error="No usable draft items."; return }
+    for i in 0..count {
+        if draft.marks[i].id!=s.project.marks[i].id {s.error="The draft no longer matches this project.";return}
+    }
+    for i in count..draft.marks.len() {
+        if draft.marks[i].sheet!=s.sheet || draft.marks[i].bid!=s.bid || draft.marks[i].points.is_empty() {
+            s.error="The draft does not match this sheet and bid."
+            return
+        }
+    }
+    s.candidates.clear()
+    for i in count..draft.marks.len() { s.candidates.push(draft.marks[i].clone()) }
+    panel(mut s,"proposal")
+    s.preview_rev=s.rev
+    s.tab="takeoff"
+    s.tool="pan"
+    s.points.clear()
+    s.tile_cells.clear()
+    s.mode="base"
+    scope_report(mut s)
+    fit(mut s)
+    preview_items(mut s)
+}
+
 fn dispatch(mut s: State, mut child: std.sys.IoChild) {
     let op = s.command.clone()
     s.command = ""
@@ -228,6 +295,7 @@ fn dispatch(mut s: State, mut child: std.sys.IoChild) {
         req.action = s.action.clone()
     } else if op == "approve" {
         if s.summary.is_empty() || s.preview_rev != s.rev { s.error = "The drawing changed. Ask for a new proposal."; return }
+        if s.preview.marks.len()<=s.project.marks.len() || s.image.is_none() { s.error="Review at least one visible measurement first."; return }
         let confirm=call_host(mut child,Request {op:"confirm",argument:"Apply these proposed measurements?\n${s.summary}"})
         if confirm.status!="ok" { s.error=confirm.error.clone(); return }
         req.op = "save"
@@ -275,24 +343,17 @@ fn dispatch(mut s: State, mut child: std.sys.IoChild) {
     let reply = call_host(mut child,req)
     s.error = reply.error.clone()
     if !reply.status.is_empty() { s.status = reply.status.clone() }
+    if op=="trace-rooms" {
+        if s.error.is_empty() && !reply.summary.is_empty() { begin_preview(mut s,reply.project) }
+        return
+    }
     if op == "chat" {
         s.badges = reply.badges.clone()
         s.chat = reply.chat.clone()
+        if req.argument=="send" { edit(mut s,"vision","no") }
         if req.argument == "custom-endpoint" { edit(mut s,"api_key","") }
         if !reply.summary.is_empty() {
-            let problem = plan.validate(reply.project)
-            if !problem.is_empty() { s.error = problem.clone(); return }
-            s.preview = reply.project.clone()
-            s.summary = reply.summary.clone()
-            s.preview_rev = s.rev
-            s.tab="takeoff"
-            s.points.clear()
-            s.selected.clear()
-            s.tile_cells.clear()
-            scope_report(mut s)
-            fit(mut s)
-            panel(mut s,"proposal")
-            s.refresh = true
+            begin_preview(mut s,reply.project)
         }
         if !s.chat.busy { edit(mut s,"draft",s.chat.draft.clone()) }
         if req.argument == "model-select" || req.argument == "open-custom" { s.fields = Map.new() }
@@ -356,6 +417,7 @@ fn dispatch(mut s: State, mut child: std.sys.IoChild) {
         let next = s.project.next
         accept_record(mut s,reply)
         if !s.error.is_empty() { return }
+        if op=="approve" {s.tool="select"}
         if op == "apply" && s.action.op == "condition" && s.action.id == 0 { s.condition = next }
         if op=="apply" && s.action.op=="bid" && s.action.id==0 { s.bid=next; scope_report(mut s) }
         if op == "import" && !s.project.sheets.is_empty() { s.sheet = s.project.sheets[s.project.sheets.len()-1].id; fit(mut s); scope_report(mut s) }

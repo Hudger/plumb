@@ -4,6 +4,7 @@ import { mkdtemp, writeFile, readFile, unlink, rmdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { createCanvas } from '@napi-rs/canvas';
 
 const require = createRequire(import.meta.url);
 const { createCodex } = require('../desktop/codex.cjs');
@@ -121,6 +122,21 @@ posixTest('send streams a text-only ephemeral isolated turn and returns token us
   assert.equal(turn.input.length, 1);
   assert.equal(turn.input[0].type, 'text');
   assert.deepEqual(JSON.parse(turn.input[0].text), { context: 'context', messages: [{ role: 'user', text: 'question' }] });
+});
+
+posixTest('a visual draft uses one inline image in an isolated turn, not a file or remote URL', async () => {
+  const { executable, log } = await fixture('signed');
+  const client = createCodex({ executable });
+  const params = {model:'model-a',context:'Trace only visible features.',messages:[{role:'user',text:'Find the patios.'}]};
+  await assert.rejects(client.send({...params,image:'https://example.com/drawing.png'}), /image/);
+  const image = createCanvas(90,60).toDataURL('image/png');
+  await client.send({...params,image});
+  const events = await recorded(log);
+  const turn = events.find(e=>e.method==='turn/start').params;
+  assert.equal(turn.input.length,2);
+  assert.deepEqual(turn.input[1],{type:'image',url:image});
+  assert.ok(!turn.input[0].text.includes('base64'));
+  assert.equal(events.find(e=>e.method==='thread/start').params.ephemeral,true);
 });
 
 posixTest('send refuses server that cannot guarantee isolation before starting a turn', async () => {

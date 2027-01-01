@@ -224,7 +224,8 @@ function createCodex({ executable, openExternal } = {}) {
         return models;
       });
     },
-    async send({ model, messages, context, signal, onDelta, effort } = {}) {
+    async send({ model, messages, context, signal, onDelta, effort, image } = {}) {
+      if (image !== undefined) require('./transport.cjs').validateImage(image);
       if (effort !== undefined && !/^[a-z]{1,12}$/.test(effort)) throw new TypeError('Invalid reasoning level');
       if (typeof model !== 'string' || !model || model.length > 200 || !Array.isArray(messages) || messages.length < 1 || messages.length > 12 || typeof context !== 'string' || (onDelta !== undefined && typeof onDelta !== 'function')) throw new TypeError('Invalid Codex input');
       if (messages.some((m) => !m || !['user', 'assistant'].includes(m.role) || typeof m.text !== 'string') || context.length + messages.reduce((n, m) => n + m.text.length, 0) > MAX_INPUT) throw new TypeError('Invalid Codex input');
@@ -243,7 +244,9 @@ function createCodex({ executable, openExternal } = {}) {
         });
         try {
           const input = JSON.stringify({ context, messages });
-          const started = await request('turn/start', { threadId, input: [{ type: 'text', text: input, text_elements: [] }], environments: [], effort });
+          const parts = [{ type: 'text', text: input, text_elements: [] }];
+          if (image !== undefined) parts.push({type:'image',url:image});
+          const started = await request('turn/start', { threadId, input: parts, environments: [], effort });
           turnId = started?.turn?.id;
           if (typeof turnId !== 'string') throw new Error('Invalid Codex turn');
           const complete = waitFor((m) => m.method === 'turn/completed' && m.params?.threadId === threadId && m.params.turn?.id === turnId);

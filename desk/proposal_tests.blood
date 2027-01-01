@@ -329,6 +329,19 @@ test "drawing context exposes minimal active scope geometry and conditions" {
     assert !opt_ctx.contains("270")
 }
 
+test "image proposal with crossed corners rejects the entire draft, including valid counts" {
+    let p=plan.sample()
+    p.marks.clear()
+    let a=pr_action(1,0,"{\"items\":[{\"kind\":\"count\",\"condition\":8,\"points\":[{\"x\":220,\"y\":340}]},{\"kind\":\"area\",\"condition\":4,\"points\":[{\"x\":108,\"y\":189},{\"x\":601,\"y\":631},{\"x\":601,\"y\":189},{\"x\":108,\"y\":631}]}]}")
+    a.fields.insert("vision","yes")
+    let ctx=drawing_context(p,a)
+    assert ctx.contains("clockwise") && !ctx.contains("existing geometry:")
+    let result=propose(p,a)
+    assert result.error.contains("crossing") && result.project.marks.is_empty()
+    a.fields.insert("json","{\"items\":[]}")
+    assert propose(p,a).error.contains("No clear features")
+}
+
 test "drawing context is empty outside editable verified scope" {
     let p = plan.sample()
     assert drawing_context(p, pr_action(999,0,"")).is_empty()

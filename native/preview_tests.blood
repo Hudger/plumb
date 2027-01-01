@@ -1,0 +1,54 @@
+namespace studio
+
+test "untrusted empty or wrong-sheet proposals cannot open the review panel" {
+    let p=plan.sample()
+    let s=State {project:p.clone(),sheet:1,rev:2}
+    let draft=p.clone()
+    draft.marks.push(plan.Mark {id:p.next,sheet:1,kind:"count",condition:8,points:[]})
+    draft.next+=1
+    begin_preview(mut s,draft)
+    assert s.candidates.is_empty() && !s.error.is_empty() && s.panel.is_empty()
+    draft.marks[p.marks.len()].sheet=2
+    draft.marks[p.marks.len()].points=[plan.Point {x:300.0,y:305.0}]
+    assert plan.validate(draft).is_empty()
+    begin_preview(mut s,draft)
+    assert s.candidates.is_empty() && s.error.contains("sheet") && s.panel.is_empty()
+}
+
+test "drawing attachments require planning and clear on navigation or opting out" {
+    let s=State {chat_open:true}
+    update(mut s,.Act("chat:vision",0))
+    assert value(s,"vision")!="yes"
+    update(mut s,.Act("chat:plan",0))
+    update(mut s,.Act("chat:vision",0))
+    assert s.chat.includeContext && value(s,"vision")=="yes"
+    update(mut s,.Edit("includeContext","no"))
+    assert value(s,"vision")!="yes" && value(s,"propose")!="yes"
+    update(mut s,.Act("chat:plan",0))
+    update(mut s,.Act("chat:vision",0))
+    update(mut s,.Act("chat:new-thread",0))
+    assert value(s,"vision")!="yes"
+}
+
+test "review can omit or restore a measured region without changing the saved drawing" {
+    let p=plan.sample()
+    p.marks.clear()
+    let s=State {project:p.clone(),sheet:1,rev:27}
+    let draft=plan.sample()
+    begin_preview(mut s,draft)
+    assert s.panel=="proposal" && s.preview_rev==27 && s.error.is_empty()
+    assert s.project.marks.is_empty() && s.candidates.len()==draft.marks.len()
+    let before=s.summary.clone()
+    update(mut s,.Act("zoom-draft",0))
+    assert s.zoom>1.0 && s.pan_x==257.0 && s.pan_y==172.0
+    update(mut s,.Act("toggle-draft",0))
+    assert s.preview.marks.len()==draft.marks.len()-1 && s.summary!=before
+    assert s.preview.marks[0].condition==draft.marks[1].condition
+    update(mut s,.Act("toggle-draft",0))
+    assert s.summary==before
+    update(mut s,.Act("delete",0))
+    assert s.command.is_empty() && !s.error.is_empty()
+    update(mut s,.Act("discard",0))
+    assert s.summary.is_empty() && s.preview.marks.is_empty() && s.candidates.is_empty()
+    assert s.project.marks.is_empty() && s.rev==27
+}

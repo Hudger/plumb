@@ -1,6 +1,6 @@
 namespace studio
 
-const QA_LAST: u64 = 32
+const QA_LAST: u64 = 40
 
 priv fn input(mut scene: ui.Scene<Msg>,mut s: State,ev: ui.Input) {
     scene.input_with(mut s,ev,draw,{mut app,move msg,move cmds =>
@@ -178,12 +178,15 @@ fn qa_turn(mut s: State,mut r: ui.app.Runner<ui.app.Main,Msg>,step: u64) -> bool
             if !slot.sh.screenshot("target/qa/conversation.png") {return false}
             update(mut s,.Edit("draft","Draft a door at x 585, y 402."))
             update(mut s,.Act("chat:plan",0))
+            update(mut s,.Act("chat:vision",0))
+            if value(s,"vision")!="yes" {return false}
             update(mut s,.Act("chat:send",0))
             true
         },
         23 => {
             if s.qa_port.is_empty() {return true}
             if s.panel!="proposal" || s.project.marks.len()!=marks+1 || s.preview.marks.len()!=marks+2 {return false}
+            if value(s,"vision")=="yes" {return false}
             if !slot.sh.screenshot("target/qa/proposal.png") {return false}
             update(mut s,.Act("approve",0))
             true
@@ -198,7 +201,7 @@ fn qa_turn(mut s: State,mut r: ui.app.Runner<ui.app.Main,Msg>,step: u64) -> bool
         25 => {
             if !s.qa_port.is_empty() {
                 if s.project.marks.len()!=marks+2 {return false}
-                std.sys.Stdio.eprintln("PASS local endpoint, draft preview and approved takeoff read-back")
+                std.sys.Stdio.eprintln("PASS local endpoint received an inline drawing, one-turn consent reset, draft preview and approved takeoff read-back")
             }
             s.chat_open=false
             let a=plan.Action {op:"bid"}
@@ -246,12 +249,55 @@ fn qa_turn(mut s: State,mut r: ui.app.Runner<ui.app.Main,Msg>,step: u64) -> bool
             true
         },
         31 => click(mut slot.session.scene,mut s,root.child("work").child("inspector").child("fields-export").child("controls").child("row-workbook-0")),
-        _ => {
+        32 => {
             if !s.saved_path.ends_with(".xml") {return false}
             let .Ok(xml) = try std.sys.Fs.read(s.saved_path) else {return false}
             let .Ok(text) = try xml.to_str() else {return false}
             if !text.contains("A101") || !text.contains("ss:Formula=") || !text.contains("White oak") {return false}
             std.sys.Stdio.eprintln("PASS complete estimate PDF and active-sheet workbook")
+            if !s.qa_rooms.is_empty() {
+                s.qa_project=s.id.clone()
+                s.command="restore"
+                s.argument=s.qa_rooms.clone()
+            }
+            true
+        },
+        _ => {
+            if s.qa_rooms.is_empty() {return true}
+            match step {
+                33=>{
+                    if s.rev!=1 || !s.project.marks.is_empty() {return false}
+                    update(mut s,.Act("rooms",0))
+                },
+                34=>return click(mut slot.session.scene,mut s,root.child("work").child("inspector").child("fields-rooms").child("controls").child("row-trace-rooms-4")),
+                35=>{
+                    if s.panel!="proposal" || s.preview.marks.len()!=2 || s.preview.marks[0].points.len()<6 || s.rev!=1 {return false}
+                    if !slot.sh.screenshot("target/qa/rooms.png") {return false}
+                    update(mut s,.Pointer("wheel",560.0,340.0,-1.0,false))
+                    if s.zoom<=1.0 {return false}
+                    update(mut s,.Act("discard",0))
+                    if !s.project.marks.is_empty() || s.rev!=1 {return false}
+                    update(mut s,.Act("trace-rooms",4))
+                },
+                36=>{
+                    let before=s.summary.clone()
+                    update(mut s,.Act("toggle-draft",1))
+                    if before==s.summary || s.preview.marks.len()!=1 || !s.project.marks.is_empty() || s.rev!=1 {return false}
+                },
+                37=>update(mut s,.Act("approve",0)),
+                38=>{
+                    if s.rev!=2 || s.project.marks.len()!=1 {return false}
+                    s.command="open"
+                    s.argument=s.id.clone()
+                },
+                39=>{
+                    if s.project.marks.len()!=1 || s.project.marks[0].points.len()<6 || s.report.total<=0 {return false}
+                    std.sys.Stdio.eprintln("PASS traced two rooms offline, discarded, excluded one, approved and reopened the L-shaped room at ${plan.money(s.report.total)}")
+                    s.command="open"
+                    s.argument=s.qa_project.clone()
+                },
+                _=>return s.id==s.qa_project,
+            }
             true
         }
     }

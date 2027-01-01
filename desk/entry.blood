@@ -71,6 +71,10 @@ pub fn run(move req: Input) -> Output {
         return Output {project:p,body}
     }
     if a.op == "takeoff-context" { return Output { project:p, body:drawing_context(p,a) } }
+    if a.op == "trace-rooms" {
+        let result=trace_rooms(p,a,req.rows)
+        return Output {project:result.project,error:result.error,body:result.summary}
+    }
     if a.op == "propose" {
         let result = propose(p,a)
         return Output { project:result.project, error:result.error, body:result.summary }
