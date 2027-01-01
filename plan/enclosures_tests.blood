@@ -241,7 +241,7 @@ test "enclosure maps regions into scaled sheet coordinates" {
     assert valid_polygon(c[0])
 }
 
-test "enclosure simplifies dense boundaries to at most 128 vertices" {
+test "enclosure refuses a comb when simplification changes its area by more than one percent" {
     let cells = enct_canvas(160, 40, '1')
     enct_rect(mut cells, 160, 1, 10, 158, 38, '0')
     for k in 0..40 {
@@ -250,15 +250,23 @@ test "enclosure simplifies dense boundaries to at most 128 vertices" {
     }
     let rows = enct_rows(cells, 160, 40)
     let out = enclosures(rows, 160.0, 40.0)
+    assert out.is_empty()
+}
+
+test "enclosure simplifies a diagonal staircase within one percent of pixel area" {
+    let cells=enct_canvas(260,260,'1')
+    for x in 1..259 {enct_rect(mut cells,260,x,x,x,258,'0')}
+    let out=enclosures(enct_rows(cells,260,260),260.0,260.0)
     assert out.len() == 1
     let p = out[0].clone()
     assert p.len() >= 3 && p.len() <= 128
     assert valid_polygon(p)
     let area = enct_area(p)
-    assert area >= 2411.0 && area <= 7233.0
+    let expected=258.0*259.0/2.0
+    assert (area-expected).abs()<=expected*0.01
     for pt in p {
         assert pt.x.is_finite() && pt.y.is_finite()
-        assert pt.x >= 0.0 && pt.x <= 160.0 && pt.y >= 0.0 && pt.y <= 40.0
+        assert pt.x >= 0.0 && pt.x <= 260.0 && pt.y >= 0.0 && pt.y <= 260.0
     }
 }
 

@@ -54,6 +54,28 @@ test('changing only the raster moves a room in the scaled preview and never muta
   expect(origins[1]-origins[0]).toBeCloseTo(100,8)
 })
 
+test('a manual strip crossing a room prevents overlapping automatic flooring',async()=>{
+  const {store,id,rev,project}=fixture()
+  try{
+    project.marks=[{...run({action:{op:'sample'}}).project.marks[1],points:[{x:80,y:350},{x:840,y:350},{x:840,y:380},{x:80,y:380}]}]
+    const saved=store.save(id,rev,project)
+    const draft=await search({store,run},{op:'trace-rooms',id,rev:saved.rev,sheet:1,bid:0,index:4})
+    expect(draft.project.marks).toHaveLength(2)
+    expect(Math.min(...draft.project.marks[1].points.map(p=>p.x))).toBeGreaterThan(900)
+  }finally{store.close()}
+})
+
+test('a text adapter cannot trigger image consent or receive a drawing',async()=>{
+  const {store,id,rev,userData}=fixture()
+  const prompts=[]
+  const host=createAssistant({store,run,userData,adapter:'text-only',confirm:async title=>{prompts.push(title);return true}})
+  try{
+    const p=await host.operate('save-profile',{id:crypto.randomUUID(),profile:{name:'Demo',url:'https://example.com/v1/responses',protocol:'responses',model:'test',api_key:''}})
+    await expect(host.operate('send',{id:crypto.randomUUID(),projectId:id,profileId:p.id,rev,sheet:1,bid:0,vision:true,includeContext:true,propose:true,question:'Trace'})).rejects.toThrow('text adapter')
+    expect(prompts).toHaveLength(1)
+  }finally{host.close();store.close()}
+})
+
 test('only explicit whole-sheet approval sends one raster; draft is not saved, images never enter chat history',async()=>{
   const {store,id,rev,userData}=fixture()
   const sent=[],dialogs=[]

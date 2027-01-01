@@ -52,6 +52,14 @@ test('native chat connects, sends a disclosed proposal and rejects stale drafts'
     const stale = await done()
     expect(stale.project).toBeUndefined()
     expect(stale.error).toContain('project changed')
+    expect(stale.chat.draft).toBe('Another')
+    expect(stale.chat.messages).toEqual(result.chat.messages)
+    await call('send', {draft:'Same drawing?',propose:'yes'})
+    for (let i=0; i<200 && proposalCalls<3; i++) await pause()
+    const moved=await host.handle({argument:'poll',id:'synthetic-project',rev:revision,sheet:2,bid:1,chat})
+    expect(moved.project).toBeUndefined()
+    expect(moved.error).toContain('sheet or bid')
+    expect(moved.chat.draft).toBe('Same drawing?')
   } finally { host.close(); server.stop(true) }
 })
 

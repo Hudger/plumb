@@ -174,7 +174,7 @@ pub fn trace_rooms(p: plan.Project, a: plan.Action, rows: Vec<str>) -> Proposal 
     for loop_points in plan.enclosures(rows,page.width,page.height) {
         let covered=for m in p.marks {
             if m.sheet!=a.sheet || m.bid!=a.bid || m.condition!=a.condition { continue }
-            if plan.contains_point(m.points,loop_points[0]) || plan.contains_point(loop_points,m.points[0]) { break true }
+            if plan.regions_touch(loop_points,m.points) { break true }
         } else { false }
         if !covered {
             marks.push(plan.Mark {id:0,kind:"area",sheet:a.sheet,condition:a.condition,points:loop_points.clone()})

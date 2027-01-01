@@ -1,5 +1,20 @@
 namespace studio
 
+test "untrusted empty or wrong-sheet proposals cannot open the review panel" {
+    let p=plan.sample()
+    let s=State {project:p.clone(),sheet:1,rev:2}
+    let draft=p.clone()
+    draft.marks.push(plan.Mark {id:p.next,sheet:1,kind:"count",condition:8,points:[]})
+    draft.next+=1
+    begin_preview(mut s,draft)
+    assert s.candidates.is_empty() && !s.error.is_empty() && s.panel.is_empty()
+    draft.marks[p.marks.len()].sheet=2
+    draft.marks[p.marks.len()].points=[plan.Point {x:300.0,y:305.0}]
+    assert plan.validate(draft).is_empty()
+    begin_preview(mut s,draft)
+    assert s.candidates.is_empty() && s.error.contains("sheet") && s.panel.is_empty()
+}
+
 test "drawing attachments require planning and clear on navigation or opting out" {
     let s=State {chat_open:true}
     update(mut s,.Act("chat:vision",0))
