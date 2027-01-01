@@ -111,21 +111,17 @@ function createAssistant({userData,safeStorage,openExternal,confirm,store,run,co
       const record=store.read(projectId)
       if(record.rev!==params.rev)throw Error('Reload the latest project before asking.')
       if (params.full === true) {
-        if (!params.includeContext || !params.propose || !params.vision) throw Error('Choose full takeoff and allow drawing review for this request.')
-        if (adapter && profile.protocol !== 'codex') throw Error('Full takeoff requires a direct vision endpoint or a vision-capable subscription model.')
-        recent([],params.question,'')
         const {survey}=await import('./survey.mjs')
         guard()
-        const result=await survey({store,run,record,params,profile,confirm,signal,guard,progress:params.progress || (()=>{}),
+        const result=await survey({store,run,record,params,profile,adapter,confirm,signal,guard,progress:params.progress || (()=>{}),
           request: input=>profile.protocol==='codex'
-            ?codex.send({...input,model:profile.model,signal,...(profile.model==='gpt-6-luna'?{effort:'max'}:{})})
+            ?codex.send({...input,model:profile.model,signal})
             :ask({...input,profile,signal})})
         guard()
         if (!result) return
         if (store.read(projectId).rev!==record.rev) throw Error('The project changed. Request a new takeoff.')
-        const receipt={mode:'survey',historyCount:0,rev:record.rev,sheet:0,model:shortModel(profile.model),pages:result.pages,calls:result.calls}
-        const updated=data.append({projectId,threadId:threadId||'',profileId,user:params.question.trim(),assistant:result.summary,receipt})
-        if (result.project.marks.length===record.project.marks.length) return {thread:updated}
+        const updated=data.append({projectId,threadId:threadId||'',profileId,user:result.question,assistant:result.summary,receipt:result.receipt})
+        if (!result.review) return {thread:updated}
         return {thread:updated,project:result.project,summary:result.summary,surveyPages:result.pages,surveyNotes:result.notes}
       }
       let context='',image

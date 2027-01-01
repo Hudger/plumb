@@ -1,0 +1,77 @@
+namespace desk
+
+priv fn flow_input() -> plan.Action {
+    let a = plan.Action {op:"survey-step",id:7}
+    a.fields.insert("event","start")
+    a.fields.insert("provider","ChatGPT")
+    a.fields.insert("protocol","codex")
+    a.fields.insert("model","gpt-6-luna")
+    a.fields.insert("includeContext","yes")
+    a.fields.insert("propose","yes")
+    a.fields.insert("vision","yes")
+    a.fields.insert("question","Count swing doors.")
+    a.fields.insert("range","1")
+    a
+}
+
+priv fn flow_effect(p:plan.Project, mut a:plan.Action, event:str, answer:str = "") -> SurveyEffect {
+    a.fields.insert("event",event.clone())
+    a.fields.insert("answer",answer.clone())
+    let result = survey_step(p,a,[])
+    assert result.error.is_empty()
+    let step = std.json.decode<SurveyEffect>(result.body) catch {
+        std.json.Bad => return SurveyEffect {kind:"bad response"}
+    }
+    a.fields.insert("state",step.state.clone())
+    step
+}
+
+test "survey requires consent and pins the revision before decoding an image" {
+    let p = plan.sample()
+    let a = flow_input()
+    a.fields.insert("vision","no")
+    assert survey_step(p,a,[]).error.contains("allow drawing review")
+    a.fields.insert("vision","yes")
+    let consent = flow_effect(p,mut a,"start")
+    assert consent.kind=="confirm"
+    assert consent.detail.contains("Up to 3 model requests")
+    a.fields.insert("event","image")
+    assert survey_step(p,a,[]).error.contains("Unexpected")
+    a.fields.insert("event","approved")
+    a.id=8
+    assert survey_step(p,a,[]).error.contains("project changed")
+}
+
+test "survey checks a draft before review and rejects a model-selected sheet" {
+    let p = plan.sample()
+    let before = std.json.encode(p)
+    let a = flow_input()
+    let _ = flow_effect(p,mut a,"start")
+    let read = flow_effect(p,mut a,"approved")
+    assert read.kind=="raster" && read.page==1
+    let measure = flow_effect(p,mut a,"image")
+    assert measure.kind=="request" && measure.effort=="max"
+    let repair = flow_effect(p,mut a,"answer",r#"{"sheet":2,"items":[],"issues":["skip"]}"#)
+    assert repair.kind=="request" && repair.detail.contains("Local validation")
+    let check = flow_effect(p,mut a,"answer",r#"{"items":[{"kind":"count","condition":"Interior doors","points":[{"x":150,"y":200}]}]}"#)
+    assert check.kind=="request" && check.detail.contains("CHECK PASS")
+    assert check.detail.contains("1 ea") && !check.detail.contains("Price after")
+    let done = flow_effect(p,mut a,"answer",r#"{"accept":true}"#)
+    assert done.kind=="done" && done.review
+    assert done.receipt.calls==3 && done.receipt.rev==7 && done.receipt.pages.len()==1
+    assert done.receipt.mode=="survey" && done.receipt.historyCount==0
+    assert done.state.is_empty() && std.json.encode(p)==before
+}
+
+test "survey never treats acceptance as measurement or provider failure as retry" {
+    let p = plan.sample()
+    let a = flow_input()
+    let _ = flow_effect(p,mut a,"start")
+    let _ = flow_effect(p,mut a,"approved")
+    let _ = flow_effect(p,mut a,"image")
+    let repair = flow_effect(p,mut a,"answer",r#"{"accept":true}"#)
+    assert repair.kind=="request" && repair.detail.contains("Correct the response")
+    a.fields.insert("event","timeout")
+    let result = survey_step(p,a,[])
+    assert result.error.contains("No retry") && result.body.is_empty()
+}

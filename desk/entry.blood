@@ -61,6 +61,7 @@ pub fn run(move req: Input) -> Output {
     }
     let problem = plan.validate(p)
     if !problem.is_empty() { return Output { project:p, error:problem } }
+    if a.op=="survey-step" {return survey_step(p,a,req.rows)}
     if a.op=="detail-links" {
         return Output {project:p,body:std.json.encode(plan.detail_links(p,a,req.rows))}
     }

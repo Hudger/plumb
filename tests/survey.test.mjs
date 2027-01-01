@@ -22,7 +22,7 @@ function fixture() {
     record,run,signal:controller.signal,
     store:{read:()=>({rev:revision}),asset:(_,key)=>{assets.push(key);return bundle.assets[key]}},
     profile:{model:'test',name:'Test',url:'https://example.invalid/test'},
-    params:{projectId:'project',bid:0,range:'2',question:bundle.question},
+    params:{projectId:'project',bid:0,range:'2',question:bundle.question,propose:true,vision:true,includeContext:true},
     guard:()=>controller.signal.throwIfAborted(),
     progress:stage=>steps.push(stage),
     confirm:async (title,detail)=>{consents.push({title,detail});return true},
@@ -38,7 +38,7 @@ test('unmarked floor plan provides opening centers and cabinet fronts independen
   const store=openStore(join(mkdtempSync(join(tmpdir(),'plumb-floor-')),'test.sqlite'))
   try {
     const record=store.create(project)
-    const params={projectId:record.id,bid:0,range:'1',question:'Count interior swing doors and measure cabinets.'}
+    const params={...input.params,projectId:record.id,bid:0,range:'1',question:'Count interior swing doors and measure cabinets.'}
     input.request=async data=>{
       sent.push(data)
       return {text:sent.length===1?'{"items":[],"issues":["Check openings"]}':'{"accept":true}'}
@@ -77,6 +77,35 @@ test('a single approved range never sends unrelated artwork, notes, rates or his
   expect(sent[1].context).toContain('1 ea')
   expect(steps).toContain('Checking sheet 1/1…')
   expect(draft.project.marks[0].sheet).toBe(31)
+  expect(record.project.marks).toHaveLength(0)
+})
+
+test('Blood selects twelve independent max-effort pages; only IO crosses the model boundary',async()=>{
+  const {input,record,sent,consents}=fixture()
+  const original=record.project.sheets[0]
+  input.profile={name:'ChatGPT',model:'gpt-6-luna',protocol:'codex',url:''}
+  record.project.sheets=Array.from({length:13},(_,i)=>({...original,id:31+i,name:'Drawing '+(i+1)}))
+  record.project.next=44
+  input.params.range='1-13'
+  await expect(survey(input)).rejects.toThrow('1–12')
+  expect(consents).toHaveLength(0)
+  input.params.range='1-12'
+  input.request=async data=>{
+    const i=Math.floor(sent.length/2)
+    const check=sent.length%2===1
+    sent.push(data)
+    return {text:check?'{"accept":true}':answer([{...tree,area:`label-for-${i+1}.`}])}
+  }
+  const draft=await survey(input)
+  expect(draft.receipt.calls).toBe(24)
+  expect(draft.project.marks.map(m=>m.sheet)).toEqual(Array.from({length:12},(_,i)=>31+i))
+  expect(consents[0].detail).toContain('Up to 36 model requests')
+  expect(consents[0].detail).not.toContain('Drawing 13')
+  for (const [i,data] of sent.entries()) {
+    expect(Object.keys(data).sort()).toEqual(['context','effort','image','messages'])
+    expect(data.effort).toBe('max')
+    if(i>1) expect(data.context).not.toContain('label-for-1.')
+  }
   expect(record.project.marks).toHaveLength(0)
 })
 
