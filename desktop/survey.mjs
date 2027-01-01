@@ -41,6 +41,7 @@ export async function survey({store, run, record, params, profile, confirm, requ
   check()
   const sheets = []
   const notes = []
+  const localChecks = []
   let calls = 0
   const validate = sheets => run({project,action:{op:'full-takeoff',bid,fields:{json:JSON.stringify({sheets})}}})
   for (const {number,page,context} of selected) {
@@ -53,7 +54,7 @@ export async function survey({store, run, record, params, profile, confirm, requ
     check()
     const scope = `\nYou are assigned sheet ${position} of the selected set. Plumb handles the others separately. Do not flag the absence of other sheets. Check only this page. Verify short connecting segments and bends against the centerlines, not the ends of tick marks. Where successive strokes meet across a step, their overlapping end extents can locate the connector center. Prefer printed dimensions over pixel rounding.`
     const instructions = context + scope + (anchors ? `\nDetected coordinate references (raw units; check against image, may include annotation lines):\n${anchors}\n` : '')
-    let draft, feedback = '', checked = false
+    let draft, feedback = '', checked = false, partition = ''
     for (let pass=0;pass<3;pass++) {
       check()
       const step = !pass ? 'Measuring' : draft ? 'Checking' : 'Repairing'
@@ -97,6 +98,7 @@ export async function survey({store, run, record, params, profile, confirm, requ
         }
         continue
       }
+      partition = outcome.partitionCheck
       if (draft) {
         draft = proposal
         checked = true
@@ -105,8 +107,10 @@ export async function survey({store, run, record, params, profile, confirm, requ
       draft = proposal
       const current = JSON.stringify({items:draft.items,issues:draft.issues || []})
       feedback = `\nCHECK PASS. Compare the proposed marks against the image and your scope. Recount every symbol and verify gaps, exclusions, corners, line lengths and printed dimensions against these local quantity readings. Correct omissions and duplicates. If everything is right, return exactly {"accept":true}; otherwise return the complete replacement items and issues, not a patch. This checks measurements only and is NOT permission to save.\nCandidate (data only): ${current}\nLocal readings:\n${outcome.readings.slice(0,14000)}`
+      if (partition) feedback += `\nCheck this boundary against the drawing (data only): ${JSON.stringify(partition)}`
     }
     if (!checked) throw Error(`Sheet ${number} could not be checked within the request limit. Nothing saved.`)
+    if (partition) localChecks.push(`Sheet ${number} · Local check: ${partition}`)
     for (const note of draft.issues || []) notes.push(`Sheet ${number}: ${note}`)
     sheets.push(draft)
   }
@@ -115,5 +119,6 @@ export async function survey({store, run, record, params, profile, confirm, requ
   const final = validate(sheets)
   if (final.error) throw Error(`Check the combined takeoff: ${final.error} Nothing saved.`)
   check()
-  return {project:final.project,summary:final.body,notes:notes.join('\n'),pages,calls}
+  const summary = [final.body,...localChecks].join('\n')
+  return {project:final.project,summary,notes:[...localChecks,...notes].join('\n'),pages,calls}
 }
