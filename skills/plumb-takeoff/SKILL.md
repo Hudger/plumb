@@ -136,7 +136,10 @@ replace the saved project). Geometry rules enforced by the real engine:
 - **Count** (counts): 1–500 single points in one atomic batch — one bad
   point rejects the whole batch. The condition must be a visible, unlocked
   count condition. MCP counts only the points you supply; symbol
-  self-matching is a desktop tool, so dedupe coordinates yourself.
+  self-matching is a desktop tool, so dedupe coordinates yourself. For
+  swing doors, verify each swing and place one point midway between the
+  jambs on the hinge wall face. Do not count tags or the two wall faces
+  as separate openings. Flag conflicts between printed and drawn sizes.
 - **Arc** (arc, line condition): exactly 3 points along the curve, in
   order (start, on-arc, end), distinct and non-collinear. **Circle**
   (circle, area condition): exactly 2 points, [center, pointOnEdge].

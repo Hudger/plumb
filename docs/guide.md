@@ -78,7 +78,8 @@ without recorded details unchanged and never forwards those records to a model.
    unchanged. Check the Estimate before issuing a bid.
 
 Use a vision-capable direct profile or a ChatGPT subscription through Codex.
-Full takeoffs with `gpt-6-luna` request `max` reasoning. The text-only
+Full takeoffs with `gpt-6-luna` request `max` reasoning. Allow up to ten
+minutes per call. A timeout stops the batch without an automatic retry. The text-only
 adapter cannot read drawings. Agents with a project grant can check their
 own geometry using [preview_takeoff](agents.md#preview_takeoff-read-only-dry-run),
 but cannot access images or start a model run through that tool.
@@ -96,6 +97,16 @@ uses the signed-in Codex account for up to six requests. It only sends the
 fictional drawings and their scope, not a project from your library. It
 checks each quantity, the bid total and control point positions. The
 measurement and price tolerances in the script are for this example only.
+
+### Check an interior takeoff
+
+On a blank copy of the ground floor, ask for seven floor finishes to the
+inside faces of the walls, interior swing doors and the exposed front of
+the kitchen cabinets along the north and west walls. Exclude the island
+and tall unit. The two cabinet legs measure 8.8 and 9 ft. Inspect each of
+the six door points at the opening, not the nearby door tag. A break in a
+wall line can also be a window, and two wall faces can mark a single door.
+Compare the bedroom measurement with the [partition allowance](sample.md#check-the-bedroom-partition).
 
 ## Trace a drawing
 

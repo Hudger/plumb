@@ -8,6 +8,7 @@ const path = require('node:path');
 const MAX_WIRE = 1024 * 1024;
 const MAX_INPUT = 100000;
 const TIMEOUT = 120000;
+const MAX_REASONING_IMAGE_TIMEOUT = 10 * 60 * 1000;
 const PLANS = new Set(['free', 'go', 'plus', 'pro', 'prolite', 'promax', 'team', 'self_serve_business_prolite', 'self_serve_business_usage_based', 'business', 'ent26', 'hc_consumption', 'law', 'finserv', 'enterprise_cbp_automation', 'enterprise_cbp_usage_based', 'enterprise', 'edu', 'edu_plus', 'edu_pro', 'sci', 'sci_plus', 'unknown']);
 
 function executablePath(executable) {
@@ -117,7 +118,7 @@ async function session(executable, signal, fn, timeout = TIMEOUT) {
     abortHandler = () => fail(aborted());
     signal?.addEventListener('abort', abortHandler, { once: true });
     if (signal?.aborted) abortHandler();
-    timer = setTimeout(() => fail(new Error('Codex request timed out')), timeout);
+    timer = setTimeout(() => fail(Object.assign(new Error('Codex request timed out'), {code:'CODEX_TIMEOUT'})), timeout);
     const request = (method, params) => new Promise((resolve, reject) => {
       if (failure) return reject(failure);
       const requestId = ++id;
@@ -282,7 +283,7 @@ function createCodex({ executable, openExternal } = {}) {
             } finally { stream(); }
           } finally { complete.cancel(); }
         } finally { watcher(); }
-      }, image && effort === 'max' ? 300000 : TIMEOUT);
+      }, image && effort === 'max' ? MAX_REASONING_IMAGE_TIMEOUT : TIMEOUT);
     },
   };
 }

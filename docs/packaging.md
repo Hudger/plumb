@@ -55,6 +55,7 @@ First-party runtime modules:
 - `desktop/dialogs.mjs`
 - `desktop/raster.mjs`
 - `desktop/search.mjs`
+- `desktop/survey.mjs` (loaded by the assistant for full takeoffs)
 - `desktop/chat-host.mjs`
 - `desktop/assistant.cjs`
 - `desktop/catalog.cjs`

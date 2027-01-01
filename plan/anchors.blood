@@ -7,7 +7,7 @@ namespace plan
 priv const DSA_MAX_SIDE: u64 = 1536
 priv const DSA_MIN_GRID: u64 = 16
 priv const DSA_MAX_EXTENT: f64 = 100000000.0
-priv const DSA_MAX_RESULTS: u64 = 50
+priv const DSA_MAX_RESULTS: u64 = 128
 priv const DSA_RAW_CAP: u64 = 6000
 priv const DSA_STROKE_CAP: u64 = 300
 
@@ -137,9 +137,57 @@ priv fn dsa_merge(mut raw: Vec<DsaRaw>, mut out: Vec<DsaStroke>) {
     }
 }
 
+// Find interruptions in otherwise continuous linework. The far side can be
+// a very short return that did not qualify as a long line. These are not
+// door counts: symbols and dimensions can interrupt a line too.
+priv fn dsa_openings(rows:Vec<str>, strokes:Vec<DsaFinal>, sx:f64, sy:f64, mut out:Vec<str>) {
+    let emitted:Vec<PlanGap>=[]
+    for st in strokes {
+        let horizontal=st.kind==0
+        let size=if horizontal {rows[0].len()} else {rows.len()}
+        let fixed=(st.fixed_lo+st.fixed_hi)/2
+        let span=st.end-st.start+1
+        if span<24 || st.fixed_hi-st.fixed_lo>5 {continue}
+        for side in 0..2 {
+            let edge=if side==0 {st.start} else {st.end}
+            let ink:u64=0
+            for step in 1..std.num.min(span,size/10)+1 {
+                if side==0 && step>edge || side==1 && edge+step>=size {break}
+                let pos=if side==0 {edge-step} else {edge+step}
+                let pixel=if horizontal {rows[fixed].byte(pos)} else {rows[pos].byte(fixed)}
+                if pixel=='#' {ink+=1} else {ink=0}
+                if ink<8 {continue}
+                if step<16 {break}
+                let far=if side==0 {pos+7} else {pos-7}
+                let along=(edge+far).to_f64()*0.5+0.5
+                let across=fixed.to_f64()+0.5
+                let x=dsa_round((if horizontal {along} else {across})*sx)
+                let y=dsa_round((if horizontal {across} else {along})*sy)
+                let width=dsa_round((step-8).to_f64()*(if horizontal {sx} else {sy}))
+                let duplicate=for g in emitted {
+                    if g.horizontal==horizontal && dsa_abs_diff(x,g.x)<=1 && dsa_abs_diff(y,g.y)<=1 {break true}
+                } else {false}
+                if !duplicate {
+                    emitted.push(PlanGap {x,y,horizontal})
+                    let axis=if horizontal {"H"} else {"V"}
+                    out.push("$axis gap center ($x,$y), clear span ~$width")
+                    if emitted.len()>=40 {return}
+                }
+                break
+            }
+        }
+    }
+}
+
+priv struct PlanGap {
+    x:u64,
+    y:u64,
+    horizontal:bool,
+}
+
 /// Find long horizontal and vertical dark strokes in a downsampled binary plan
 /// raster and return plain coordinate references in raw project units, at most
-/// 50 lines (strongest first, stable ties). Rows must be rectangular ASCII with
+/// 128 lines and 40 gap centers (strongest first). Rows must be rectangular ASCII with
 /// '.' paper and '#' ink, at most 1536 cells on each axis. Invalid, empty,
 /// saturated or overly noisy inputs return an empty string.
 pub fn drawing_anchors(rows: Vec<str>, width: f64, height: f64) -> str {
@@ -304,5 +352,6 @@ pub fn drawing_anchors(rows: Vec<str>, width: f64, height: f64) -> str {
             out.push("V x=${xc} y=${y0}..${y1}")
         }
     }
+    dsa_openings(rows,finals,sx,sy,mut out)
     std.text.join(out, "\n")
 }
